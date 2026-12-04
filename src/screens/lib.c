@@ -23,7 +23,8 @@
 #include <stddef.h>
 
 #define NF 6
-#define NB (NF + 1) /* the categories, then the sort */
+#define NB (NF + 2) /* the categories, then the type, then the sort */
+#define TYB NF /* the type button: All, Movies or Shows */
 #define COLS 5
 #define MAXSHOW 200
 #define LW 300.0f /* the posters */
@@ -38,6 +39,9 @@
 #define PILL_H 60.0f /* as the top bar's */
 static const char *F_LB[NF] = { "All", "Movies", "Shows", "In progress", "Watched", "Not watched" };
 static const char *F_IC[NF] = { "lib_all", "lib_movie", "lib_series", "lib_prog", "lib_seen", "lib_new" };
+static const char *T_KEY[3] = { "all", "movie", "series" };
+static const char *T_LB[3] = { "All", "Movies", "Shows" };
+static const char *T_IC[3] = { "lib_all", "lib_movie", "lib_series" };
 static const char *S_KEY[4] = { "added", "watched", "az", "year" };
 static const char *S_LB[4] = { "Recently added", "Recently watched", "A\xe2\x80\x93Z", "Newest" };
 
@@ -80,7 +84,7 @@ static struct {
   float lw[NB];
   char lbl[NB][96], cnt[NF][12];
   Tween bx[NB], la[NB], bw[NB]; /* bw: each button's width, gliding as it opens into a pill with its name */
-  Pill pc, ps, pf;
+  Pill pc, ps, pf, pt;
   Timer1 press;
   Nudge nudge;
   int laid;
@@ -118,6 +122,41 @@ static double iso_ms(const cJSON *v) {
     }
   }
   return 0;
+}
+#define META_PAR 3 /* series asked at once */
+static int g_gen, g_next, g_pending;
+int lib_series_indexed(const char *id);
+static void render(void);
+static void ask_next(void);
+static void on_meta(cJSON *meta, void *ud) {
+  (void)meta;
+  if ((int)(size_t)ud != g_gen) /* the list was reloaded meanwhile */
+    return;
+  g_pending--;
+  int changed = 0;
+  for (int j = 0; j < L.nall; j++) {
+    LibIt *o = &L.all[j];
+    if (strcmp(o->it.type, "series") || o->done || !sb_meta_cached("series", o->it.id))
+      continue;
+    int d = lib_item_watched(&o->it);
+    if (d != o->done) {
+      o->done = d;
+      changed = 1;
+    }
+  }
+  if (changed)
+    render();
+  ask_next();
+}
+static void ask_next(void) {
+  while (g_pending < META_PAR && g_next < L.nall) {
+    LibIt *o = &L.all[g_next++];
+    if (strcmp(o->it.type, "series") || o->done || o->cw || sb_meta_cached("series", o->it.id) ||
+        lib_series_indexed(o->it.id))
+      continue;
+    g_pending++;
+    sb_meta("series", o->it.id, on_meta, (void *)(size_t)g_gen);
+  }
 }
 static void load(void) {
   free(L.all);
@@ -164,8 +203,22 @@ static void load(void) {
     o->caught = !o->done && lib_item_caught_up(it);
     sb_poster_of(it, o->poster, sizeof o->poster);
   }
+  g_gen++;
+  g_next = 0;
+  g_pending = 0;
+  ask_next();
 }
+static int type_key(void) {
+  const char *s = store_get("libType", "all");
+  for (int i = 0; i < 3; i++)
+    if (!strcmp(s, T_KEY[i]))
+      return i;
+  return 0;
+}
+static int g_ty; /* the type filter: 0 all, 1 movies, 2 shows (the Movies and Shows tabs ignore it) */
 static int pass(const LibIt *o, int f) {
+  if (g_ty && f != 1 && f != 2 && strcmp(o->it.type, g_ty == 1 ? "movie" : "series"))
+    return 0;
   switch (f) {
   case 0:
     return 1;
@@ -207,6 +260,7 @@ static void render(void) {
   L.items = NULL;
   L.n = 0;
   g_sk = sort_key();
+  g_ty = type_key();
   for (int t = 0; t < NF; t++) {
     L.counts[t] = 0;
     for (int j = 0; j < L.nall; j++)
@@ -238,6 +292,9 @@ static void rail_labels(void) {
     if (i < NF) {
       snprintf(L.lbl[i], sizeof L.lbl[i], "%s", T(F_LB[i]));
       L.lw[i] = 28 + text_width(L.lbl[i], 26, 500, 0) + 10 + text_width(L.cnt[i], 26, 500, 0) + 28;
+    } else if (i == TYB) {
+      snprintf(L.lbl[i], sizeof L.lbl[i], "%s", T(T_LB[type_key()]));
+      L.lw[i] = 24 + 30 + 10 + text_width(L.lbl[i], 26, 500, 0) + 28;
     } else {
       snprintf(L.lbl[i], sizeof L.lbl[i], "%s", T(S_LB[sort_key()]));
       L.lw[i] = 24 + 30 + 10 + text_width(L.lbl[i], 26, 500, 0) + 28;
@@ -260,6 +317,8 @@ static void rail_paint(int snap) {
     float w = btn_w(i);
     if (i == NB - 1)
       x = SB_W - 2 * RAIL_X - w; /* the order sits apart at the far end: it sorts, it does not filter */
+    else if (i == TYB)
+      x = SB_W - 2 * RAIL_X - L.lw[NB - 1] - 16 - w; /* the type sits just before it */
     px[i] = x;
     pw[i] = w;
     if (snap || !L.laid) {
@@ -283,6 +342,10 @@ static void rail_paint(int snap) {
     pill_to(&L.ps, px[NB - 1], RAIL_Y, pw[NB - 1], PILL_H);
   else
     pill_hide(&L.ps);
+  if (fi != TYB)
+    pill_to(&L.pt, px[TYB], RAIL_Y, pw[TYB], PILL_H);
+  else
+    pill_hide(&L.pt);
   if (fi >= 0)
     pill_to(&L.pf, px[fi], RAIL_Y, pw[fi], PILL_H);
   else
@@ -332,7 +395,7 @@ static void enter(const void *p) {
     load();
     render();
   }
-  L.pc.dur = L.ps.dur = L.pf.dur = GLIDE_DUR;
+  L.pc.dur = L.ps.dur = L.pf.dur = L.pt.dur = GLIDE_DUR;
   bg_set(NULL, 0, NULL); /* no backdrop behind My List */
   L.cur.on = L.cur.on && L.shownId[0];
   L.prev.on = 0;
@@ -422,7 +485,16 @@ static int key(int k) {
       topnav_focus();
       rail_paint(0);
       return 1;
-    } else if (k == K_OK && L.ri == NB - 1) {
+    } else if (k == K_OK && L.ri == TYB) {
+      store_set("libType", T_KEY[(type_key() + 1) % 3]);
+      sound_play(SND_FILTER);
+      L.idx = 0;
+      timer_start(&L.press, 0.25f);
+      render();
+      paint();
+      return 1;
+    } /* OK on the type: the next type (all, movies, shows) */
+    else if (k == K_OK && L.ri == NB - 1) {
       int si = (sort_key() + 1) % 4;
       store_set("libSort", S_KEY[si]);
       sound_play(SND_FILTER);
@@ -573,6 +645,7 @@ static void tick(float dt) {
   }
   pill_tick(&L.pc, dt);
   pill_tick(&L.ps, dt);
+  pill_tick(&L.pt, dt);
   pill_tick(&L.pf, dt);
   timer_tick(&L.press, dt);
   nudge_tick(&L.nudge, dt);
@@ -675,8 +748,8 @@ static void draw(void) {
   float nx = L.zone == 0 ? nudge_x(&L.nudge) : 0, ny = L.zone == 0 ? nudge_y(&L.nudge) : 0;
 #define RX(px, w) (rtl ? SB_W - RAIL_X - (px) - (w) : RAIL_X + (px))
   {
-    const Pill *ps[2] = { &L.pc, &L.ps };
-    for (int k = 0; k < 2; k++) {
+    const Pill *ps[3] = { &L.pc, &L.ps, &L.pt };
+    for (int k = 0; k < 3; k++) {
       const Pill *p = ps[k];
       if (p->a.v > 0.001f) {
         gfx_opacity_push(p->a.v);
@@ -703,8 +776,9 @@ static void draw(void) {
     (void)open;
     uint32_t fg = f ? RGB(0x14, 0x14, 0x14) : WHITE_A(235);
     float pad = 28, ty = RAIL_Y + PILL_H / 2 - text_line_height(26) / 2.0f + byn;
-    if (i == NB - 1) { /* the sort: its icon, then the order in words (OK moves to the next order) */
-      icon_draw("lib_sort", (rtl ? x + w - 24 - 30 : x + 24) + bxn, RAIL_Y + 15 + byn, 30, fg);
+    if (i >= NF) { /* the type and the sort: an icon, then the choice in words (OK moves to the next one) */
+      icon_draw(i == TYB ? T_IC[type_key()] : "lib_sort", (rtl ? x + w - 24 - 30 : x + 24) + bxn, RAIL_Y + 15 + byn,
+                30, fg);
       pad = 24 + 30 + 10;
     }
     gfx_clip_push(x, RAIL_Y, w, PILL_H);

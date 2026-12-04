@@ -1326,6 +1326,127 @@ cJSON *sb_meta_cached(const char *type, const char *id) {
   int i = meta_slot(type, id);
   return i >= 0 ? metaMem[i].meta : NULL;
 }
+/* ---- the episode index: each library series' episodes (id, season, episode, release), kept on disk ------------------
+   The metadata cache holds 40 titles and is empty after a start, so "is it finished" and "what is next" could only be
+   answered once every series' tree had been fetched again. This keeps just those four facts per series (the store's
+   "epx"), written as a series' metadata arrives, and answers from it at once on the next start. A series is asked
+   for again in the background when its index is older than EPX_STALE_DAYS (a new season may have been announced). */
+#define EPX_MAX 400
+#define EPX_STALE_DAYS 3
+typedef struct {
+  char id[64];
+  cJSON *videos;
+} EpxEnt;
+static EpxEnt epxMem[EPX_MAX];
+static int epxN, epxDirty;
+static Uint32 epxSaved;
+static void nx_request(const char *id);
+static cJSON *epx_node(void) {
+  cJSON *n = store_node("epx");
+  if (!cJSON_IsObject(n)) {
+    n = cJSON_CreateObject();
+    store_set_node("epx", n);
+  }
+  return n;
+}
+static void epx_flush(void) {
+  if (!epxDirty)
+    return;
+  epxDirty = 0;
+  epxSaved = SDL_GetTicks();
+  store_set_node("epx", store_node("epx"));
+}
+static void epx_forget(const char *id) {
+  for (int i = 0; i < epxN; i++)
+    if (!strcmp(epxMem[i].id, id)) {
+      cJSON_Delete(epxMem[i].videos);
+      epxMem[i] = epxMem[--epxN];
+      return;
+    }
+}
+/* the series' episodes as the watched checks want them: objects with id, season, episode and released */
+static const cJSON *epx_videos(const char *id) {
+  for (int i = 0; i < epxN; i++)
+    if (!strcmp(epxMem[i].id, id))
+      return epxMem[i].videos;
+  const cJSON *e = cJSON_GetObjectItemCaseSensitive(store_node("epx"), id),
+              *rows = cJSON_GetObjectItemCaseSensitive(e, "v");
+  if (!cJSON_IsArray(rows) || epxN >= EPX_MAX)
+    return NULL;
+  cJSON *vs = cJSON_CreateArray();
+  const cJSON *r;
+  cJSON_ArrayForEach(r, rows) {
+    const cJSON *se = cJSON_GetArrayItem(r, 0), *ep = cJSON_GetArrayItem(r, 1), *rel = cJSON_GetArrayItem(r, 2),
+                *vid = cJSON_GetArrayItem(r, 3);
+    cJSON *o = cJSON_CreateObject();
+    if (cJSON_IsNumber(se))
+      cJSON_AddNumberToObject(o, "season", se->valuedouble);
+    if (cJSON_IsNumber(ep))
+      cJSON_AddNumberToObject(o, "episode", ep->valuedouble);
+    if (cJSON_IsString(rel) && rel->valuestring[0])
+      cJSON_AddStringToObject(o, "released", rel->valuestring);
+    if (cJSON_IsString(vid))
+      cJSON_AddStringToObject(o, "id", vid->valuestring);
+    cJSON_AddItemToArray(vs, o);
+  }
+  copy_str(epxMem[epxN].id, sizeof epxMem[epxN].id, id);
+  epxMem[epxN++].videos = vs;
+  return vs;
+}
+static int epx_stale(const char *id) {
+  const cJSON *e = cJSON_GetObjectItemCaseSensitive(store_node("epx"), id);
+  return js_num(e, "t", 0) < (double)time(NULL) - EPX_STALE_DAYS * 86400.0;
+}
+int lib_series_indexed(const char *id) {
+  return epx_videos(id) != NULL; /* its episodes are known: no need to fetch the whole metadata tree again */
+}
+static void epx_record(const char *id, const cJSON *meta) {
+  if (!lib_get(id))
+    return; /* only the library's series */
+  const cJSON *vs = js_arr(meta, "videos"), *v;
+  int n = cJSON_GetArraySize(vs);
+  if (n <= 0 || n > 1024)
+    return;
+  cJSON *rows = cJSON_CreateArray();
+  cJSON_ArrayForEach(v, vs) {
+    const cJSON *se = cJSON_GetObjectItemCaseSensitive(v, "season"), *ep = cJSON_GetObjectItemCaseSensitive(v, "episode");
+    cJSON *r = cJSON_CreateArray();
+    cJSON_AddItemToArray(r, cJSON_IsNumber(se) ? cJSON_CreateNumber(se->valuedouble) : cJSON_CreateNull());
+    cJSON_AddItemToArray(r, cJSON_IsNumber(ep) ? cJSON_CreateNumber(ep->valuedouble) : cJSON_CreateNull());
+    cJSON_AddItemToArray(r, cJSON_CreateString(js_str(v, "released", js_str(v, "firstAired", ""))));
+    cJSON_AddItemToArray(r, cJSON_CreateString(js_str(v, "id", "")));
+    cJSON_AddItemToArray(rows, r);
+  }
+  cJSON *node = epx_node();
+  cJSON *old = cJSON_GetObjectItemCaseSensitive(node, id);
+  const cJSON *oldRows = cJSON_GetObjectItemCaseSensitive(old, "v");
+  int same = 0;
+  if (oldRows) {
+    char *a = cJSON_PrintUnformatted(oldRows), *b = cJSON_PrintUnformatted(rows);
+    same = a && b && !strcmp(a, b);
+    free(a);
+    free(b);
+  }
+  double now = (double)time(NULL);
+  if (same) { /* nothing new: only the check time moves, and the file only follows once a day */
+    cJSON_Delete(rows);
+    if (js_num(old, "t", 0) < now - 86400) {
+      cJSON_DeleteItemFromObjectCaseSensitive(old, "t");
+      cJSON_AddNumberToObject(old, "t", now);
+      epxDirty = 1;
+    }
+  } else {
+    cJSON_DeleteItemFromObjectCaseSensitive(node, id);
+    cJSON *e = cJSON_CreateObject();
+    cJSON_AddNumberToObject(e, "t", now);
+    cJSON_AddItemToObject(e, "v", rows);
+    cJSON_AddItemToObject(node, id, e);
+    epx_forget(id);
+    epxDirty = 1;
+  }
+  if (epxDirty && SDL_GetTicks() - epxSaved > 3000)
+    epx_flush();
+}
 static unsigned meta_rev(const char *type, const char *id) {
   int i = meta_slot(type, id);
   return i >= 0 ? metaMem[i].rev : 0;
@@ -1364,6 +1485,8 @@ static void meta_put(const char *k, cJSON *m, double age) {
   metaMem[slot].use = ++metaUse;
   metaMem[slot].rev = metaVer;
   metaMem[slot].at = app_now() - age;
+  if (!strncmp(k, "series_", 7))
+    epx_record(k + 7, m); /* keep a compact persistent episode index alongside the normal metadata cache */
 }
 #define META_BASES 8
 #define META_PREFETCH_MAX (16u * 1024 * 1024 - 1)
@@ -1718,6 +1841,8 @@ static void anime_probe_cinemeta(int status, const unsigned char *body, size_t l
   free(id);
 }
 void lib_anime_tick(void) {
+  if (epxDirty && SDL_GetTicks() - epxSaved > 3000)
+    epx_flush();
   if (animeProbePending)
     return;
   Uint32 now = SDL_GetTicks();
@@ -1908,8 +2033,11 @@ int lib_cw_items_k(ItemList *out, int kind) {
     if (!js_str(it, "name", "")[0])
       continue;
     double watched = tms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched"));
-    if (up && !(watched > (double)time(NULL) * 1000 - 60.0 * 24 * 60 * 60 * 1000))
-      continue; /* (watched in the last 60 days) */
+    if (up) {
+      double days = atof(store_get("cwNext", "365")); /* 0 is Off; 36500 days is Always */
+      if (days <= 0 || !(watched > (double)time(NULL) * 1000 - days * 86400000.0))
+        continue;
+    }
     const cJSON *mark = cJSON_GetObjectItemCaseSensitive(dismissed, js_str(it, "_id", ""));
     if (mark) {
       const char *vid = js_str(s, "video_id", "");
@@ -2497,21 +2625,25 @@ static WMemo *lib_item_memo(const Item *it) {
     if (series) {
       slot = meta_slot("series", it->id);
       const cJSON *m = slot >= 0 ? metaMem[slot].meta : NULL;
-      /* the next episode to air, read BEFORE the check with one clock: one airing in between counts in both (then the
-         kept answer is looked at again at once). Specials count for nothing; a TBA with a date counts, as in the
-         ended check */
-      time_t now0 = time(NULL);
-      const cJSON *v;
-      cJSON_ArrayForEach(v, js_arr(m, "videos")) {
-        time_t at;
-        if (js_num(v, "season", 0) && sb_video_release_at(v, &at) && at > now0 &&
-            (!nextAir || (long long)at < nextAir))
-          nextAir = (long long)at;
+      const cJSON *videos = m ? js_arr(m, "videos") : epx_videos(it->id);
+      on = lib_series_watched(l, videos);
+      /* nextAir and caught need full metadata (status, releaseInfo); only available when meta is in memory */
+      if (m) {
+        time_t now0 = time(NULL);
+        const cJSON *v;
+        cJSON_ArrayForEach(v, js_arr(m, "videos")) {
+          time_t at;
+          if (js_num(v, "season", 0) && sb_video_release_at(v, &at) && at > now0 &&
+              (!nextAir || (long long)at < nextAir))
+            nextAir = (long long)at;
+        }
+        if (on) {
+          on = sb_series_ended(m) == 1; /* a show still going (or one we can't tell) is never "watched" */
+          caught = !on;
+        }
       }
-      if (lib_series_watched(l, js_arr(m, "videos"))) {
-        on = sb_series_ended(m) == 1; /* a show still going (or one we can't tell) is never "watched" */
-        caught = !on;
-      }
+      if (!videos || (slot < 0 && epx_stale(it->id)))
+        nx_request(it->id); /* missing or old index: refresh without blocking the drawing thread */
     } else
       on = lib_movie_watched(l);
   }
@@ -2572,6 +2704,45 @@ void lib_set_series_aired(cJSON *lit, const cJSON *videos, int on) {
   if (n)
     lib_set_eps_watched(lit, videos, ids, n, on);
   free(ids);
+}
+static char nxPend[4][64];
+static Uint32 nxPendAt[4];
+static int nxDirty;
+static void nx_cb(cJSON *meta, void *ud) {
+  (void)meta;
+  int k = (int)(size_t)ud;
+  if (k < 0 || k >= 4 || !nxPend[k][0])
+    return;
+  if (sb_meta_cached("series", nxPend[k]))
+    nxDirty = 1;
+  nxPend[k][0] = 0;
+  for (int j = 0; j < 4; j++)
+    if (nxPend[j][0])
+      return;
+  epx_flush();
+  if (nxDirty) {
+    nxDirty = 0;
+    libVer++;
+  }
+}
+static void nx_request(const char *id) {
+  if (sb_meta_cached("series", id))
+    return;
+  Uint32 now = SDL_GetTicks();
+  int slot = -1;
+  for (int k = 0; k < 4; k++) {
+    if (nxPend[k][0] && now - nxPendAt[k] > 30000)
+      nxPend[k][0] = 0; /* never answered: the slot is free again */
+    if (nxPend[k][0] && !strcmp(nxPend[k], id))
+      return;
+    if (!nxPend[k][0] && slot < 0)
+      slot = k;
+  }
+  if (slot < 0)
+    return;
+  copy_str(nxPend[slot], sizeof nxPend[slot], id);
+  nxPendAt[slot] = now;
+  sb_meta("series", id, nx_cb, (void *)(size_t)slot);
 }
 int lib_is_marked_watched(const Item *it) {
   cJSON *l = lib_get(it->id);

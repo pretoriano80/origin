@@ -244,6 +244,8 @@ static const Opt ASSO[] = { { "styled", "Styled" }, { "plain", "Plain" } };
 static const Opt SS_OPTS[] = {
   { "0", "Off" }, { "1", "1 min" }, { "2", "2 min" }, { "5", "5 min" }, { "10", "10 min" }
 };
+/* Continue Watching's next-episode retention, in days (0 = Off; 36500 = Always). */
+static const Opt CWN[] = { { "0", "Off" }, { "90", "3 months" }, { "365", "1 year" }, { "36500", "Always" } };
 static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "adaptive", "From the artwork" },
                                    { "purple", "Purple" },
