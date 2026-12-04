@@ -6,3 +6,7 @@ dist/
 /packaging/tizen/**/obj/
 __pycache__/
 *.pyc
+*.patch
+*.zip
+CLAUDE.md
+patches/
