@@ -2251,10 +2251,24 @@ static void hero_view(Board *b, HeroView *v) {
   }
   v->sig = h;
 }
+#define CINE_RICH_W 1100.0f /* the plot of a page of one row: the page under the row is empty */
+#define CINE_RICH_LINES 5
+/* one catalogue picked in the filters: its row is the only one on the page, so the space under the open card holds
+   more than two lines of plot: the genres, the director and the cast come with it */
+static int cine_rich(const Board *b) {
+  if (b != cur() || !b->cine || b->kind != 1 || !cat_filter_visible(b) || catFilterChoice <= 0)
+    return 0;
+  int n = 0;
+  for (int i = 0; i < b->n; i++)
+    if (!b->rows[i].hidden && !b->rows[i].closing)
+      n++;
+  return n == 1;
+}
 /* the description's lines all rasterised, as each face draws it (the missing ones are asked for) */
 static int desc_ready(Board *b, const char *d) {
   return !d[0] || (spot1(b)  ? text_wrapped_ready(d, 1080, 2, DESC_PX, 400, 0)
-                   : b->cine ? text_wrapped_ready(d, CINE_DESC_W, 2, DESC_PX, 400, 0)
+                   : b->cine ? (cine_rich(b) ? text_wrapped_ready(d, CINE_RICH_W, CINE_RICH_LINES, DESC_PX, 400, 0)
+                                             : text_wrapped_ready(d, CINE_DESC_W, 2, DESC_PX, 400, 0))
                              : text_wrapped_ready(d, HERO_W, 3, DESC_PX, 400, 0));
 }
 static const char *hero_key(const Board *b) {
@@ -2778,17 +2792,90 @@ static void bill_draw(Board *b) {
   }
   gfx_opacity_pop();
 }
-/* the open card's details, under it (cinematic Home): the facts, then two lines of description */
+/* up to `max` names of a title's metadata (an array of names, or a comma list; the links' category when the old lists are
+   missing: the protocol's newer form), as "A, B, C" */
+static void meta_names(const cJSON *m, const char *key, const char *cat, int max, char *out, size_t cap) {
+  out[0] = 0;
+  const cJSON *x = cJSON_GetObjectItem(m, key), *e;
+  int n = 0;
+  if (cJSON_IsArray(x)) {
+    cJSON_ArrayForEach(e, x) {
+      if (n >= max)
+        break;
+      if (cJSON_IsString(e) && e->valuestring[0]) {
+        size_t l = strlen(out);
+        snprintf(out + l, cap - l, "%s%s", n ? ", " : "", e->valuestring);
+        n++;
+      }
+    }
+  } else if (cJSON_IsString(x) && x->valuestring[0]) {
+    char buf[320], *sv;
+    snprintf(buf, sizeof buf, "%s", x->valuestring);
+    for (char *t = strtok_r(buf, ",", &sv); t && n < max; t = strtok_r(NULL, ",", &sv)) {
+      while (*t == ' ')
+        t++;
+      if (!*t)
+        continue;
+      size_t l = strlen(out);
+      snprintf(out + l, cap - l, "%s%s", n ? ", " : "", t);
+      n++;
+    }
+  }
+  if (out[0] || !cat)
+    return;
+  cJSON_ArrayForEach(e, js_arr(m, "links")) {
+    if (n >= max)
+      break;
+    const char *nm = js_str(e, "name", "");
+    if (*nm && !strcasecmp(js_str(e, "category", ""), cat)) {
+      size_t l = strlen(out);
+      snprintf(out + l, cap - l, "%s%s", n ? ", " : "", nm);
+      n++;
+    }
+  }
+}
+/* a label and its words on one line; the y under it */
+static float cine_credit(const char *label, const char *names, float x, float y, int rtl) {
+  const int px = 25;
+  if (!names[0] || y + px > SB_H - 40)
+    return y;
+  if (rtl) {
+    char s[400];
+    snprintf(s, sizeof s, "%s: %s", label, names);
+    text_draw(s, x, y, px, 400, WHITE_A(200), 0, CINE_RICH_W, ALIGN_RIGHT);
+  } else {
+    float lw = text_draw(label, x, y, px, 600, WHITE_A(130), 0, 0, ALIGN_LEFT) + 14;
+    text_draw(names, x + lw, y, px, 400, WHITE_A(220), 0, CINE_RICH_W - lw, ALIGN_LEFT);
+  }
+  return y + text_line_height(px) + 12;
+}
+/* the open card's details, under it (cinematic Home): the facts, then two lines of description; on a page of one row
+   (a single catalogue picked in the filters) the plot runs longer and the genres, director and cast follow */
 static void cine_details(Board *b, float x, float y, int rtl) {
   if (!b->heroSet || b->heroA.v <= 0.002f)
     return;
   HeroView *v = &b->view;
   HeroLay *hl = hero_lay(b);
-  int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
+  int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT, rich = cine_rich(b);
   gfx_opacity_push(b->heroA.v);
   meta_draw_p(&hl->mp, x, y, WHITE_A(230), align);
-  if (v->desc[0])
-    text_draw_wrapped(v->desc, x, y + 44, CINE_DESC_W, 2, DESC_PX, 400, WHITE_A(210), 0, align, DESC_LH);
+  float ny = y + 44;
+  if (v->desc[0]) {
+    int nl = text_draw_wrapped(v->desc, x, ny, rich ? CINE_RICH_W : CINE_DESC_W, rich ? CINE_RICH_LINES : 2, DESC_PX,
+                               400, WHITE_A(210), 0, align, DESC_LH);
+    ny += nl * DESC_LH;
+  }
+  const cJSON *m = rich ? sb_meta_cached(b->hero.type, b->hero.id) : NULL;
+  if (m) {
+    char gen[200], dir[160], cast[320];
+    meta_names(m, "genres", NULL, 4, gen, sizeof gen);
+    meta_names(m, "director", "Directors", 2, dir, sizeof dir);
+    meta_names(m, "cast", "Cast", 6, cast, sizeof cast);
+    ny += 14;
+    ny = cine_credit(T("Genre"), gen, x, ny, rtl);
+    ny = cine_credit(T("Director"), dir, x, ny, rtl);
+    ny = cine_credit(T("Cast"), cast, x, ny, rtl);
+  }
   gfx_opacity_pop();
 }
 #define CROP_LOGO_W 260
