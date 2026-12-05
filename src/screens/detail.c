@@ -421,19 +421,22 @@ static float hold_w(void) {
   }
   return w;
 }
+static int play_resume_if_possible(const Item *it, const char *vid, int episodic) {
+  cJSON *lb = lib_get(it->id);
+  const cJSON *st = js_obj(lb, "state");
+  Stream stream;
+  if (!st || js_num(st, "timeOffset", 0) <= 60000 || (episodic && strcmp(js_str(st, "video_id", ""), vid)) ||
+      !sb_resume_stream(it->id, vid, &stream))
+    return 0;
+  app_play(&stream, it->type, it->id, vid, 0);
+  return 1;
+}
 static void play_best(void) {
   char vid[80];
-  cJSON *lb = lib_get(ID());
-  const cJSON *st = js_obj(lb, "state");
   if (!play_target(vid, sizeof vid))
     return;
-  Stream r;
-  if (st && js_num(st, "timeOffset", 0) > 60000 && (!is_series() || !strcmp(js_str(st, "video_id", ""), vid)) &&
-      sb_resume_stream(ID(), vid, &r)) {
-    app_play_auto(&r, D.p.it.type, ID(), vid, 0);
-    return;
-  }
-  play_best_vid(vid);
+  if (!play_resume_if_possible(&D.p.it, vid, is_series()))
+    play_best_vid(vid);
 }
 
 /* ---- buttons: Play (best stream on), Trailer, Similar, Library, Reviews, the watched eye ---- */
@@ -571,22 +574,281 @@ static Item meta_item(void) {
     snprintf(it.name, sizeof it.name, "%s", D.p.it.name);
   return it;
 }
+/* The board's compact action strip and the title page share the same library/watched operations. Keep the
+   operations here (rather than duplicating them in board.c), where the title page already owns their semantics. */
+static int item_is_episodic(const Item *it, const cJSON *meta) {
+  if (!it || !strcmp(it->type, "series"))
+    return it != NULL;
+  if (!meta || !strcmp(it->type, "movie") || js_str(js_obj(meta, "behaviorHints"), "defaultVideoId", NULL))
+    return 0;
+  const cJSON *v;
+  cJSON_ArrayForEach(v, js_arr(meta, "videos")) {
+    const char *id = js_str(v, "id", "");
+    if (*id && strcmp(id, it->id))
+      return 1;
+  }
+  return 0;
+}
+static Item item_with_meta(const Item *src, const cJSON *meta) {
+  Item it = *src;
+  if (meta) {
+    Item full;
+    memset(&full, 0, sizeof full);
+    sb_fill_item(&full, meta, src->type);
+    if (full.id[0]) {
+      if (!full.name[0])
+        snprintf(full.name, sizeof full.name, "%s", src->name);
+      if (!full.poster[0])
+        snprintf(full.poster, sizeof full.poster, "%s", src->poster);
+      if (!full.background[0])
+        snprintf(full.background, sizeof full.background, "%s", src->background);
+      if (!full.logo[0])
+        snprintf(full.logo, sizeof full.logo, "%s", src->logo);
+      it = full;
+    }
+  }
+  snprintf(it.id, sizeof it.id, "%s", src->id);
+  snprintf(it.type, sizeof it.type, "%s", src->type);
+  if (!it.name[0])
+    snprintf(it.name, sizeof it.name, "%s", src->name);
+  return it;
+}
+static void toggle_library_item(const Item *it) {
+  int was = lib_has(it->id);
+  sound_play(SND_TOGGLE);
+  cwmenu_fx_lib(!was, it);
+  lib_toggle(it);
+  if (SCR == SCR_DETAIL && !strcmp(detail_id(), it->id))
+    make_btns(); /* the detail screen's own button label changes immediately, as before */
+  app_refresh_boards();
+}
+typedef struct {
+  const cJSON *v;
+  int watched;
+} BoardEpisode;
+static int board_episode_cmp(const void *a, const void *b) {
+  const BoardEpisode *x = a, *y = b;
+  int sx = (int)js_num(x->v, "season", 0), sy = (int)js_num(y->v, "season", 0);
+  if (sx != sy) {
+    if (!sx) return 1; /* specials last, like the title page */
+    if (!sy) return -1;
+    return sx < sy ? -1 : 1;
+  }
+  double ex = js_num(x->v, "episode", js_num(x->v, "number", 0));
+  double ey = js_num(y->v, "episode", js_num(y->v, "number", 0));
+  return ex < ey ? -1 : ex > ey;
+}
+static const cJSON *board_episode(const cJSON *meta, const char *id) {
+  const cJSON *v;
+  cJSON_ArrayForEach(v, js_arr(meta, "videos"))
+    if (!strcmp(js_str(v, "id", ""), id))
+      return v;
+  return NULL;
+}
+static const char *board_play_target(const Item *it, const cJSON *meta, const cJSON **selected) {
+  const cJSON *videos = js_arr(meta, "videos");
+  int n = videos ? cJSON_GetArraySize(videos) : 0;
+  cJSON *lib = lib_get(it->id);
+  const cJSON *state = js_obj(lib, "state");
+  *selected = NULL;
+
+  /* Match detail.c's render()/play_target() selection: a card-supplied episode wins; otherwise resume only
+     when there is meaningful progress; otherwise land on the first unwatched regular-season episode. */
+  int attemptedSelection = 0;
+  if (it->videoId[0] && strcmp(it->videoId, it->id)) {
+    attemptedSelection = 1;
+    *selected = board_episode(meta, it->videoId);
+  } else if (js_num(state, "timeOffset", 0) > 60000) {
+    const char *saved = js_str(state, "video_id", "");
+    if (*saved) {
+      attemptedSelection = 1;
+      *selected = board_episode(meta, saved);
+    }
+  }
+  if (*selected)
+    return js_str(*selected, "id", NULL);
+  if (n <= 0) {
+    const char *saved = js_str(state, "video_id", "");
+    return *saved ? saved : NULL; /* play_target() falls back to the library state if no episode list exists */
+  }
+
+  BoardEpisode *eps = calloc((size_t)n, sizeof *eps);
+  int *flags = calloc((size_t)n, sizeof *flags);
+  if (!eps || !flags) {
+    free(eps);
+    free(flags);
+    /* The detail page's default season/episode is the first entry in its sorted season list. */
+    *selected = videos->child;
+    return *selected ? js_str(*selected, "id", NULL) : NULL;
+  }
+  lib_ep_watched_map(lib, videos, flags);
+  const cJSON *v;
+  int i = 0;
+  cJSON_ArrayForEach(v, videos) {
+    eps[i].v = v;
+    eps[i].watched = flags[i];
+    i++;
+  }
+  free(flags);
+  qsort(eps, (size_t)n, sizeof *eps, board_episode_cmp);
+
+  if (attemptedSelection)
+    *selected = eps[0].v; /* detail.c leaves its default selection at the first episode when an explicit ID is stale */
+  else {
+    /* first_unwatched() in the title page deliberately skips specials (season 0). */
+    for (i = 0; i < n; i++)
+      if (js_num(eps[i].v, "season", 0) != 0 && !eps[i].watched) {
+        *selected = eps[i].v;
+        break;
+      }
+    /* If every regular episode has been watched, detail.c falls back to the first regular episode. */
+    if (!*selected)
+      for (i = 0; i < n; i++)
+        if (js_num(eps[i].v, "season", 0) != 0) {
+          *selected = eps[i].v;
+          break;
+        }
+  }
+  /* Specials-only catalogues still have a playable first entry. */
+  if (!*selected)
+    *selected = eps[0].v;
+  const char *id = js_str(*selected, "id", NULL);
+  free(eps);
+  return id;
+}
+static void board_stream_label(const Item *it, const cJSON *meta, const cJSON *video, char *out, size_t cap) {
+  out[0] = 0;
+  if (!item_is_episodic(it, meta)) {
+    char rt[32] = "";
+    int mn = sb_runtime_min(js_str(meta, "runtime", ""));
+    if (mn)
+      sb_fmt_runtime(mn, rt, sizeof rt);
+    const char *year = js_str(meta, "releaseInfo", js_str(meta, "year", ""));
+    snprintf(out, cap, "%s%s%s", year, *year && *rt ? "  " : "", rt);
+    return;
+  }
+  if (!video)
+    return;
+  int season = (int)js_num(video, "season", 0);
+  int episode = (int)js_num(video, "episode", js_num(video, "number", 0));
+  const char *name = js_str(video, "name", js_str(video, "title", ""));
+  if (season || episode)
+    snprintf(out, cap, "S%d · E%d%s%s", season, episode, *name ? "  ·  " : "", name);
+  else
+    snprintf(out, cap, "%s", name);
+}
+static void play_board_item(const Item *it, const cJSON *meta) {
+  int episodic = item_is_episodic(it, meta);
+  const char *vid = js_str(js_obj(meta, "behaviorHints"), "defaultVideoId", NULL);
+  const cJSON *video = NULL;
+  if (episodic)
+    vid = board_play_target(it, meta, &video);
+  else if (!vid || !*vid)
+    vid = it->id;
+  if (!vid || !*vid) {
+    toast(T("No episodes available"), 2200, NULL);
+    return;
+  }
+  if (best_on()) {
+    if (!play_resume_if_possible(it, vid, episodic))
+      player_choose_best(it->type, it->id, vid);
+  } else {
+    char label[400];
+    board_stream_label(it, meta, video, label, sizeof label);
+    const char *title = js_str(meta, "locName", js_str(meta, "name", it->name));
+    streams_show(it->type, it->id, vid, title, label);
+  }
+}
+static void toggle_watched_item(const Item *src, const cJSON *meta) {
+  if (!meta && !strcmp(src->type, "series")) {
+    toast(T("Could not load title"), 2000, NULL);
+    return;
+  }
+  int episodic = item_is_episodic(src, meta);
+  Item it = item_with_meta(src, meta);
+  cJSON *lib = lib_get(src->id);
+  int on = !(episodic ? lib_series_watched(lib, js_arr(meta, "videos")) : lib_movie_watched(lib));
+  if (!lib)
+    lib = lib_new_item(&it);
+  if (!lib) {
+    toast(T("Could not update library"), 2200, NULL);
+    return;
+  }
+  if (episodic) {
+    const cJSON *videos = js_arr(meta, "videos");
+    const char *ids[2048];
+    int n = 0;
+    const cJSON *v;
+    cJSON_ArrayForEach(v, videos) {
+      if (!js_num(v, "season", 0))
+        continue;
+      if (on && sb_video_unreleased(v))
+        continue;
+      if (n < (int)(sizeof ids / sizeof ids[0]))
+        ids[n++] = js_str(v, "id", "");
+    }
+    if (!n)
+      return;
+    lib_set_eps_watched(lib, videos, ids, n, on);
+  } else
+    lib_set_movie_watched(lib, on);
+  app_refresh_boards();
+  if (SCR == SCR_DETAIL && !strcmp(detail_id(), src->id))
+    detail_refresh_watched();
+}
 static void toggle_watched_all(void) {
   if (!D.meta) {
     toast(T("Could not load title"), 2000, NULL);
     return;
   }
-  int on = !watched_now();
   Item it = meta_item();
-  cJSON *l = lib_get(ID());
-  if (!l)
-    l = lib_new_item(&it);
-  if (is_series())
-    lib_set_series_aired(l, js_arr(D.meta, "videos"), on); /* only what has aired */
-  else
-    lib_set_movie_watched(l, on);
-  app_refresh_boards();
-  detail_refresh_watched();
+  toggle_watched_item(&it, D.meta);
+}
+static void board_action_meta(cJSON *meta, void *ud);
+typedef struct {
+  Item it;
+  int action;
+} BoardActionRequest;
+static void board_action_meta(cJSON *meta, void *ud) {
+  BoardActionRequest *req = ud;
+  if (!req)
+    return;
+  if (!meta)
+    toast(T("Could not load title"), 2000, NULL);
+  else if (req->action == DETAIL_BOARD_PLAY)
+    play_board_item(&req->it, meta);
+  else if (req->action == DETAIL_BOARD_WATCHED)
+    toggle_watched_item(&req->it, meta);
+  free(req);
+}
+void detail_board_action(const Item *it, int action) {
+  if (!it || !it->id[0] || action < DETAIL_BOARD_PLAY || action > DETAIL_BOARD_WATCHED)
+    return;
+  if (action == DETAIL_BOARD_TRAILER) {
+    detail_trailer(it->type, it->id, it->name);
+    return;
+  }
+  if (action == DETAIL_BOARD_LIBRARY) {
+    Item libIt = item_with_meta(it, sb_meta_cached(it->type, it->id));
+    toggle_library_item(&libIt);
+    return;
+  }
+  cJSON *meta = sb_meta_cached(it->type, it->id);
+  if (meta) {
+    if (action == DETAIL_BOARD_PLAY)
+      play_board_item(it, meta);
+    else
+      toggle_watched_item(it, meta);
+    return;
+  }
+  BoardActionRequest *req = calloc(1, sizeof *req);
+  if (!req) {
+    toast(T("Not enough memory"), 2000, NULL);
+    return;
+  }
+  req->it = *it;
+  req->action = action;
+  sb_meta(it->type, it->id, board_action_meta, req);
 }
 /* reviews: the panel, grown out of the button (for a series, with a switch between the show and the season in view) */
 static void show_reviews(void) {
@@ -644,11 +906,7 @@ static void btn_act(int kind) {
     app_go(SCR_SIM, &p, 0);
   } else if (kind == B_LIB) {
     Item it = meta_item();
-    int was = lib_has(it.id);
-    sound_play(SND_TOGGLE);
-    cwmenu_fx_lib(!was, &it);
-    lib_toggle(&it);
-    app_refresh_boards();
+    toggle_library_item(&it);
   } /* the chip, as from a card's menu */
   else if (kind == B_EYE) {
     Item ep;
