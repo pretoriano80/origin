@@ -2129,10 +2129,19 @@ static void on_meta(cJSON *m, void *ud) {
     if (mid[0] && strcmp(mid, it->id) && strcmp(mim, it->id) && (sb_is_imdb(it->id) || sb_is_imdb(mid)))
       return;
   }
-  if (!it->description[0]) {
+  { /* the title page's words when the catalogue gave none or fewer (a catalogue can cut a synopsis short, "...") */
     const char *d = cJSON_GetStringValue(cJSON_GetObjectItem(m, "description"));
-    if (d)
+    if (d && strlen(d) > strlen(it->description)) {
       snprintf(it->description, sizeof it->description, "%s", d);
+      if (strlen(d) >= sizeof it->description) { /* (cut by the card's room: not in the middle of a letter) */
+        size_t l = strlen(it->description);
+        while (l && ((unsigned char)it->description[l - 1] & 0xC0) == 0x80)
+          l--;
+        if (l && (unsigned char)it->description[l - 1] >= 0xC0)
+          l--;
+        it->description[l] = 0;
+      }
+    }
   }
   if (b->dtype == 4 && !strncmp(it->id, "anilist:", 8)) { /* the Anime tab: the Kitsu meta gives the fanart, the logo
                                                              and IMDb; the line is anime's own (never seasons) */
@@ -2255,7 +2264,7 @@ static void hero_view(Board *b, HeroView *v) {
   v->sig = h;
 }
 #define CINE_RICH_W (4.0f * fminf(290.0f, ((SB_W - 96.0f - 3.0f * 18.0f) * 0.25f)) + 3.0f * 18.0f) /* match the four-button row */
-#define CINE_RICH_LINES 8
+#define CINE_RICH_LINES 6 /* at most six lines of synopsis: the action row stays within the page */
 #define CINE_RICH_ACTION_Y 240.0f /* final raised action-row position */
 /* the selected provider catalogue in the filters: Shows/Movies can also have a spotlight and Continue Watching rows,
    but the focused catalogue itself still gets the expanded plot and metadata area */

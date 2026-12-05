@@ -1127,8 +1127,9 @@ static void facts_build(void) {
   snprintf(D.facts[1], sizeof D.facts[1], "%s", co);
   D.nfacts = (D.facts[0][0] || D.facts[1][0]) ? 1 : 0;
 }
-static const char *desc_text(void) {
-  return js_str(D.meta, "description", D.p.it.description);
+static const char *desc_text(void) { /* the longer of the title page's words and the card's (a catalogue or a meta can cut one short) */
+  const char *m = js_str(D.meta, "description", ""), *c = D.p.it.description;
+  return strlen(c) > strlen(m) ? c : m;
 }
 /* the synopsis has more lines than the page shows (3) */
 static int desc_cut(void) {
