@@ -2218,14 +2218,17 @@ static int audio_matches(const MkvAudio *a, const VidTrack *t) {
         return 0;
     } else {
       const char *codec = aud_codec_name(a->codec);
-      size_t len = strlen(t->codec);
-      if (strncasecmp(codec, t->codec, len) || (codec[len] && codec[len] != '/'))
+      size_t len = strlen(codec);
+      if (strncasecmp(codec, t->codec, len) || (t->codec[len] && t->codec[len] != '/'))
         return 0;
     }
   } else if (aud_kind(a->codec)) {
     return 0; /* TV entries without a codec cannot identify an omitted DTS or TrueHD track */
   }
-  return (!a->lang[0] || !t->lang[0] || lang_match(a->lang, t->lang)) && (!t->channels || a->channels == t->channels);
+  /* Match languages only when both have a language, or both lack one.
+     If the file has a language but the TV track doesn't, don't match. */
+  int lang_ok = (!a->lang[0] && !t->lang[0]) || lang_match(a->lang, t->lang);
+  return lang_ok && (!t->channels || a->channels == t->channels);
 }
 static void audio_read(AudioTracks *a) {
   a->nFile = mkv_audio_tracks(mkv, a->file, AUDIO_MAX);
@@ -2242,11 +2245,12 @@ static void audio_read(AudioTracks *a) {
     }
   }
   for (int i = 0; i < a->nFile; i++)
-    a->map[i] = a->nFile == a->nNative ? i : -1;
-  if (!a->nNative || a->nNative >= a->nFile)
+    a->map[i] = -1;
+  if (!a->nNative)
     return;
   /* The pipeline keeps the file's order but can omit tracks. A mapping is safe when the earliest and
-     latest possible matches agree. The file ordinal is used when the converter reads the source. */
+     latest possible matches agree. The file ordinal is used when the converter reads the source.
+     Always match by language when available, rather than by position. */
   int first[AUDIO_MAX], i = 0;
   for (int j = 0; j < a->nNative; j++) {
     while (i < a->nFile && !audio_matches(&a->file[i], &a->native[j]))
@@ -2395,19 +2399,33 @@ static void auto_audio(void) {
   int nw = want_order(want);
   if (!nw)
     return;
-  VidTrack ts[AUDIO_MAX];
-  int n = video_audio_tracks(ts, AUDIO_MAX);
-  for (int k = 0; k < nw; k++)
-    for (int i = 0; i < n; i++)
-      if (lang_match(ts[i].lang, want[k])) {
+  /* Prefer file tracks when available (they have reliable language info),
+     fall back to TV native tracks. */
+  AudioTracks a;
+  audio_read(&a);
+  int use_file = a.nFile && (mkv && mkv_listed(mkv));
+  if (use_file) {
+    for (int k = 0; k < nw; k++)
+      for (int i = 0; i < a.nFile; i++)
+        if (lang_match(a.file[i].lang, want[k])) {
+          set_audio(a.native[a.map[i]].idx, i);
+          return;
+        }
+  } else {
+    VidTrack ts[AUDIO_MAX];
+    int n = video_audio_tracks(ts, AUDIO_MAX);
+    for (int k = 0; k < nw; k++)
+      for (int i = 0; i < n; i++)
+        if (lang_match(ts[i].lang, want[k])) {
+          set_audio(ts[i].idx, -1);
+          return;
+        }
+    for (int i = 0; SB_WINDOWED && i < n; i++)
+      if (lang_match(ts[i].lang, "eng")) {
         set_audio(ts[i].idx, -1);
         return;
       }
-  for (int i = 0; SB_WINDOWED && i < n; i++)
-    if (lang_match(ts[i].lang, "eng")) {
-      set_audio(ts[i].idx, -1);
-      return;
-    }
+  }
 }
 static int aud_copyable(const char *codec) {
   static const char *const formats[] = { "AC3", "EAC3", "AAC", "DTS", "TRUEHD", "MPEG/L3", "MPEG/L2", "MP3", "MP2" };
