@@ -527,8 +527,8 @@ static Setting playBase[22], playS[27]; /* (and the two Trailer rows, and the US
 static Setting usbBase[3];
 static Setting subsS[17];
 static Setting audS[5];
-static Setting
-    lookS[14]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher row: 13, and the next episodes' time) */
+static Setting lookS[16]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher
+                             row: 13, the next episodes' time, the two browse filter rows) */
 enum {
 #if SB_WEBOS
   PERF_CACHE,
@@ -2335,6 +2335,18 @@ static void build(void) {
   lookS[nlook++] = upcomingBase;
   set_s(&lookS[nlook++], "homeMyList", "My List on Home",
         "A row of the films and series you saved, right under Continue Watching", OO, 2, "false");
+  if (!form_touch()) {
+    static const Opt BROWSE[] = { { "original", "Original" },
+                                  { "filters", "Original + filters" },
+                                  { "sidebar", "Left menu + filters" } };
+    static const Opt FILTERS[] = { { "auto", "Automatic" }, { "show", "Always show" }, { "hide", "Always hide" } };
+    set_s(&lookS[nlook++], "browseLayout", "Filter panel style",
+          "Original + filters shows a bar on the Catalogue tab only. Left menu + filters opens a side panel on "
+          "Catalogue, Series and Movies",
+          BROWSE, 3, "original");
+    set_s(&lookS[nlook++], "browseFilters", "Browse filters", "Automatic shows filters on browsing pages only", FILTERS,
+          3, "auto");
+  }
 #if SB_WATCH_NEXT
   if (plat_watch_next_ok())
     set_s(&lookS[nlook++], "watchNextRow", "Continue Watching on the TV's home screen",
@@ -2852,6 +2864,8 @@ int settings_apply_pref(const char *k, const char *v) {
     board_cw_stale(); /* the row's cards take the new shape */
   if (!strcmp(k, "homeMyList"))
     board_invalidate(); /* Home's rows again, with My List or without it */
+  if (!strncmp(k, "browse", 6))
+    board_filters_changed();
   if (!strcmp(k, "netLogs"))
     net_logs_set(v);
   if (!strcmp(k, "updAuto"))
@@ -3063,6 +3077,8 @@ static void set_val(Setting *o, const char *v, int dir) {
     board_cw_stale();
   if (!strcmp(o->k, "homeMyList"))
     board_invalidate();
+  if (!strncmp(o->k, "browse", 6))
+    board_filters_changed();
   if (!strcmp(o->k, "reduceMotion") && !strcmp(v, app_system_motion_reduced() ? "true" : "false"))
     store_set("reduceMotion", NULL); /* (the same as the system's: it follows the system again) */
   if (!strcmp(o->k, "reduceMotion"))
@@ -3155,7 +3171,7 @@ static int keep_ds(const Setting *o) {
          !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "autoBestWait") || !strcmp(o->k, "__bestLang") ||
          !strcmp(o->k, "autoBestOrder") || !strcmp(o->k, "autoAddonOrder") || !strcmp(o->k, "prefRes") ||
          !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") || !strcmp(o->k, "bgPreview") ||
-         !strcmp(o->k, "__tmdbKey") || !strncmp(o->k, "__tmdb", 6) ||
+         !strcmp(o->k, "__tmdbKey") || !strncmp(o->k, "__tmdb", 6) || !strncmp(o->k, "browse", 6) ||
          (!strcmp(o->k, "homeLayout") && !strcmp(store_get("homeLayout", "cinematic"), "combined"));
 } /* (bgPreview: its warning about rate limits has to be read; the TMDB key: how to add it; the combined Home: its name
      does not say what it does) */

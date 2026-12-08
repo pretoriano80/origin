@@ -117,6 +117,9 @@ int sb_video_cats(VideoCat *out, int max); /* those that can be asked with nothi
 /* one of them with a category chosen (its "genre" option) in place of the first one; 0 when it cannot be asked so */
 int sb_video_cat_with(const VideoCat *c, const char *genre, CatalogDef *out);
 int sb_video_addons(void); /* how many addons offer one */
+/* the browse filters: the catalogues of films and series (type NULL: both) the Catalogue tab shows, in its order; made
+   with a genre by sb_video_cat_with */
+int sb_browse_cats(VideoCat *out, int max, const char *type);
 int sb_all_defs(CatalogDef *out,
                 int max); /* the Catalogue tab: every installed catalogue it was not told to leave out */
 /* a catalogue Settings offers as the source of Home's hero: its id (see sb_catalog_id), its name and its addon's */

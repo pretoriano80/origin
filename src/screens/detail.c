@@ -649,22 +649,152 @@ static Item meta_item(void) {
     snprintf(it.name, sizeof it.name, "%s", D.p.it.name);
   return it;
 }
+static void set_watched_all(const Item *it, const cJSON *meta, int series, int on) {
+  cJSON *l = lib_get(it->id);
+  if (!l)
+    l = lib_new_item(it);
+  if (series)
+    lib_set_series_aired(l, js_arr(meta, "videos"), on); /* only what has aired */
+  else
+    lib_set_movie_watched(l, on);
+  app_refresh_boards();
+}
 static void toggle_watched_all(void) {
   if (!D.meta) {
     toast(T("Could not load title"), 2000, NULL);
     return;
   }
-  int on = !watched_now();
   Item it = meta_item();
-  cJSON *l = lib_get(ID());
-  if (!l)
-    l = lib_new_item(&it);
-  if (is_series())
-    lib_set_series_aired(l, js_arr(D.meta, "videos"), on); /* only what has aired */
-  else
-    lib_set_movie_watched(l, on);
-  app_refresh_boards();
+  set_watched_all(&it, D.meta, is_series(), !watched_now());
   detail_refresh_watched();
+}
+static void toggle_library(const Item *it) {
+  int was = lib_has(it->id);
+  sound_play(SND_TOGGLE);
+  cwmenu_fx_lib(!was, it);
+  lib_toggle(it);
+  app_refresh_boards();
+}
+/* ---- a card's own buttons on the browse pages ---- */
+static int item_series(const Item *it) {
+  return !strcmp(it->type, "series");
+}
+int detail_item_watched(const Item *it) {
+  cJSON *l = lib_get(it->id);
+  if (!item_series(it))
+    return lib_movie_watched(l);
+  const cJSON *m = sb_meta_cached(it->type, it->id);
+  return m && lib_series_watched(l, js_arr(m, "videos"));
+}
+static Item item_full(const Item *src, const cJSON *meta) { /* the card with its page's words, for the library */
+  Item it = *src;
+  if (meta) {
+    memset(&it, 0, sizeof it);
+    sb_fill_item(&it, meta, src->type);
+    if (!it.name[0])
+      snprintf(it.name, sizeof it.name, "%s", src->name);
+    if (!it.poster[0])
+      snprintf(it.poster, sizeof it.poster, "%s", src->poster);
+  }
+  snprintf(it.id, sizeof it.id, "%s", src->id);
+  snprintf(it.type, sizeof it.type, "%s", src->type);
+  return it;
+}
+static double ep_no(const cJSON *v) {
+  return js_num(v, "episode", js_num(v, "number", 0));
+}
+/* the episode Play is for: the one being watched, else the first aired one not seen, else the first */
+static const cJSON *item_episode(const Item *it, const cJSON *meta) {
+  const cJSON *l = lib_get(it->id), *videos = js_arr(meta, "videos"), *v, *next = NULL, *first = NULL;
+  const char *at =
+      js_num(js_obj(l, "state"), "timeOffset", 0) > 60000 ? js_str(js_obj(l, "state"), "video_id", "") : "";
+  int n = videos ? cJSON_GetArraySize(videos) : 0, i = 0;
+  int *seen = n ? calloc((size_t)n, sizeof *seen) : NULL;
+  if (!seen)
+    return NULL;
+  lib_ep_watched_map(l, videos, seen);
+  cJSON_ArrayForEach(v, videos) {
+    int done = seen[i++], s = (int)js_num(v, "season", 0);
+    if (*at && !strcmp(js_str(v, "id", ""), at)) {
+      free(seen);
+      return v;
+    }
+#define EP_EARLIER(b) (!(b) || s < js_num(b, "season", 0) || (s == js_num(b, "season", 0) && ep_no(v) < ep_no(b)))
+    if (!s) /* (the specials are never what comes next) */
+      continue;
+    if (EP_EARLIER(first))
+      first = v;
+    if (!done && !sb_video_unreleased(v) && EP_EARLIER(next))
+      next = v;
+#undef EP_EARLIER
+  }
+  free(seen);
+  return next ? next : first ? first : videos->child;
+}
+static void item_play(const Item *it, const cJSON *meta) {
+  const cJSON *ep = NULL, *st = js_obj(lib_get(it->id), "state");
+  const char *v = js_str(js_obj(meta, "behaviorHints"), "defaultVideoId", "");
+  char vid[80], label[200] = "";
+  if (item_series(it)) {
+    if (!(ep = item_episode(it, meta))) {
+      toast(T("No episodes available"), 2200, NULL);
+      return;
+    }
+    v = js_str(ep, "id", "");
+    const char *name = js_str(ep, "name", js_str(ep, "title", ""));
+    snprintf(label, sizeof label, "S%d · E%d%s%s", (int)js_num(ep, "season", 0), (int)ep_no(ep), *name ? "  ·  " : "",
+             name);
+  } else
+    snprintf(label, sizeof label, "%s", js_str(meta, "releaseInfo", js_str(meta, "year", "")));
+  snprintf(vid, sizeof vid, "%s", *v ? v : it->id);
+  Stream r;
+  if (!best_on())
+    streams_show(it->type, it->id, vid, js_str(meta, "locName", js_str(meta, "name", it->name)), label);
+  else if (js_num(st, "timeOffset", 0) > 60000 && (!ep || !strcmp(js_str(st, "video_id", ""), vid)) &&
+           sb_resume_stream(it->id, vid, &r))
+    app_play_auto(&r, it->type, it->id, vid, 0);
+  else
+    player_choose_best(it->type, it->id, vid);
+}
+static void item_act(const Item *it, const cJSON *meta, int action) {
+  if (action == DETAIL_BOARD_PLAY)
+    item_play(it, meta);
+  else {
+    Item full = item_full(it, meta);
+    int series = item_series(it);
+    set_watched_all(&full, meta, series, !detail_item_watched(it));
+  }
+}
+static struct { /* the last press that had to wait for its title's page */
+  Item it;
+  int action;
+  Scr screen;
+  unsigned gen;
+} itemAsk;
+static void on_item_meta(cJSON *meta, void *ud) {
+  if ((unsigned)(uintptr_t)ud != itemAsk.gen || SCR != itemAsk.screen)
+    return; /* (another press since, or the viewer has gone elsewhere: nothing starts to play there) */
+  if (!meta)
+    toast(T("Could not load title"), 2000, NULL);
+  else
+    item_act(&itemAsk.it, meta, itemAsk.action);
+}
+void detail_board_action(const Item *it, int action) {
+  cJSON *meta = sb_meta_cached(it->type, it->id);
+  itemAsk.gen++;
+  if (action == DETAIL_BOARD_TRAILER)
+    detail_trailer(it->type, it->id, it->name);
+  else if (action == DETAIL_BOARD_LIBRARY) {
+    Item full = item_full(it, meta);
+    toggle_library(&full);
+  } else if (meta || (action == DETAIL_BOARD_WATCHED && !item_series(it)))
+    item_act(it, meta, action);
+  else {
+    itemAsk.it = *it;
+    itemAsk.action = action;
+    itemAsk.screen = SCR;
+    sb_meta(it->type, it->id, on_item_meta, (void *)(uintptr_t)itemAsk.gen);
+  }
 }
 /* reviews: the panel, grown out of the button (for a series, with a switch between the show and the season in view) */
 static void show_reviews(void) {
@@ -732,11 +862,7 @@ static void btn_act(int kind) {
     app_go(SCR_SIM, &p, 0);
   } else if (kind == B_LIB) {
     Item it = meta_item();
-    int was = lib_has(it.id);
-    sound_play(SND_TOGGLE);
-    cwmenu_fx_lib(!was, &it);
-    lib_toggle(&it);
-    app_refresh_boards();
+    toggle_library(&it);
   } /* the chip, as from a card's menu */
   else if (kind == B_EYE) {
     Item ep;
@@ -995,8 +1121,9 @@ static void facts_build(void) {
   snprintf(D.facts[1], sizeof D.facts[1], "%s", co);
   D.nfacts = (D.facts[0][0] || D.facts[1][0]) ? 1 : 0;
 }
-static const char *desc_text(void) {
-  return js_str(D.meta, "description", D.p.it.description);
+static const char *desc_text(void) { /* the longer of the page's words and the card's: either can be cut short */
+  const char *m = js_str(D.meta, "description", ""), *c = D.p.it.description;
+  return strlen(c) > strlen(m) ? c : m;
 }
 /* the synopsis as the page shows it: not there when it is hidden (a channel's: what is on, always) */
 static const char *desc_page(void) {

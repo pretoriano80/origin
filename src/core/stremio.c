@@ -1198,6 +1198,23 @@ int sb_video_cats(VideoCat *out, int max) {
   int a = 0;
   return video_walk(out, max, &a);
 }
+int sb_browse_cats(VideoCat *out, int max, const char *type) {
+  DefsWalk w = { .max = HOME_MAX, .chosen = 1 };
+  int n = 0;
+  home_say(&w.say, ROWS_CATALOGUE);
+  cat_walk(defs_one, &w, 0);
+  for (int i = 0; i < w.nb && n < max; i++) {
+    const CatRef *r = &w.best[i];
+    const char *ty = js_str(r->cat, "type", "");
+    if (type ? strcmp(ty, type) : strcmp(ty, "movie") && strcmp(ty, "series"))
+      continue;
+    ref_def(r, &out[n].def);
+    copy_str(out[n].name, sizeof out[n].name, js_str(r->cat, "name", js_str(r->cat, "id", "")));
+    copy_str(out[n].addon, sizeof out[n].addon, addon_name(r->ad));
+    out[n++].cat = r->cat;
+  }
+  return n;
+}
 int sb_video_addons(void) {
   static unsigned seen;
   static int n;

@@ -9,6 +9,7 @@
 #include "screens/livelist.h"
 #include "screens/search.h"
 #include "screens/streams.h"
+#include "screens/detail.h"
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/tmdb.h"
@@ -70,6 +71,7 @@
 #define HOME_SPOT_DY 466.0f /* the rows under the billboard: the first row's title just below it */
 #define CINE_TOP 104.0f /* the focused row's top, docked under the bar */
 #define CINE_DET_H 150.0f /* the details under the open card */
+#define CINE_RICH_DET_H 490.0f /* with the whole synopsis and the buttons (cine_rich) */
 #define CINE_DESC_W 940.0f /* about 70 characters a line at 27 px */
 #define RANK_W 130.0f /* a Top 10 card's numeral, in front of it */
 /* cp: each card's resolved picture and words beside its item (cpSt 0 not yet, 1 final, 2 its translation may still
@@ -192,6 +194,7 @@ typedef struct {
   int autoRow; /* Home: the focus is on the first row shown because nothing has moved it yet (it follows that row) */
   int combo; /* the combined layout: the cinematic billboard, then the classic hero over the rows */
   int recsFeat; /* feat[] holds a For You page's billboard (else the Cinemeta spotlight's titles) */
+  int actionFocus; /* 0 the poster, 1..4 the rich details' Play, Trailer, Library and Watched controls */
   unsigned recsVer;
   double tabReadyAt;
   int fy; /* Shows / Movies built from their For You page (else Cinemeta rows) */
@@ -657,6 +660,7 @@ static void *tok(Board *b, int row) {
 }
 static void col_search(Board *b);
 static void home_ask(Board *b, int anchor);
+static void feat_arm(Board *b);
 static int colPend, colSearched;
 static void on_catalog(ItemList *l, int cached, void *ud) {
   (void)cached;
@@ -1398,6 +1402,7 @@ const char *board_catalogue_hidden(void) {
 static double liveAt; /* the same for Live TV */
 #define CATDEFS 60 /* the Catalogue: every installed catalogue of every addon, as many as fit the board's rows */
 #define HOME_CATS CATDEFS /* Home: every installed catalogue, as many as the board's rows hold */
+#include "screens/boardfilt.h"
 static void build_catalog_rows(Board *b, int disc, int keep) {
   b->animeLibVer = lib_anime_version();
   b->kindsSeen = kindsAsk;
@@ -1467,7 +1472,7 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
   }
   if (disc) {
     layout_set(b, b->dtype ? layout_want() : LAY_CLASSIC);
-    if (b->dtype == 0 || b->dtype == 3)
+    if (b->dtype == 0 || (b->dtype == 3 && !filt_on(b)))
       col_disc_rows(b); /* (the collections live on the Catalogue now; phones' Discover keeps them) */
   }
   int kb = disc && (b->dtype == 1 || b->dtype == 2), an = disc && b->dtype == 4;
@@ -1475,6 +1480,7 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
   int phCat =
       form_touch() && (!disc || b->dtype == 3); /* (a phone's Home and Catalogue ask their rows as they come near) */
   int fy = kb && fy_ok(b), pg = b->dtype == 1 ? RECS_PG_SHOWS : RECS_PG_MOVIES;
+  int picked = disc && filt_on(b); /* only what the filters leave, in place of the recommendations and catalogues */
   b->fy = fy;
   if (kb)
     b->recsVer = recs_version();
@@ -1483,7 +1489,7 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
   static CatalogDef defs[CATDEFS]; /* (the main thread only; too big for a stack) */
   if (kb) {
     board_cw_row_kind(b, b->dtype == 1 ? LIB_CW_SERIES : LIB_CW_MOVIES);
-    if (fy)
+    if (fy && !picked)
       kind_recs_rows(b, pg);
   }
   int lazyHome = !disc && !form_touch(); /* a TV's Home asks a catalogue row only as the focus nears it (rows_window) */
@@ -1495,6 +1501,10 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
     live_favourites(b);
     int room = MAXROWS - b->n;
     nd = sb_live_defs(defs, room < CATDEFS ? room : CATDEFS);
+  } else if (picked) {
+    nd = filt_defs(b, defs, CATDEFS);
+    for (int i = 0, hide = kb && app_anime_on(); i < nd; i++)
+      defs[i].noAnime = hide;
   } else if (fy)
     nd = 0;
   else if (kb) {
@@ -1855,10 +1865,19 @@ static void on_meta(cJSON *m, void *ud) {
     if (mid[0] && strcmp(mid, it->id) && strcmp(mim, it->id) && (sb_is_imdb(it->id) || sb_is_imdb(mid)))
       return;
   }
-  if (!it->description[0]) {
+  { /* the title page's words when the catalogue gave none or fewer (a catalogue can cut a synopsis short, "...") */
     const char *d = cJSON_GetStringValue(cJSON_GetObjectItem(m, "description"));
-    if (d)
+    if (d && strlen(d) > strlen(it->description)) {
       snprintf(it->description, sizeof it->description, "%s", d);
+      if (strlen(d) >= sizeof it->description) { /* (cut by the card's room: not in the middle of a letter) */
+        size_t l = strlen(it->description);
+        while (l && ((unsigned char)it->description[l - 1] & 0xC0) == 0x80)
+          l--;
+        if (l && (unsigned char)it->description[l - 1] >= 0xC0)
+          l--;
+        it->description[l] = 0;
+      }
+    }
   }
   if (b->dtype == 4 && !strncmp(it->id, "anilist:", 8)) { /* the Anime tab: the Kitsu meta gives the fanart, the logo
                                                              and IMDb; the line is anime's own (never seasons) */
@@ -1980,10 +1999,24 @@ static void hero_view(Board *b, HeroView *v) {
   }
   v->sig = h;
 }
+#define CINE_RICH_W \
+  (4.0f * fminf(290.0f, ((SB_W - 96.0f - 3.0f * 18.0f) * 0.25f)) + 3.0f * 18.0f) /* match the four-button row */
+#define CINE_RICH_LINES(b) (filt_mode(b) == 1 ? 4 : 6) /* so the buttons stay on the page, under the filter bar too */
+#define CINE_RICH_ACTION_Y(b) (filt_mode(b) == 1 ? 200.0f : 240.0f) /* the buttons' place under a short synopsis */
+/* one catalogue picked in the filters: the focused card's whole synopsis and its buttons stand under the row, where the
+   next row would have been */
+static int cine_rich(const Board *b) {
+  int tab = filt_tab(b);
+  if (b != cur() || !b->cine || tab < 0 || !filt_mode(b) || !filtPick[tab].cat[0] || b->rowIdx < 0 || b->rowIdx >= b->n)
+    return 0;
+  const Row *r = &b->rows[b->rowIdx];
+  return !r->hidden && !r->closing && !r->wide && !r->ntiles && r->hasDef;
+}
 /* the description's lines all rasterised, as each face draws it (the missing ones are asked for) */
 static int desc_ready(Board *b, const char *d) {
   return !d[0] || (spot1(b)  ? text_wrapped_ready(d, 1080, 2, DESC_PX, 400, 0)
-                   : b->cine ? text_wrapped_ready(d, CINE_DESC_W, 2, DESC_PX, 400, 0)
+                   : b->cine ? (cine_rich(b) ? text_wrapped_ready(d, CINE_RICH_W, CINE_RICH_LINES(b), DESC_PX, 400, 0)
+                                             : text_wrapped_ready(d, CINE_DESC_W, 2, DESC_PX, 400, 0))
                              : text_wrapped_ready(d, HERO_W, 3, DESC_PX, 400, 0));
 }
 static const char *hero_key(const Board *b) {
@@ -2509,18 +2542,141 @@ static void bill_draw(Board *b) {
   }
   gfx_opacity_pop();
 }
-/* the open card's details, under it (cinematic Home): the facts, then two lines of description */
-static void cine_details(Board *b, float x, float y, int rtl) {
-  if (!b->heroSet || b->heroA.v <= 0.002f)
+/* The expanded filtered-row layout uses the whole width for the synopsis, then one centered action row. */
+#define CINE_ACTION_W 290.0f
+#define CINE_ACTION_H 62.0f
+#define CINE_ACTION_GAP 18.0f
+
+static int cine_actions_ready(Board *b) {
+  if (!b || filt.open || !cine_rich(b)) /* (the panel covers the page) */
+    return 0;
+  Row *r = &b->rows[b->rowIdx];
+  const Item *it = focused_of(b);
+  return !r->hidden && !r->closing && !r->wide && !r->ntiles && it && b->heroSet && !strcmp(b->hero.id, it->id) &&
+         !strcmp(b->hero.type, it->type);
+}
+static void cine_action_label(const Item *it, int action, char *label, size_t cap, const char **icon) {
+  switch (action) {
+  case DETAIL_BOARD_PLAY:
+    *icon = "play";
+    snprintf(label, cap, "%s",
+             T(js_num(js_obj(lib_get(it->id), "state"), "timeOffset", 0) > 60000 ? "Resume" : "Play"));
+    break;
+  case DETAIL_BOARD_TRAILER:
+    *icon = "trailer";
+    snprintf(label, cap, "%s", T("Trailer"));
+    break;
+  case DETAIL_BOARD_LIBRARY: {
+    int on = lib_has(it->id);
+    *icon = on ? "check" : "plus";
+    snprintf(label, cap, "%s", T(on ? "In Library" : "Add to Library"));
+    break;
+  }
+  default: {
+    int on = detail_item_watched(it);
+    *icon = on ? "eyeOff" : "eye";
+    snprintf(label, cap, "%s", T(on ? "Mark as unwatched" : "Mark as watched"));
+    break;
+  }
+  }
+}
+static void cine_action_focus(int ri, int action) {
+  Board *b = cur();
+  if (!b || ri != b->rowIdx || action < 0 || action > 3 || !cine_actions_ready(b))
     return;
+  topnav_leave();
+  filt.focus = -1;
+  if (b->actionFocus != action + 1) {
+    b->actionFocus = action + 1;
+    sound_focus();
+  }
+}
+static void cine_action_click(int ri, int action) {
+  Board *b = cur();
+  if (!b || ri != b->rowIdx || action < 0 || action > 3 || !cine_actions_ready(b))
+    return;
+  topnav_leave();
+  filt.focus = -1;
+  b->actionFocus = action + 1;
+  const Item *it = focused_of(b);
+  if (it)
+    detail_board_action(it, action);
+}
+static float cine_action_row_x(float *buttonW) {
+  float available = SB_W - 96.0f;
+  float w = fminf(CINE_ACTION_W, (available - 3.0f * CINE_ACTION_GAP) * 0.25f);
+  if (w < 210.0f)
+    return -1.0f;
+  *buttonW = w;
+  return 48.0f; /* align the action row with the synopsis column */
+}
+static void cine_actions_draw(Board *b, float y) {
+  if (!cine_actions_ready(b))
+    return;
+  float bw = 0;
+  float x = cine_action_row_x(&bw);
+  if (x < 0)
+    return;
+  const Item *it = focused_of(b);
+  if (!it)
+    return;
+  for (int i = 0; i < 4; i++) {
+    char label[96];
+    const char *icon = NULL;
+    cine_action_label(it, i, label, sizeof label, &icon);
+    float bx = x + i * (bw + CINE_ACTION_GAP);
+    int focused = b->actionFocus == i + 1;
+    float sx = bx, sy = y, ex = bx + bw, ey = y + CINE_ACTION_H;
+    gfx_xform_point(&sx, &sy);
+    gfx_xform_point(&ex, &ey);
+    int hover = app_ptr_over(sx, sy, ex - sx, ey - sy);
+    int lit = focused || hover;
+    uint32_t fg = lit ? RGB(0x16, 0x18, 0x1d) : WHITE_A(238);
+    gfx_rrect(bx, y, bw, CINE_ACTION_H, CINE_ACTION_H * 0.5f,
+              lit ? col_alpha(RGB(0xe4, 0xe6, 0xeb), focused ? 0.94f : 0.84f) : RGBA(28, 31, 38, 190));
+    gfx_ring(bx, y, bw, CINE_ACTION_H, CINE_ACTION_H * 0.5f, focused ? 2.0f : 1.0f,
+             focused ? WHITE_A(235)
+             : lit   ? WHITE_A(190)
+                     : WHITE_A(48));
+    icon_draw(icon, bx + 16, y + 16, 30, fg);
+    text_draw(label, bx + 56, y + (CINE_ACTION_H - text_line_height(20)) * 0.5f, 20, 650, fg, 0, bw - 66, ALIGN_LEFT);
+  }
+}
+/* Register after the row arrows as well: action hit targets must win over the card's earlier targets. */
+static void cine_actions_hit(Board *b, float y) {
+  if (!cine_actions_ready(b))
+    return;
+  float bw = 0;
+  float x = cine_action_row_x(&bw);
+  if (x < 0)
+    return;
+  for (int i = 0; i < 4; i++) {
+    float bx = x + i * (bw + CINE_ACTION_GAP);
+    hit_add(bx, y, bw, CINE_ACTION_H, cine_action_focus, cine_action_click, b->rowIdx, i);
+  }
+}
+static float cine_details(Board *b, float x, float y, int rtl) {
+  if (!b->heroSet || b->heroA.v <= 0.002f)
+    return y;
   HeroView *v = &b->view;
   HeroLay *hl = hero_lay(b);
-  int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
+  int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT, rich = cine_rich(b);
   gfx_opacity_push(b->heroA.v);
   meta_draw_p(&hl->mp, x, y, WHITE_A(230), align);
-  if (v->desc[0])
-    text_draw_wrapped(v->desc, x, y + 44, CINE_DESC_W, 2, DESC_PX, 400, WHITE_A(210), 0, align, DESC_LH);
+  float ny = y + 44;
+  if (v->desc[0]) {
+    float plotX = rich ? 48.0f : x;
+    float plotAnchor = rich && rtl ? plotX + CINE_RICH_W : plotX;
+    int nl = text_draw_wrapped(v->desc, plotAnchor, ny, rich ? CINE_RICH_W : CINE_DESC_W, rich ? CINE_RICH_LINES(b) : 2,
+                               DESC_PX, 400, WHITE_A(210), 0, align, DESC_LH);
+    ny += nl * DESC_LH;
+  }
+  /* Credits are intentionally omitted; keep the actions fixed below the synopsis rather than following its length. */
+  float actionsY = rich ? fmaxf(y + CINE_RICH_ACTION_Y(b), ny + 48.0f) : ny;
+  if (rich)
+    cine_actions_draw(b, actionsY);
   gfx_opacity_pop();
+  return actionsY;
 }
 #define CROP_LOGO_W 260
 #define CROP_LOGO_H 88
@@ -2780,6 +2936,7 @@ int board_disc_type(void) {
 void board_disc_type_set(int t) {
   int bi = t == 2 ? 3 : t == 3 ? B_CATALOGUE : t == 4 ? B_ANIME : t == 5 ? B_LIVE : 1;
   discBoard = bi;
+  filt_leave();
   Board *b = &boards[bi];
   if (b->dtype == t)
     return;
@@ -3118,6 +3275,43 @@ static int board_key(Board *b, int k) {
     return 1;
   }
 #endif
+  if (filt_key(b, k))
+    return 1;
+  if (b->actionFocus && !cine_actions_ready(b))
+    b->actionFocus = 0; /* the row or title changed while the strip had focus */
+  if (b->actionFocus) {
+    int idx = b->actionFocus - 1;
+    if (k == K_BACK) {
+      b->actionFocus = 0;
+      sound_focus();
+    } else if (k == K_LEFT) {
+      if (idx > 0) {
+        b->actionFocus = idx; /* move to the previous button in the horizontal row */
+        sound_focus();
+      }
+    } else if (k == K_RIGHT) {
+      if (idx < 3) {
+        b->actionFocus = idx + 2; /* move to the next button in the horizontal row */
+        sound_focus();
+      }
+    } else if (k == K_UP) {
+      b->actionFocus = 0; /* return to the selected poster */
+      sound_focus();
+    } else if (k == K_DOWN) {
+      int n = first_visible_row(b, b->rowIdx + 1, 1);
+      if (n >= 0) {
+        b->actionFocus = 0;
+        b->rowIdx = n;
+        hero_soon(b, 150);
+      } else
+        nudge_start(&b->rows[b->rowIdx].nudge, K_DOWN);
+    } else if (k == K_OK || k == K_PLAY || k == K_PLAYPAUSE) {
+      const Item *it = focused_of(b);
+      if (it)
+        detail_board_action(it, k == K_OK ? idx : DETAIL_BOARD_PLAY);
+    }
+    return 1;
+  }
   if (spotOn(b) && lay0(b)) { /* the billboard: Play / More info; past them, the next or previous title */
     if (k == K_RIGHT) {
       if (b->billBtn == 0)
@@ -3240,11 +3434,19 @@ static int board_key(Board *b, int k) {
   if (k == K_RIGHT)
     move_h(b, 1);
   else if (k == K_LEFT) {
-    if (r->col <= 0 && !app_key_held() && b->kind == 1 && (b->dtype == 1 || b->dtype == 2))
-      topnav_focus(); /* Shows, Movies: past the first card, the menu, from any row (a held Left stops there). Home stays */
+    if (filt_mode(b) == 2 && r->col <= 0 && !app_key_held())
+      filt_open(b); /* the filters come from that edge */
+    else if (r->col <= 0 && !app_key_held() && b->kind == 1 && (b->dtype == 1 || b->dtype == 2))
+      topnav_focus(); /* Shows, Movies: past the first card, the menu, from any row (a held Left stops there). Home
+                         stays */
     else
       move_h(b, -1);
   } else if (k == K_DOWN) {
+    if (cine_actions_ready(b)) {
+      b->actionFocus = 1; /* Down from the selected card enters Play */
+      sound_focus();
+      return 1;
+    }
     int n = first_visible_row(b, b->rowIdx + 1, 1);
     if (n >= 0) {
       b->rowIdx = n;
@@ -3256,6 +3458,10 @@ static int board_key(Board *b, int k) {
     if (n >= 0) {
       b->rowIdx = n;
       hero_soon(b, 150);
+    } else if (filt_mode(b) == 1) {
+      filt_ready(b);
+      filt.focus = 0;
+      sound_focus();
     } else if (spotk(b) && b->nfeat) {
       b->featOn = 1;
       b->billBtn = 0;
@@ -3396,6 +3602,8 @@ static int key_disc(int k) {
 }
 static const Item *focused_cur(void) {
   Board *b = cur();
+  if (b && (b->actionFocus || (filt.focus >= 0 && filt_mode(b))))
+    return NULL; /* (the app would take OK as a press on the card) */
   return b && !(live_list(b) && livelist_on_category()) ? focused_of(b) : NULL;
 }
 static void open_disc(const Item *it) {
@@ -3410,6 +3618,7 @@ static void card_focus(int r, int c) {
   Board *b = cur();
   if (!b || r >= b->n)
     return;
+  b->actionFocus = 0;
   Row *row = &b->rows[r];
   if (c > col_last(row))
     return;
@@ -3614,6 +3823,7 @@ static void board_tick(float dt) {
     if (first < 0)
       first = first_visible_row(b, b->rowIdx - 1, -1);
     if (first >= 0) {
+      b->actionFocus = 0;
       b->rowIdx = first;
       hero_soon(b, 0);
     }
@@ -3720,10 +3930,10 @@ static void board_tick(float dt) {
     int fo = focusOn(b);
     for (int i = 0; i < b->n; i++)
       b->rows[i].extra = b->cine && fo && i == b->rowIdx && b->rows[i].items.n && !b->rows[i].wide && !b->rows[i].ntiles
-                             ? CINE_DET_H
+                             ? (cine_rich(b) ? CINE_RICH_DET_H : CINE_DET_H)
                              : 0;
-    tween_to(&b->topY, b->cine && !spotOn(b) && !(b->bill && topNav.active && !b->rowIdx) ? CINE_TOP : ROWS_TOP, 0.32f,
-             EASE_WEB);
+    int dock = b->cine && !spotOn(b) && !(b->bill && topNav.active && !b->rowIdx);
+    tween_to(&b->topY, dock ? CINE_TOP + (filt_band(b) ? FILT_BAND : 0) : ROWS_TOP, 0.32f, EASE_WEB);
     tween_tick(&b->topY, dt);
   }
   if (spotk(b)) {
@@ -4188,6 +4398,7 @@ static void row_page(int ri, int dir) {
     return;
   }
   topnav_leave();
+  b->actionFocus = 0;
   if (ri != b->rowIdx)
     b->rowIdx = ri;
   b->autoRow = 0;
@@ -4244,6 +4455,8 @@ void board_wheel_step(int ri, int dir) {
   if (!b || ri < 0 || ri >= b->n || b->rows[ri].hidden)
     return;
   Row *r = &b->rows[ri];
+  if (ri == b->rowIdx)
+    b->actionFocus = 0;
   int from = (int)(r->off.to / step_of(r) + 0.5f);
   int col = from + dir;
   if (col < 0 || col > col_last(r))
@@ -4515,6 +4728,8 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
   prep_check(r);
   float rk = 1;
   int rem = b->remAt > 0 && ri == b->remRow && (rk = (float)((app_now() - b->remAt) / 0.38)) < 1;
+  int actionHits = 0;
+  float actionX = 0, actionY = 0;
   if (rem)
     rk = ease_apply(EASE_CSS_EASEOUT, rk);
   else if (ri == b->remRow)
@@ -4662,8 +4877,11 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
         gfx_ring(ox, cy, ow, ch, CARD_R, 3, WHITE_A((int)(235 * va)));
       }
     } /* the video shows through, under the card's own edge */
-    if (b->cine && r->extra > 0)
-      cine_details(b, rtl ? ox + ow : ox, cy + ch + 24, rtl);
+    if (b->cine && r->extra > 0) {
+      actionX = rtl ? ox + ow : ox;
+      actionY = cine_details(b, actionX, cy + ch + 24, rtl);
+      actionHits = b->heroSet && b->heroA.v > 0.002f && cine_actions_ready(b);
+    }
     if (ra < 1)
       gfx_opacity_pop();
   }
@@ -4735,6 +4953,8 @@ static void row_draw(Board *b, Row *r, int ri, float y, int near, float rowA) {
        ) && ra > 0.5f)
     row_arrows(b, r, ri, cy, ch);
 #endif
+  if (actionHits)
+    cine_actions_hit(b, actionY); /* the buttons win over every row/card hit registered earlier */
   gfx_offset_pop();
 }
 /* the first screen kept in memory (Home): the billboard's picture and the first cards (sharp crops and logos) of rows 0
@@ -4803,6 +5023,7 @@ static void board_draw(void) {
   } else
 #endif
     hero_draw(b);
+  filt_bar_draw(b);
   {
     const ColFolder *tf =
         focusOn(b) ? tile_cur(b) : NULL; /* a tile in focus: its logo, or its name, where a title's would be */
@@ -4914,6 +5135,7 @@ static void board_draw(void) {
     home_pin(b);
   gfx_offset_pop();
   gfx_clip_pop();
+  fp_draw(b);
 }
 /* the first cards of the first rows (as drawn): asked for; whether all are in */
 static int first_cards(Board *b, int nrows) {
@@ -5207,6 +5429,13 @@ void board_rebuild(void) {
     tween_set(&b->rows[i].pos, b->rows[i].pos.to);
   }
   hero_soon(b, 70);
+}
+void board_filters_changed(void) {
+  /* the three pages that can have them: with none, each shows its usual rows again */
+  boards[B_CATALOGUE].built = boards[1].built = boards[3].built = 0;
+  filt_leave();
+  if (SCR == SCR_DISC && (discBoard == B_CATALOGUE || discBoard == 1 || discBoard == 3))
+    board_rebuild();
 }
 void board_refresh_current(void) {
   Board *b = cur();

@@ -20,6 +20,7 @@ void board_cw_stale(void); /* Up next changed: Continue Watching is built again 
 void board_catalogue_stale(void); /* Settings > Catalogue rows changed: that tab is built again when shown */
 const char *board_catalogue_hidden(void); /* the words for that tab with every catalogue hidden there, or NULL */
 void board_kinds_stale(void); /* Home's catalogues changed: Shows and Movies rebuild */
+void board_filters_changed(void); /* the browse layout or filters setting changed */
 void board_rebuild(void); /* the board on screen reloads its rows in place, focus kept */
 int board_is_live(void); /* the page is the Live TV tab's (board type 5) */
 void board_live_changed(void); /* the Live TV tab's rows are made again (Settings' choice of its addon) */
