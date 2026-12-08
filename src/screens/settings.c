@@ -277,7 +277,7 @@ enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB
 enum { AB_ON, AB_MODE, AB_NOLANG, AB_ORDER, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
-static Setting playBase[12], playS[12], subsS[9], audS[3], lookS[9], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
+static Setting playBase[12], playS[12], subsS[10], audS[3], lookS[9], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
     profS[4];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -1083,18 +1083,20 @@ static void build(void) {
   set_s(&subsS[0], "subsProvider", "Preferred subtitle add-on",
         "A matching track from this add-on takes priority over subtitles in the file", subProviderOpts, 1, "");
   subs_provider_opts();
-  set_s(&subsS[1], "subsOpenSubtitles", "OpenSubtitles v3",
+  set_s(&subsS[1], "subsNeeded", "Subtitles only if needed",
+        "Not chosen by itself when the film has audio in your preferred language (Audio settings)", OO, 2, "false");
+  set_s(&subsS[2], "subsOpenSubtitles", "OpenSubtitles v3",
         "Include Origin's built-in subtitle results and sync references", OO, 2, "true");
-  set_s(&subsS[2], "subtitleSize", "Size", "Also in the player, under Subtitles", SIZES,
+  set_s(&subsS[3], "subtitleSize", "Size", "Also in the player, under Subtitles", SIZES,
         sizeof SIZES / sizeof *SIZES, "2");
-  set_s(&subsS[3], "subsColor", "Colour", "", COLORS, 6, "#ffffff");
-  set_s(&subsS[4], "subsOpacity", "Opacity", "Lower lets the picture show through the words", SUBOP, 6, "100");
-  set_s(&subsS[5], "subsOutlineColor", "Outline", "", OUTL, 2, "#000000");
-  set_s(&subsS[6], "subsBgStyle", "Background", "", BGS, 3, "0");
-  set_s(&subsS[7], "subsPos", "Position",
+  set_s(&subsS[4], "subsColor", "Colour", "", COLORS, 6, "#ffffff");
+  set_s(&subsS[5], "subsOpacity", "Opacity", "Lower lets the picture show through the words", SUBOP, 6, "100");
+  set_s(&subsS[6], "subsOutlineColor", "Outline", "", OUTL, 2, "#000000");
+  set_s(&subsS[7], "subsBgStyle", "Background", "", BGS, 3, "0");
+  set_s(&subsS[8], "subsPos", "Position",
         "Moves the subtitles up or down. Also in the player. Not for a track the TV draws itself", SUBPOS,
         sizeof SUBPOS / sizeof *SUBPOS, "0");
-  set_s(&subsS[8], "subsAssStyle", "Styled subtitles",
+  set_s(&subsS[9], "subsAssStyle", "Styled subtitles",
         "Signs, fonts and effects as the film\xe2\x80\x99s own ASS / SSA subtitles draw them", ASSO, 2, "styled");
   int naud = 0; /* (DTS: only where the app converts it; the startup sound: only where the package has one) */
   if (SB_HAS_DTS)
@@ -1206,7 +1208,7 @@ static void build(void) {
       0 }, /* (the counts: play_layout) */
     { "Watch", "Autoplay", "g_bolt", "Plays a stream by itself", NULL, autoS, AB_N, 0 },
     { "Watch", "Playback", "set_play", "Seek step, next episode, picture size", NULL, playS, 6, 0 },
-    { "Watch", "Subtitles", "set_subs", "Size, colour, opacity, background, provider", "subs", subsS, 9, 0 },
+    { "Watch", "Subtitles", "set_subs", "Size, colour, opacity, background, provider", "subs", subsS, 10, 0 },
     { "Watch", "Audio", "set_aud", "DTS, interface sounds", NULL, audS, naud, 0 },
     { "Watch", "For You", "g_spark", "Recommendations on Home, region, languages", NULL, recsS, nr, 0 },
     { "Screens", "Appearance", "set_look", "Accent colour, filter panel and appearance", "look", lookS, nlook, 0 },

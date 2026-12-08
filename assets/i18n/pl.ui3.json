@@ -362,5 +362,7 @@
 "Year": "Rok",
 "Genre": "Gatunek",
 "No catalogues": "Brak katalogów",
-"No providers": "Brak dostawców"
+"No providers": "Brak dostawców",
+"Subtitles only if needed": "Napisy tylko gdy są potrzebne",
+"Not chosen by itself when the film has audio in your preferred language (Audio settings)": "Nie wybierane automatycznie, gdy film ma dźwięk w Twoim preferowanym języku (Ustawienia audio)"
 }

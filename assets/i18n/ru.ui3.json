@@ -362,5 +362,7 @@
 "Year": "Год",
 "Genre": "Жанр",
 "No catalogues": "Нет каталогов",
-"No providers": "Нет провайдеров"
+"No providers": "Нет провайдеров",
+"Subtitles only if needed": "Субтитры только при необходимости",
+"Not chosen by itself when the film has audio in your preferred language (Audio settings)": "Не выбираются автоматически, если в фильме есть звук на вашем предпочтительном языке (Настройки звука)"
 }

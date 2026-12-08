@@ -366,5 +366,7 @@
 "No catalogues": "Nessun catalogo",
 "Movies": "Film",
 "Series": "Serie TV",
-"No providers": "Nessun catalogo"
+"No providers": "Nessun catalogo",
+"Subtitles only if needed": "Sottotitoli solo se servono",
+"Not chosen by itself when the film has audio in your preferred language (Audio settings)": "Non scelti da soli se il film ha l’audio nella tua lingua preferita (impostazioni Audio)"
 }

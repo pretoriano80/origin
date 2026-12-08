@@ -1273,6 +1273,7 @@ static void subs_off(void) {
   refresh_tray(4);
 }
 static void auto_sub(void);
+static int auto_sub_needed(void);
 static void on_sub_cues(int status_, Cue *cues, int n, void *ud) {
   if (!P.open || (unsigned)(uintptr_t)ud != SL.tok || strncmp(P.curSub, "ext:", 4)) {
     subs_free(cues, n);
@@ -1505,7 +1506,7 @@ static void auto_sub(void) {
   if (!P.subAutoReady || P.subMode == SUB_MANUAL || P.subMode == SUB_AUTO_PICKED || P.isTrailer)
     return;
   const char *want = want_sub();
-  if (!*want)
+  if (!*want || !auto_sub_needed())
     return;
   for (const char *w = want; w; w = w == want ? subs_lang_fallback(want) : NULL) {
     if (P.adxUsePreference) {
@@ -2251,6 +2252,49 @@ static int want_order(const char *out[4]) {
       out[n++] = f;
   }
   return n;
+}
+/* "Subtitles only if needed" (Settings > Subtitles): a file with a track in a language the viewer wants to hear (the
+   one Auto audio track picks) gets no default subtitles, except a forced track in that language (the foreign parts of
+   the film). 1: go on and choose the default subtitles; 0: no more to do. The tracks are not listed at once: asked
+   again with each check of the audio, and after 15 s without a list the subtitles are chosen as they always were */
+static int auto_sub_needed(void) {
+  if (strcmp(store_get("subsNeeded", "false"), "true") || !audiolang_auto())
+    return 1;
+  const char *want[4];
+  int nw = want_order(want);
+  if (!nw)
+    return 1;
+  AudioTracks a;
+  audio_read(&a);
+  if (!a.nFile && !a.nNative)
+    return P.liveT0 && now_() - P.liveT0 > 15;
+  int has = 0;
+  for (int k = 0; k < nw && !has; k++) {
+    for (int i = 0; i < a.nFile && !has; i++)
+      has = lang_match(a.file[i].lang, want[k]);
+    for (int i = 0; i < a.nNative && !has; i++)
+      has = lang_match(a.native[i].lang, want[k]);
+  }
+  if (!has)
+    return 1;
+  if (!P.embKnown && !P.embWaitOver) { /* (the embedded list says if there is a forced track) */
+    if (!P.embWaitAt)
+      P.embWaitAt = now_() + 8;
+    return 0;
+  }
+  for (int k = 0; k < nw; k++)
+    for (int j = 0; j < P.nEmb; j++)
+      if (P.emb[j].forced && lang_match(P.emb[j].lang, want[k])) {
+        fprintf(stderr, "[subs] auto: audio in %s -> forced embedded/%s\n", want[k], P.emb[j].lang);
+        set_emb_sub(P.emb[j].idx, SUB_AUTO_PICKED);
+        return 0;
+      }
+  static double saidAt;
+  if (now_() - saidAt > 10) { /* (asked every half second while the audio is being chosen) */
+    saidAt = now_();
+    fprintf(stderr, "[subs] auto: audio in the wanted language, no subtitles\n");
+  }
+  return 0;
 }
 static int audio_file_default(const AudioTracks *a) {
   const char *want[4];
@@ -7488,6 +7532,7 @@ void player_tick(float dt) {
     if (now_() - audAt > 0.5) {
       audAt = now_();
       auto_audio();
+      auto_sub();
     }
   } /* the TV can list its tracks after the picture starts */
   resume_verify();
@@ -7497,6 +7542,7 @@ void player_tick(float dt) {
       P.steadyAt = 0;
       apply_aspect();
       auto_audio();
+      auto_sub();
       load_emb_tracks();
     }
     try_resume();

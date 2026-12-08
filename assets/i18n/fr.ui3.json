@@ -362,5 +362,7 @@
 "Year": "Année",
 "Genre": "Genre",
 "No catalogues": "Aucun catalogue",
-"No providers": "Aucun fournisseur"
+"No providers": "Aucun fournisseur",
+"Subtitles only if needed": "Sous-titres uniquement si nécessaire",
+"Not chosen by itself when the film has audio in your preferred language (Audio settings)": "Aucun sous-titre n’est sélectionné automatiquement si le film propose une piste audio dans votre langue préférée (paramètres audio)"
 }

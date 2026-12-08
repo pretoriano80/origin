@@ -361,5 +361,7 @@
 "Year": "Ano",
 "Genre": "Género",
 "No catalogues": "Sem catálogos",
-"No providers": "Sem fornecedores"
+"No providers": "Sem fornecedores",
+"Subtitles only if needed": "Legendas apenas se necessário",
+"Not chosen by itself when the film has audio in your preferred language (Audio settings)": "Não escolhidas automaticamente se o filme tiver áudio no seu idioma preferido (configurações de áudio)"
 }
