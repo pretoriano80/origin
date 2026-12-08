@@ -364,5 +364,7 @@
 "No catalogues": "No hay catálogos",
 "No providers": "No hay proveedores",
 "Subtitles only if needed": "Subtítulos solo si son necesarios",
-"Not chosen by itself when the film has audio in your preferred language (Audio settings)": "No se seleccionan automáticamente si la película tiene audio en tu idioma preferido (ajustes de audio)"
+"Not chosen by itself when the film has audio in your preferred language (Audio settings)": "No se seleccionan automáticamente si la película tiene audio en tu idioma preferido (ajustes de audio)",
+"Second subtitle language": "Segundo idioma de subtítulos",
+"Used only when no matching subtitles are available in Default subtitles": "Se utiliza solo cuando no hay subtítulos disponibles en el idioma predeterminado"
 }

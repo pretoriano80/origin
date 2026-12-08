@@ -364,5 +364,7 @@
 "No catalogues": "Geen catalogi",
 "No providers": "Geen providers",
 "Subtitles only if needed": "Ondertitels alleen als nodig",
-"Not chosen by itself when the film has audio in your preferred language (Audio settings)": "Niet automatisch geselecteerd als de film audio heeft in je voorkeurstaal (Audio-instellingen)"
+"Not chosen by itself when the film has audio in your preferred language (Audio settings)": "Niet automatisch geselecteerd als de film audio heeft in je voorkeurstaal (Audio-instellingen)",
+"Second subtitle language": "Tweede ondertiteltaal",
+"Used only when no matching subtitles are available in Default subtitles": "Alleen gebruikt wanneer er geen passende ondertitels beschikbaar zijn in de standaardtaal"
 }

@@ -111,7 +111,7 @@ static const Opt SVOL[] = { { "10", "10%" }, { "20", "20%" }, { "30", "30%" }, {
                             { "60", "60%" }, { "70", "70%" }, { "80", "80%" }, { "90", "90%" }, { "100", "100%" } };
 static const Opt COMMON_LANGUAGES[] = { { "", "Off" },         { "eng", "English" },    { "ara", "Arabic" },
                                  { "fre", "French" },   { "spa", "Spanish" },    { "ger", "German" },
-                                 { "ita", "Italian" },  { "por", "Portuguese" }, { "pob", "Portuguese (Brazil)" }, { "rus", "Russian" },
+                                 { "ita", "Italian" },  { "por", "Portuguese" }, { "pob", "Portuguese (Brazil)" }, { "rum", "Romanian" }, { "rus", "Russian" },
                                  { "tur", "Turkish" },  { "pol", "Polish" },     { "dut", "Dutch" },
                                  { "swe", "Swedish" },  { "heb", "Hebrew" },     { "hin", "Hindi" },
                                  { "tam", "Tamil" },    { "tel", "Telugu" },     { "mal", "Malayalam" },
@@ -142,7 +142,7 @@ static unsigned qual_mask(const char *list) { /* the ticked types as bits (QUALO
   return m ? m : 15u;
 }
 static int is_track_language(const Setting *o) {
-  return !strcmp(o->k, "subsLang") || !strcmp(o->k, "defaultAudioTrack");
+  return !strcmp(o->k, "subsLang") || !strcmp(o->k, "subsLang2") || !strcmp(o->k, "defaultAudioTrack");
 }
 static int choice_selected(const Setting *o, int i, const char *value) {
   if (!strcmp(o->k, "prefQuality"))
@@ -1006,8 +1006,18 @@ static void play_layout(void) {
   prefS[np++] = prefBase[PB_LANG];
   if (lw && !rank_custom())
     prefS[np++] = prefBase[PB_BEST]; /* (Custom has its own order: the Advanced ranking row says so) */
-  for (int i = PB_ORIG; i < PB_N; i++)
+  for (int i = PB_ORIG; i < PB_N; i++) {
     prefS[np++] = prefBase[i];
+    if (i == PB_SUBS) {
+      /* Second subtitle language - shown as sub-row under Subtitles */
+      static Setting prefSecSubsLang;
+      set_s(&prefSecSubsLang, "subsLang2", "Second subtitle language",
+            "Used only when no matching subtitles are available in Default subtitles",
+            COMMON_LANGUAGES, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "");
+      prefSecSubsLang.sub = 1;
+      prefS[np++] = prefSecSubsLang;
+    }
+  }
   autoS[na++] = autoBase[AB_ON]; /* the best stream first */
   if (best_on()) {
     autoS[na++] = autoBase[AB_MODE]; /* how it is picked, right under it while it is on */
@@ -1121,6 +1131,12 @@ static void build(void) {
         "A title in the language it was made in when a stream has it. Otherwise the default language", OO, 2, "false");
   set_s(&prefBase[PB_SUBS], "subsLang", "Subtitles", "Chosen by itself when a film starts", COMMON_LANGUAGES,
         sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "eng");
+  /* Second subtitle language - shown as sub-row under Subtitles */
+  static Setting prefSecSubsLang;
+  set_s(&prefSecSubsLang, "subsLang2", "Second subtitle language",
+        "Used only when no matching subtitles are available in Default subtitles",
+        COMMON_LANGUAGES, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "");
+  prefSecSubsLang.sub = 1;
   set_s(&prefBase[PB_RES], "prefRes", "Resolution", "The highest picture autoplay picks", RESO, 4, "auto");
   set_s(&prefBase[PB_QUAL], "prefQuality", "Source quality",
         "Unticked types are only played when nothing else is found", QUALO, 4, QUAL_ALL);

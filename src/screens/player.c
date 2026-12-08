@@ -1132,6 +1132,35 @@ static void say_resume(void) {
 static const char *want_sub(void) {
   return store_get("subsLang", "eng");
 }
+/* the languages to look for among subtitle tracks, best first: the wanted one, its Portuguese partner (pob / por),
+   the second preferred language. Fixed for this playback the first time asked. */
+static int want_sub_order(const char *out[4]) {
+  static int set;
+  static char langPri[4], langSec[4];
+  if (!set) {
+    const char *p = store_get("subsLang", "eng");
+    snprintf(langPri, sizeof langPri, "%s", p);
+    const char *s = store_get("subsLang2", "");
+    snprintf(langSec, sizeof langSec, "%s", s);
+    set = 1;
+  }
+  int n = 0;
+  const char *two[2] = { langPri, langSec };
+  for (int k = 0; k < 2; k++) {
+    if (!two[k][0])
+      continue;
+    out[n++] = two[k];
+    const char *f = subs_lang_fallback(two[k]);
+    if (f) {
+      int dup = 0;
+      for (int j = 0; j < n; j++)
+        dup |= lang_match(out[j], f);
+      if (!dup)
+        out[n++] = f;
+    }
+  }
+  return n;
+}
 static int size_idx(void) {
   return subsize_id(store_get("subtitleSize", "2"));
 }
@@ -1505,10 +1534,12 @@ static void auto_external(int list, const SubEntry *e, const char *why) {
 static void auto_sub(void) {
   if (!P.subAutoReady || P.subMode == SUB_MANUAL || P.subMode == SUB_AUTO_PICKED || P.isTrailer)
     return;
-  const char *want = want_sub();
-  if (!*want || !auto_sub_needed())
+  const char *want[4];
+  int nw = want_sub_order(want);
+  if (!nw || !auto_sub_needed())
     return;
-  for (const char *w = want; w; w = w == want ? subs_lang_fallback(want) : NULL) {
+  for (int wi = 0; wi < nw; wi++) {
+    const char *w = want[wi];
     if (P.adxUsePreference) {
       int preferred = -1;
       for (int i = 0; i < P.nAdx; i++)
@@ -1589,11 +1620,11 @@ static void cc_toggle(void) {
     subs_off();
     return;
   }
-  const char *w = want_sub();
-  int pick = -1;
-  for (const char *lang = w; lang && pick < 0; lang = lang == w ? subs_lang_fallback(w) : NULL)
+  const char *want[4];
+  int nw = want_sub_order(want), pick = -1;
+  for (int k = 0; k < nw && pick < 0; k++)
     for (int i = 0; i < trSubsN && pick < 0; i++)
-      if (lang_match(trSubs[i].lang, lang))
+      if (lang_match(trSubs[i].lang, want[k]))
         pick = i;
   if (pick < 0)
     pick = 0;

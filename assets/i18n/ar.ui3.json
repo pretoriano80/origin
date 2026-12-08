@@ -364,5 +364,7 @@
 "No catalogues": "لا توجد فهارس",
 "No providers": "لا توجد مصادر",
 "Subtitles only if needed": "الترجمة فقط عند الحاجة",
-"Not chosen by itself when the film has audio in your preferred language (Audio settings)": "لن يتم اختيار الترجمة تلقائيًا إذا كان الفيلم يحتوي على صوت باللغة المفضلة لديك (إعدادات الصوت)"
+"Not chosen by itself when the film has audio in your preferred language (Audio settings)": "لن يتم اختيار الترجمة تلقائيًا إذا كان الفيلم يحتوي على صوت باللغة المفضلة لديك (إعدادات الصوت)",
+"Second subtitle language": "لغة الترجمة الثانية",
+"Used only when no matching subtitles are available in Default subtitles": "تُستخدم فقط عند عدم توفر ترجمة مطابقة للغة الترجمة الافتراضية"
 }
