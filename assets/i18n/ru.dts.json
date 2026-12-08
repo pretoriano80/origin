@@ -4,5 +4,7 @@
 "Convert": "Конвертировать",
 "Default audio language, DTS, interface sounds": "Язык аудио по умолчанию, DTS, звуки интерфейса",
 "Playing the sound as it is: it may be silent on this TV": "Звук воспроизводится как есть: на этом ТВ его может не быть",
-"This TV can’t play this film’s sound. The picture plays on": "Этот ТВ не может воспроизвести звук этого фильма. Изображение продолжается"
+"This TV can’t play this film’s sound. The picture plays on": "Этот ТВ не может воспроизвести звук этого фильма. Изображение продолжается",
+"Second audio language": "Второй язык аудио",
+"Used when no matching audio is available in Default audio language or the original language": "Используется, когда нет подходящего аудио в языке аудио по умолчанию или в оригинальном языке"
 }

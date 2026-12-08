@@ -277,7 +277,7 @@ enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB
 enum { AB_ON, AB_MODE, AB_NOLANG, AB_ORDER, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
-static Setting playBase[12], playS[12], subsS[10], audS[3], lookS[9], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
+static Setting playBase[12], playS[12], subsS[10], audS[4], lookS[9], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
     profS[4];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -1107,6 +1107,9 @@ static void build(void) {
   set_s(&audS[naud++], "uiSound", "Interface sounds", "A soft click as you move between titles", OO, 2, "false");
   set_s(&audS[naud++], "uiSoundVol", "Interface sound level",
         SB_PRECISE_POINTER_NAV ? "Relative to system volume" : "Of the TV\xe2\x80\x99s volume", SVOL, 10, "30");
+  set_s(&audS[naud++], "defaultAudioTrack2", "Second audio language",
+        "Used when no matching audio is available in Default audio language or the original language",
+        COMMON_LANGUAGES + 1, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES - 1, "");
   set_s(&prefBase[PB_AUTO], "enableDefaultAudioTrack", "Auto audio track",
         "Pick the audio language below when a film has several", OO, 2, "true");
   set_s(&prefBase[PB_LANG], "defaultAudioTrack", "Audio language", "Preferred language for audio tracks",

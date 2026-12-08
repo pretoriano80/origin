@@ -4,5 +4,7 @@
 "Convert": "Omzetten",
 "Default audio language, DTS, interface sounds": "Standaard audiotaal, DTS, interfacegeluiden",
 "Playing the sound as it is: it may be silent on this TV": "Geluid wordt afgespeeld zoals het is: op deze tv mogelijk zonder geluid",
-"This TV can’t play this film’s sound. The picture plays on": "Deze tv kan het geluid van deze film niet afspelen. Het beeld speelt door"
+"This TV can’t play this film’s sound. The picture plays on": "Deze tv kan het geluid van deze film niet afspelen. Het beeld speelt door",
+"Second audio language": "Tweede audiotaal",
+"Used when no matching audio is available in Default audio language or the original language": "Wordt gebruikt wanneer er geen passend audio is in de standaard audiotaal of de oorspronkelijke taal"
 }

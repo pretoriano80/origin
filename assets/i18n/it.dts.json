@@ -4,5 +4,7 @@
 "Convert": "Converti",
 "Default audio language, DTS, interface sounds": "Lingua audio predefinita, DTS, suoni dell’interfaccia",
 "Playing the sound as it is: it may be silent on this TV": "Audio riprodotto così com'è: su questa TV potrebbe non sentirsi",
-"This TV can’t play this film’s sound. The picture plays on": "Questa TV non può riprodurre l'audio di questo film. L'immagine continua"
+"This TV can’t play this film’s sound. The picture plays on": "Questa TV non può riprodurre l'audio di questo film. L'immagine continua",
+"Second audio language": "Seconda lingua audio",
+"Used when no matching audio is available in Default audio language or the original language": "Usata quando non c’è audio disponibile nella lingua audio predefinita o in quella originale"
 }

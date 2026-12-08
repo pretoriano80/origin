@@ -538,8 +538,8 @@ static struct {
   int locDone;
   int curAud;
   int autoAudDone;
-  int langsSet; /* langPri, langFb: the audio languages for this playback, fixed the first time asked */
-  char langPri[4], langFb[4];
+  int langsSet; /* langPri, langFb, langFb2: the audio languages for this playback, fixed the first time asked */
+  char langPri[4], langFb[4], langFb2[4];
   int didResume;
   /* the place the load was asked to begin at until the platform confirms it (resume_verify); when the picture came */
   double loadAt, loadAtSeen, loadAtNext;
@@ -2234,20 +2234,22 @@ static void audio_read(AudioTracks *a) {
   }
 }
 /* the languages to look for among the file's tracks, best first: the wanted one, its Portuguese partner (pob / por),
-   the next one (Force original language: the default), its partner. Fixed for this playback the first time asked, so
-   an original language that comes in later never switches the sound mid-film */
+   the next one (Force original language: the default), its partner, then the second preferred language. Fixed for this
+   playback the first time asked, so an original language that comes in later never switches the sound mid-film */
 static int want_order(const char *out[4]) {
   if (!P.langsSet) {
     audiolang_for(P.type, P.id, P.langPri, P.langFb);
+    const char *fb2 = store_get("defaultAudioTrack2", "");
+    snprintf(P.langFb2, sizeof P.langFb2, "%s", fb2);
     P.langsSet = 1;
   }
   int n = 0;
-  const char *two[2] = { P.langPri, P.langFb };
-  for (int k = 0; k < 2; k++) {
-    if (!two[k][0])
+  const char *three[3] = { P.langPri, P.langFb, P.langFb2 };
+  for (int k = 0; k < 3; k++) {
+    if (!three[k][0])
       continue;
-    out[n++] = two[k];
-    const char *f = subs_lang_fallback(two[k]);
+    out[n++] = three[k];
+    const char *f = subs_lang_fallback(three[k]);
     if (f)
       out[n++] = f;
   }
