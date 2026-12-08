@@ -147,7 +147,7 @@ static const Opt SVOL[] = { { "10", "10%" }, { "20", "20%" }, { "30", "30%" }, {
                             { "60", "60%" }, { "70", "70%" }, { "80", "80%" }, { "90", "90%" }, { "100", "100%" } };
 static const Opt COMMON_LANGUAGES[] = { { "", "Off" },         { "eng", "English" },    { "ara", "Arabic" },
                                  { "fre", "French" },   { "spa", "Spanish" },    { "ger", "German" },
-                                 { "ita", "Italian" },  { "por", "Portuguese" }, { "pob", "Portuguese (Brazil)" }, { "rus", "Russian" },
+                                 { "ita", "Italian" },  { "por", "Portuguese" }, { "pob", "Portuguese (Brazil)" }, { "rum", "Romanian" }, { "rus", "Russian" },
                                  { "tur", "Turkish" },  { "pol", "Polish" },     { "dut", "Dutch" },
                                  { "swe", "Swedish" },  { "heb", "Hebrew" },     { "hin", "Hindi" },
                                  { "tam", "Tamil" },    { "tel", "Telugu" },     { "mal", "Malayalam" },
@@ -256,7 +256,8 @@ static int is_font_row(const Setting *o) { /* Subtitle font: its list holds the 
   return !strcmp(o->k, "subsFont") && sysfont_supported();
 }
 static int is_track_language(const Setting *o) {
-  return !strcmp(o->k, "subsLang") || !strcmp(o->k, "defaultAudioTrack") || !strcmp(o->k, "trailerLang") ||
+  return !strcmp(o->k, "subsLang") || !strcmp(o->k, "subsLang2") || !strcmp(o->k, "defaultAudioTrack") ||
+         !strcmp(o->k, "defaultAudioTrack2") || !strcmp(o->k, "trailerLang") ||
          is_lang_filter(o);
 }
 static int filter_language_selected(const Setting *o, const char *code) {
@@ -404,9 +405,9 @@ static const Opt TRAILL[] = { { "auto", "Same as audio language" },
                               { "kor", "Korean" },
                               { "chi", "Chinese" } }; /* Trailer language: TMDB's trailers in these (trailer.c) */
 static Setting trailBase; /* its row: not in playBase, whose size another row changes too */
-static Setting pipBase; /* Picture in Picture's: the same */
 static Setting trailQual; /* Trailer quality, under it */
 static const Opt TR_QUAL[] = { { "mp4", "Auto (MP4 first)" }, { "hls", "High (HLS preferred)" } };
+static Setting pipBase; /* Picture in Picture's: the same */
 static const Opt RESO[] = { { "auto", "Best this TV can show" }, { "2160", "4K" }, { "1080", "1080p" }, { "720", "720p" } };
 #if SB_PIP
 static Setting pipAutoBase; /* Picture in picture (iPhone, iPad) */
@@ -506,7 +507,7 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "graphite", "Graphite" } };
 #define NCAT 18
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
-enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
+enum { PB_AUTO, PB_LANG, PB_LANG2, PB_BEST, PB_ORIG, PB_SUBS, PB_SUBS2, PB_RES, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
 enum { AB_ON, AB_MODE, AB_WAIT, AB_NOLANG, AB_ORDER, AB_ADDONS, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
@@ -522,7 +523,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
    different category do not conflict here */
 static Setting playBase[22], playS[27]; /* (and the two Trailer rows, and the USB drive's Debrid cache) */
 static Setting usbBase[3];
-static Setting subsS[16];
+static Setting subsS[17];
 static Setting audS[5];
 static Setting
     lookS[13]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher row: 13) */
@@ -1842,8 +1843,8 @@ static void play_layout(void) {
   if (on)
     playS[n++] = playBase[6];
   playS[n++] = trailBase; /* the manual Trailer button too, so it stays when the previews are off */
-#if SB_DISCORD
   playS[n++] = trailQual;
+#if SB_DISCORD
   if (discord_available())
     playS[n++] = playBase[20]; /* the Discord status: a computer's, with the Discord app beside it */
 #endif
@@ -1864,6 +1865,7 @@ static void play_layout(void) {
   int lw = rank_lang_wanted(), np = 0, na = 0;
   prefS[np++] = prefBase[PB_AUTO];
   prefS[np++] = prefBase[PB_LANG];
+  prefS[np++] = prefBase[PB_LANG2];
   if (lw && !rank_custom())
     prefS[np++] = prefBase[PB_BEST]; /* (Custom has its own order: the Advanced ranking row says so) */
   for (int i = PB_ORIG; i < PB_N; i++)
@@ -2213,10 +2215,10 @@ static void build(void) {
                          "there is none",
         TRAILL,
         sizeof TRAILL / sizeof *TRAILL, "auto");
-  playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
-  usb_row();
   set_s(&trailQual, "trailerQuality", "Trailer quality",
         "Auto prefers MP4 (faster start). High prefers HLS (better seek)", TR_QUAL, 2, "mp4");
+  playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
+  usb_row();
   set_s(&subsS[0], "subsProvider", "Preferred subtitle add-on",
         "A matching track from this add-on takes priority over subtitles in the file", subProviderOpts, 1, "");
   subs_provider_opts();
@@ -2249,7 +2251,9 @@ static void build(void) {
   set_s(&subsS[13], "subsForced", "Forced subtitles",
         "When no other subtitle is chosen, the file\xe2\x80\x99s forced track in the language you hear", OO, 2, "true");
   set_s(&subsS[14], "subsFont", "Subtitle font", "", SUBFONT, 2, "onest");
-  int nsubs = 15;
+  set_s(&subsS[15], "subsNeeded", "Subtitles only if needed",
+        "Not chosen by itself when the film has audio in your preferred language (Audio settings)", OO, 2, "false");
+  int nsubs = 16;
 #if SB_WEBOS
   set_s(&subsS[nsubs++], "subsHdrOpacity", "HDR subtitle opacity", "",
         HDRSUBOP, sizeof HDRSUBOP / sizeof *HDRSUBOP, "sdr");
@@ -2279,7 +2283,15 @@ static void build(void) {
         10, "30");
   set_s(&prefBase[PB_AUTO], "enableDefaultAudioTrack", "Auto audio track",
         "Pick the audio language below when a film has several", OO, 2, "true");
-  set_s(&prefBase[PB_LANG], "defaultAudioTrack", "Audio language", "Preferred language for audio tracks",
+  set_s(&prefBase[PB_LANG2], "defaultAudioTrack2", "Secondary Audio Language",
+        "Used when no matching audio is available in Preferred Audio Language or the original language",
+        COMMON_LANGUAGES, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "");
+  prefBase[PB_LANG2].sub = 1;
+  set_s(&prefBase[PB_SUBS2], "subsLang2", "Second subtitle language",
+        "Used only when no matching subtitles are available in Default subtitles", COMMON_LANGUAGES,
+        sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES, "");
+  prefBase[PB_SUBS2].sub = 1;
+  set_s(&prefBase[PB_LANG], "defaultAudioTrack", "Preferred Audio Language", "Preferred language for audio tracks",
         COMMON_LANGUAGES + 1, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES - 1, "eng");
   set_s(&prefBase[PB_BEST], "__bestLang", "Prefer audio", "Over a higher resolution", OO, 2,
         "false"); /* (no stored key: it is autoBestRank lang / picture) */

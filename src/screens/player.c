@@ -611,8 +611,9 @@ static struct {
   int locDone;
   int curAud;
   int autoAudDone;
-  int langsSet; /* langPri, langFb: the audio languages for this playback, fixed the first time asked */
-  char langPri[4], langFb[4];
+  int langsSet; /* langPri, langFb, langFb2: the audio languages for this playback, fixed the first time asked */
+  char langPri[4], langFb[4], langFb2[4];
+  int subNeedWait; /* "Subtitles only if needed" waits for the file's tracks: auto_sub is asked again */
   struct { /* the track choices remembered for this series (core/trackmem.h), read once per playback */
     int loaded, aOn, sOn, subDone, said;
     TmPick a, s;
@@ -1560,6 +1561,26 @@ static void tm_note_sub(const TmPick *p) {
 static const char *want_sub(void) {
   return store_get("subsLang", "eng");
 }
+#define WANT_LANGS 6 /* three languages, each with its Portuguese partner */
+/* the languages to look for among the subtitles, best first: Subtitles and its Portuguese partner (pob / por), then the
+   second subtitle language and its partner. None with Subtitles off */
+static int want_sub_order(const char *out[WANT_LANGS]) {
+  const char *two[2] = { want_sub(), store_get("subsLang2", "") };
+  int n = 0;
+  if (!*two[0])
+    return 0;
+  for (int k = 0; k < 2; k++) {
+    const char *pair[2] = { two[k], subs_lang_fallback(two[k]) };
+    for (int i = 0; i < 2; i++) {
+      int dup = !pair[i] || !*pair[i];
+      for (int j = 0; j < n && !dup; j++)
+        dup = !strcmp(out[j], pair[i]);
+      if (!dup)
+        out[n++] = pair[i];
+    }
+  }
+  return n;
+}
 /* Settings > Subtitles > "Subtitles shown": All lists every language; "My languages" lists the languages this viewer
    reads: the subtitle language, the audio language (when it is picked by itself) and the app's own. A track with no
    language is always listed, and so is the one that is playing (tray_data keeps its row). With none of the three set,
@@ -1582,13 +1603,13 @@ static int sub_lang_shown(const char *lang) {
   }
   if (strcmp(mode, "mine"))
     return 1;
-  const char *mine[3] = { want_sub(),
+  const char *mine[4] = { want_sub(),
                           !strcmp(store_get("enableDefaultAudioTrack", "true"), "true")
                               ? store_get("defaultAudioTrack", "")
                               : "",
-                          i18n_lang() };
+                          i18n_lang(), store_get("subsLang2", "") };
   int any = 0;
-  for (int i = 0; i < 3; i++) {
+  for (int i = 0; i < 4; i++) {
     if (!mine[i] || !*mine[i])
       continue;
     any = 1;
@@ -2211,16 +2232,21 @@ static int auto_forced_sub(void) {
   set_emb_sub(track->idx, SUB_AUTO_PICKED);
   return 1;
 }
+static int auto_sub_needed(void);
 static void auto_sub(void) {
+  P.subNeedWait = 0;
   if (!P.subAutoReady || P.subMode == SUB_MANUAL || P.subMode == SUB_AUTO_PICKED || P.isTrailer)
     return;
   if (tm_auto_sub())
     return;
-  const char *want = want_sub();
-  if (!*want) {
+  const char *want = want_sub(), *wants[WANT_LANGS];
+  int nw = want_sub_order(wants);
+  if (!nw) {
     auto_forced_sub();
     return;
   }
+  if (!auto_sub_needed())
+    return;
   /* "Subtitles in the file first": the file's own track in the language wins over any add-on */
   int fileFirst = !strcmp(store_get("subsFileFirst", "false"), "true");
   if (fileFirst) {
@@ -2232,12 +2258,15 @@ static void auto_sub(void) {
     if (wait_for_embedded_sub(!P.embMayGrow) || P.subMode == SUB_INTERIM)
       return;
   }
-  for (const char *w = want; w; w = w == want ? subs_lang_fallback(want) : NULL) {
+  for (int wi = 0; wi < nw; wi++) {
+    const char *w = wants[wi];
     if (P.adxUsePreference && auto_preferred(w))
       return;
     if (P.subMode == SUB_INTERIM)
       return;
-    if (!fileFirst) {
+    const char *partner = subs_lang_fallback(want);
+    int second = strcmp(w, want) && !(partner && !strcmp(w, partner)); /* (looked for in the file only now) */
+    if (!fileFirst || second) {
       const VidTrack *track = find_embedded_sub(P.emb, P.nEmb, w);
       if (track) {
         int interim = P.adxUsePreference && (P.adxPreferredPending || P.adxRetryAt);
@@ -2303,11 +2332,11 @@ static void cc_toggle(void) {
     subs_off();
     return;
   }
-  const char *w = want_sub();
-  int pick = -1;
-  for (const char *lang = w; lang && pick < 0; lang = lang == w ? subs_lang_fallback(w) : NULL)
+  const char *want[WANT_LANGS];
+  int nw = want_sub_order(want), pick = -1;
+  for (int k = 0; k < nw && pick < 0; k++)
     for (int i = 0; i < trSubsN && pick < 0; i++)
-      if (lang_match(trSubs[i].lang, lang))
+      if (lang_match(trSubs[i].lang, want[k]))
         pick = i;
   if (pick < 0)
     pick = 0;
@@ -3047,18 +3076,19 @@ static void audio_read(AudioTracks *a) {
 /* the languages to look for among the file's tracks, best first: the wanted one, its Portuguese partner (pob / por),
    the next one (Force original language: the default), its partner. Fixed for this playback the first time asked, so
    an original language that comes in later never switches the sound mid-film */
-static int want_order(const char *out[4]) {
+static int want_order(const char *out[WANT_LANGS]) {
   if (!P.langsSet) {
     audiolang_for(P.type, P.id, P.langPri, P.langFb);
+    snprintf(P.langFb2, sizeof P.langFb2, "%s", P.langPri[0] || P.langFb[0] ? store_get("defaultAudioTrack2", "") : "");
     P.langsSet = 1;
   }
   int n = 0;
-  const char *two[2] = { P.langPri, P.langFb };
-  for (int k = 0; k < 2; k++) {
-    if (!two[k][0])
+  const char *three[3] = { P.langPri, P.langFb, P.langFb2 }; /* (the last: Secondary Audio Language) */
+  for (int k = 0; k < 3; k++) {
+    if (!three[k][0])
       continue;
-    out[n++] = two[k];
-    const char *f = subs_lang_fallback(two[k]);
+    out[n++] = three[k];
+    const char *f = subs_lang_fallback(three[k]);
     if (f)
       out[n++] = f;
   }
@@ -3073,14 +3103,44 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
   const TmCand candidate = { lang, name, NULL, 0 };
   int own = P.tm.aOn ? tm_match_score(&P.tm.a, &candidate) : 0;
   if (own)
-    return 10 + 2 * (own - 1) + def;
+    return 2 * WANT_LANGS + 2 * own + def;
   for (int k = 0; k < nw; k++)
     if (lang_match(lang, want[k]))
-      return 2 * (4 - k) + def;
+      return 2 * (WANT_LANGS - k) + def;
   return def;
 }
+/* "Subtitles only if needed" (Settings > Subtitles): a file with a track in a language the viewer wants to hear gets no
+   default subtitles, only a forced track in it ("Forced subtitles"). 1: go on and choose the default subtitles; 0: no
+   more to do now. The tracks are not listed at once: asked again until they are, and 15 s into the picture without a
+   list the subtitles are chosen as they always were */
+static int auto_sub_needed(void) {
+  if (strcmp(store_get("subsNeeded", "false"), "true") || !audiolang_auto())
+    return 1;
+  const char *want[WANT_LANGS];
+  int nw = want_order(want);
+  if (!nw)
+    return 1;
+  AudioTracks a;
+  audio_read(&a);
+  if (!a.nFile && !a.nNative) {
+    if (P.liveT0 && now_() - P.liveT0 > 15)
+      return 1;
+    P.subNeedWait = 1;
+    return 0;
+  }
+  int has = 0;
+  for (int k = 0; k < nw && !has; k++) {
+    for (int i = 0; i < a.nFile && !has; i++)
+      has = lang_match(a.file[i].lang, want[k]);
+    for (int i = 0; i < a.nNative && !has; i++)
+      has = lang_match(a.native[i].lang, want[k]);
+  }
+  if (has)
+    auto_forced_sub(); /* (it waits for the embedded list by itself) */
+  return !has;
+}
 static int audio_file_default(const AudioTracks *a) {
-  const char *want[4];
+  const char *want[WANT_LANGS];
   int nw = want_order(want);
   int pick = 0, score = -1;
   for (int i = 0; i < a->nFile; i++) {
@@ -3148,7 +3208,7 @@ static void auto_audio(void) {
     return;
   if (!SB_WINDOWED && (video_audio_unsupported() || (mkv && (mkv_listed(mkv) || mkv_state(mkv) != MKV_FALLBACK))))
     return; /* dts_tick uses the file's tracks, including any the TV omits */
-  const char *want[4];
+  const char *want[WANT_LANGS];
   int nw = automatic ? want_order(want) : 0; /* (Auto audio track off: only this series' own track is chosen) */
   if (!nw && !P.tm.aOn)
     return;
@@ -3385,7 +3445,7 @@ static void dts_fallback_native(int reload, double at, const char *why) {
 /* after a fallback, when the file's tracks aren't read: the TV's own track that isn't DTS or TrueHD, in the wanted
    language first; its idx, or -1 */
 static int audio_native_playable(const AudioTracks *a) {
-  const char *want[4];
+  const char *want[WANT_LANGS];
   int nw = want_order(want), pick = -1, score = -1;
   for (int i = 0; i < a->nNative; i++) {
     if (!a->native[i].codec[0] || aud_kind(a->native[i].codec))
@@ -3400,7 +3460,7 @@ static int audio_native_playable(const AudioTracks *a) {
 }
 /* after a fallback: the file's track the TV plays (not DTS or TrueHD) in the wanted language first; -1 if none */
 static int audio_file_playable(const AudioTracks *a) {
-  const char *want[4];
+  const char *want[WANT_LANGS];
   int nw = want_order(want), pick = -1, score = -1;
   for (int i = 0; i < a->nFile; i++) {
     if (aud_kind(a->file[i].codec) || a->map[i] < 0)
@@ -9706,6 +9766,13 @@ void player_tick(float dt) {
       auto_audio();
     }
   } /* the TV can list its tracks after the picture starts */
+  if (P.subNeedWait) {
+    static double subAt;
+    if (now_() - subAt > 0.5) {
+      subAt = now_();
+      auto_sub();
+    }
+  }
   resume_verify();
   if (!P.live && !P.dts.nativeOrd && video_live()) {
     if (!P.liveT0) {
