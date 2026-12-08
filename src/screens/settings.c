@@ -102,7 +102,11 @@ static const Opt OO[] = { { "true", "On" }, { "false", "Off" } };
 /* a desktop (#44): how far the player reads ahead, and the interface's size */
 static const Opt BUFA[] = { { "0", "Standard" }, { "300", "Up to 5 minutes" }, { "600", "Up to 10 minutes" } };
 static const Opt POSC[] = { { "original", "Original posters" }, { "wide", "Cropped wide picture" } };
+#if SB_WINDOWED
 static const Opt UISC[] = { { "100", "100%" }, { "90", "90%" }, { "80", "80%" }, { "70", "70%" } };
+#else
+static const Opt UISC[] = { { "100", "100%" }, { "90", "90%" }, { "80", "80%" }, { "70", "70%" } };
+#endif
 static const Opt SVOL[] = { { "10", "10%" }, { "20", "20%" }, { "30", "30%" }, { "40", "40%" }, { "50", "50%" },
                             { "60", "60%" }, { "70", "70%" }, { "80", "80%" }, { "90", "90%" }, { "100", "100%" } };
 static const Opt COMMON_LANGUAGES[] = { { "", "Off" },         { "eng", "English" },    { "ara", "Arabic" },
@@ -273,7 +277,7 @@ enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB
 enum { AB_ON, AB_MODE, AB_NOLANG, AB_ORDER, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
-static Setting playBase[12], playS[12], subsS[9], audS[3], lookS[6], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
+static Setting playBase[12], playS[12], subsS[9], audS[3], lookS[9], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
     profS[4];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -1131,6 +1135,18 @@ static void build(void) {
   if (saver_allowed())
     set_s(&lookS[nlook++], "ssDelay", "Screensaver",
           "After a while without a key, the titles of the moment fill the screen", SS_OPTS, 5, "5");
+  set_s(&lookS[nlook++], "cwNext", "Next episodes in Continue Watching",
+        "Series you started stay in Continue Watching with their next episode, for as long as you choose", CWN, 4,
+        "365");
+  static const Opt BROWSE_LAYOUT[] = { { "original", "Original" },
+                                       { "filters", "Original + filters" },
+                                       { "sidebar", "Left menu + filters" } };
+  static const Opt FILTER_VISIBILITY[] = { { "auto", "Automatic" }, { "show", "Always show" },
+                                           { "hide", "Always hide" } };
+  set_s(&lookS[nlook++], "browseLayout", "Filter panel style", "Original + filters shows a bar on the Catalogue tab only. Left menu + filters opens a side panel on Catalogue, Series and Movies",
+        BROWSE_LAYOUT, 3, "original");
+  set_s(&lookS[nlook++], "browseFilters", "Browse filters", "Automatic shows filters on browsing pages only",
+        FILTER_VISIBILITY, 3, "auto");
 #if SB_WINDOWED
   set_s(&lookS[nlook++], "uiScale", "Interface size", "Smaller fits more on the screen", UISC, 4, "100");
 #endif
@@ -1193,7 +1209,7 @@ static void build(void) {
     { "Watch", "Subtitles", "set_subs", "Size, colour, opacity, background, provider", "subs", subsS, 9, 0 },
     { "Watch", "Audio", "set_aud", "DTS, interface sounds", NULL, audS, naud, 0 },
     { "Watch", "For You", "g_spark", "Recommendations on Home, region, languages", NULL, recsS, nr, 0 },
-    { "Screens", "Appearance", "set_look", "Accent colour, Catalogue tab, Anime tab", "look", lookS, nlook, 0 },
+    { "Screens", "Appearance", "set_look", "Accent colour, filter panel and appearance", "look", lookS, nlook, 0 },
     { "Screens", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
     { "Account and system", "Account", "set_acct", "Stremio or Nuvio, and your profiles", NULL, profS, nprof, 0 },
     { "Account and system", "Addons", "set_addon", "", NULL, addonS, na, 0 },
@@ -1449,6 +1465,10 @@ int settings_apply_pref(const char *k, const char *v) {
     catalogue_tab_changed();
   if (!strcmp(k, "animeTab"))
     anime_tab_changed();
+  if (!strcmp(k, "cwNext"))
+    board_invalidate(); /* Home's Continue Watching row follows */
+  if (!strcmp(k, "browseLayout") || !strcmp(k, "browseFilters"))
+    board_catalogue_filters_changed();
   if (!strcmp(k, "netLogs"))
     net_logs_set(v);
   if (!strncmp(k, "recsLang", 8) && k[8] >= '1' && k[8] <= '8' && !k[9]) {
@@ -1580,6 +1600,10 @@ static void set_val(Setting *o, const char *v, int dir) {
     catalogue_tab_changed();
   if (!strcmp(o->k, "animeTab"))
     anime_tab_changed();
+  if (!strcmp(o->k, "cwNext"))
+    board_invalidate(); /* Home's Continue Watching row follows */
+  if (!strcmp(o->k, "browseLayout") || !strcmp(o->k, "browseFilters"))
+    board_catalogue_filters_changed();
   if (!strcmp(o->k, "netLogs"))
     net_logs_set(v);
   if (!strncmp(o->k, "recsLang", 8) && o->k[8] >= '1' && o->k[8] <= '8' && !o->k[9]) {
@@ -1644,6 +1668,7 @@ static int keep_ds(const Setting *o) {
   return (o >= supS && o < supS + sizeof supS / sizeof *supS) || !strcmp(o->k, "autoBest") ||
          !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "__bestLang") || !strcmp(o->k, "autoBestOrder") ||
          !strcmp(o->k, "prefRes") || !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") ||
+         !strcmp(o->k, "browseLayout") || !strcmp(o->k, "browseFilters") ||
          !strcmp(o->k, "bgPreview") || !strcmp(o->k, "__tmdbKey") ||
          !strncmp(o->k, "__tmdb", 6);
 } /* (bgPreview: its warning about rate limits has to be read; the TMDB key: how to add it) */

@@ -1078,7 +1078,615 @@ static void ani_rows(Board *b) {
 static double catAt; /* when the Catalogue last built: an empty page says so a moment after */
 #define CATDEFS 60 /* the Catalogue: every installed catalogue of every addon, as many as fit the board's rows */
 #define HOME_CATS CATDEFS /* a TV's Home: every installed catalogue, as many as the board's rows hold */
-static void build_catalog_rows(Board *b, int disc, int keep) {
+/* Catalogue filters: the Type (all, movies, series), the Catalogue (one of the installed add-ons' catalogues for that type)
+   and its Genre (the options its manifest gives the "genre" property: a year, a country ... where the provider uses it
+   so). Nothing picked: every compatible catalogue as a row, as the tab shows them without filters; a catalogue picked:
+   that one as a row, asked with the genre. */
+#define CAT_FILTER_MAX 160
+#define CAT_GENRE_MAX 256
+typedef struct {
+  const cJSON *addon, *cat; /* (index zero: all the catalogues, none picked) */
+  int ai, ci;               /* their places among the add-ons, and among that add-on's catalogues (the row's key) */
+  char title[128];
+} CatFilterChoice;
+static CatFilterChoice catFilterChoices[CAT_FILTER_MAX];
+static char catGenreText[CAT_GENRE_MAX][48];
+static char catGenreKey[CAT_GENRE_MAX][48]; /* what a genre is known by whatever its language (see CAT_GENRES) */
+static const char *catGenres[CAT_GENRE_MAX]; /* the picked catalogue's genre options; NULL first: none (an optional one) */
+/* the filters of each tab that has them: 0 the Catalogue, 1 Series, 2 Movies (their Type is the tab's own) */
+typedef struct {
+  int type, choice, genre;
+} CatFilterSt;
+static CatFilterSt catSt[3];
+static int catTabIdx;       /* the tab the state below speaks of: the one on screen, or the one a build is for */
+static int catChoicesTab = -1; /* the tab the choices and genres below were made for (-1: to make again) */
+#define catFilterType catSt[catTabIdx].type
+#define catFilterChoice catSt[catTabIdx].choice
+#define catFilterGenre catSt[catTabIdx].genre
+static int catFilterN, catFilterFocus = -1; /* focus: 0 Type, 1 Catalogue, 2 Genre */
+static int catGenreN, catGenreYear;         /* (a "genre" of only years is a Year) */
+static int catGenrePending, catGenreScroll; /* panel cursor: browsing options never applies them */
+static int catPanelOpen;
+static double catPanelAt;
+static int catFilterFirstRow = -1;
+/* 0 no filters, 1 the bar above the first row, 2 the panel that opens from the left edge */
+static int cat_tab_of(const Board *b) { /* 0 Catalogue, 1 Series, 2 Movies, -1 a board without filters */
+  return b && b->kind == 1 ? (b->dtype == 3 ? 0 : b->dtype == 1 ? 1 : b->dtype == 2 ? 2 : -1) : -1;
+}
+static int cat_filter_mode(const Board *b) {
+  int tab = cat_tab_of(b);
+  if (tab < 0)
+    return 0;
+  const char *v = store_get("browseFilters", "auto"), *l = store_get("browseLayout", "original");
+  if (!strcmp(v, "hide"))
+    return 0;
+  if (!strcmp(l, "sidebar"))
+    return 2;
+  if (tab > 0) /* Series and Movies: the panel only (the bar belongs to the Catalogue's page) */
+    return 0;
+  if (!strcmp(v, "show"))
+    return 1;
+  return strcmp(l, "original") != 0;
+}
+static int cat_filter_visible(const Board *b) {
+  return cat_filter_mode(b) != 0;
+}
+#define CAT_FILTER_H 56.0f   /* the bar */
+#define CAT_FILTER_GAP 12.0f /* between the bar and the first row under it */
+#define CAT_FILTER_BAND (20.0f + CAT_FILTER_H + CAT_FILTER_GAP) /* what the first row gives up under the nav bar */
+/* the bar sits above the first row, so that row docks lower while the bar shows (the rows are drawn after the bar: at the
+   docked position of the cinematic layout, CINE_TOP, they would cover it); focus on a later row docks as always */
+static int cat_filter_band(const Board *b) {
+  return cat_filter_mode(b) == 1 && (catFilterFirstRow < 0 || b->rowIdx <= catFilterFirstRow);
+}
+static char cat_fold(char c) {
+  return c >= 'A' && c <= 'Z' ? (char)(c + 32) : c;
+}
+static int cat_same_title(const char *a, const char *b) {
+  for (; *a && *b; a++, b++)
+    if (cat_fold(*a) != cat_fold(*b))
+      return 0;
+  return !*a && !*b;
+}
+/* A genre goes by one name in each language the add-ons list it in ("Family" from Cinemeta, "Famiglia" from the Italian TMDB):
+   the filter shows it once, in the app's language, and every catalogue is asked with the spelling it has itself.
+   key: the English name the app's dictionaries translate; names: the spellings known for it, "|" apart (the app language's
+   own comes from the dictionary); en, it: what shows when the dictionary has no translation of key. */
+static const struct {
+  const char *key, *names, *en, *it;
+} CAT_GENRES[] = {
+  { "Action", "Action|Azione|Acción|Ação|Aktion", "Action", NULL },
+  { "Adventure", "Adventure|Avventura|Aventura|Aventure|Abenteuer", "Adventure", NULL },
+  { "Animation", "Animation|Animazione|Animación|Animação", "Animation", NULL },
+  { "Comedy", "Comedy|Commedia|Comedia|Comédie|Komödie|Comédia", "Comedy", NULL },
+  { "Crime", "Crime|Crimine|Crimen|Krimi", "Crime", NULL },
+  { "Documentary", "Documentary|Documentario|Documental|Documentaire|Dokumentarfilm|Documentário", "Documentary", NULL },
+  { "Drama", "Drama|Dramma|Drammatico|Drame", "Drama", NULL },
+  { "Family", "Family|Famiglia|Familia|Famille|Familie|Família", "Family", NULL },
+  { "Fantasy", "Fantasy|Fantasia|Fantasía|Fantastique", "Fantasy", NULL },
+  { "History", "History|Storia|Storico|Historia|Histoire|Historie|História", "History", NULL },
+  { "Horror", "Horror|Terror|Horreur", "Horror", NULL },
+  { "Music", "Music|Musica|Música|Musique|Musik", "Music", NULL },
+  { "Musical", "Musical", "Musical", NULL },
+  { "Mystery", "Mystery|Mistero|Misterio|Mystère|Mistério", "Mystery", NULL },
+  { "Romance", "Romance|Sentimentale|Romantica|Romántica|Romantique|Romântico", "Romance", NULL },
+  { "Sci-Fi", "Sci-Fi|Science Fiction|Fantascienza|Ciencia ficción|Science-Fiction|Sciencefiction|Ficção científica",
+    "Science Fiction", NULL },
+  { "Thriller", "Thriller", "Thriller", NULL },
+  { "War", "War|Guerra|Guerre|Krieg", "War", NULL },
+  { "Western", "Western|Faroeste", "Western", NULL },
+  { "TV Movie", "TV Movie|televisione film|Film TV|Película de TV|Téléfilm|TV-Film|Filme de TV", "TV Movie", "Film TV" },
+  { "Reality-TV", "Reality-TV|Reality", "Reality", NULL },
+  { "Talk-Show", "Talk-Show|Talk Show|Talk", "Talk Show", NULL },
+  { "Game-Show", "Game-Show|Game Show|Quiz", "Game Show", NULL },
+  { "Kids", "Kids|Children|Bambini|Ragazzi|Niños|Enfants|Kinder|Crianças", "Kids", "Bambini" },
+  { "News", "News|Notizie|Noticias|Actualités|Nachrichten|Notícias", "News", NULL },
+  { "Biography", "Biography|Biografico|Biografia|Biografía|Biographie", "Biography", NULL },
+  { "Sport", "Sport|Sports|Deporte|Deportes|Esporte", "Sport", NULL },
+  { "Soap", "Soap|Soap Opera|Telenovela", "Soap", "Soap" },
+  { "Film-Noir", "Film-Noir|Noir", "Film-Noir", NULL },
+  { "Short", "Short|Cortometraggio|Cortometraje|Court métrage|Kurzfilm", "Short", NULL },
+};
+static int cat_genre_has_name(const char *names, const char *raw) {
+  size_t n = strlen(raw);
+  for (const char *p = names; *p;) {
+    const char *e = strchr(p, '|');
+    size_t l = e ? (size_t)(e - p) : strlen(p);
+    if (l == n && !strncasecmp(p, raw, n))
+      return 1;
+    p += l + (e ? 1 : 0);
+  }
+  return 0;
+}
+static int cat_genre_group(const char *raw) { /* its entry in CAT_GENRES, or -1: a genre only one language has */
+  for (size_t i = 0; i < sizeof CAT_GENRES / sizeof CAT_GENRES[0]; i++)
+    if (cat_genre_has_name(CAT_GENRES[i].names, raw) || !strcasecmp(raw, T(CAT_GENRES[i].key)))
+      return (int)i;
+  return -1;
+}
+static int cat_genre_is_year(const char *s) {
+  if (!s || strlen(s) != 4)
+    return 0;
+  for (const char *p = s; *p; p++)
+    if (*p < '0' || *p > '9')
+      return 0;
+  return 1;
+}
+/* what two spellings of one genre share */
+static void cat_genre_key(const char *raw, char *out, size_t cap) {
+  int g = cat_genre_is_year(raw) ? -1 : cat_genre_group(raw);
+  if (g >= 0) {
+    snprintf(out, cap, "%s", CAT_GENRES[g].key);
+    return;
+  }
+  size_t i = 0;
+  for (; raw[i] && i + 1 < cap; i++)
+    out[i] = cat_fold(raw[i]);
+  out[i] = 0;
+}
+/* how it shows: in the app's language (its dictionary, else what the table has for Italian, else English) */
+static void cat_genre_display(const char *raw, char *out, size_t cap) {
+  int g = cat_genre_is_year(raw) ? -1 : cat_genre_group(raw);
+  if (g < 0) {
+    snprintf(out, cap, "%s", cat_genre_is_year(raw) ? raw : T(raw));
+    return;
+  }
+  const char *t = T(CAT_GENRES[g].key);
+  if (strcmp(t, CAT_GENRES[g].key))
+    snprintf(out, cap, "%s", t);
+  else if (CAT_GENRES[g].it && !strncmp(i18n_lang(), "it", 2))
+    snprintf(out, cap, "%s", CAT_GENRES[g].it);
+  else
+    snprintf(out, cap, "%s", CAT_GENRES[g].en);
+}
+/* the list being made takes a genre once, whichever language it comes in; returns whether it was new */
+static int cat_genre_add(const char *raw) {
+  char key[48];
+  cat_genre_key(raw, key, sizeof key);
+  for (int i = 0; i < catGenreN; i++)
+    if (catGenres[i] && !strcmp(catGenreKey[(catGenres[i] - catGenreText[0]) / (int)sizeof catGenreText[0]], key))
+      return 0;
+  if (catGenreN >= CAT_GENRE_MAX)
+    return 0;
+  int gi = catGenreN++;
+  cat_genre_display(raw, catGenreText[gi], sizeof catGenreText[0]); /* (a copy: the manifests can reload) */
+  snprintf(catGenreKey[gi], sizeof catGenreKey[0], "%s", key);
+  catGenres[gi] = catGenreText[gi];
+  return 1;
+}
+static const char *cat_genre_key_of(int i) { /* (the list is sorted: the key is found from the text's place) */
+  return catGenres[i] ? catGenreKey[(catGenres[i] - catGenreText[0]) / (int)sizeof catGenreText[0]] : NULL;
+}
+/* a genre as one catalogue spells it ("Action", "Azione"), or NULL when it has no such option: what a request asks with */
+static const char *cat_genre_option(const cJSON *cat, const char *wantKey) {
+  int req = 0;
+  const cJSON *opts = NULL, *o;
+  char key[48];
+  if (!wantKey || !addon_cat_extra(cat, "genre", &req, &opts, NULL) || !opts)
+    return NULL;
+  cJSON_ArrayForEach(o, opts)
+    if (cJSON_IsString(o) && o->valuestring[0]) {
+      cat_genre_key(o->valuestring, key, sizeof key);
+      if (!strcmp(key, wantKey))
+        return o->valuestring;
+    }
+  return NULL;
+}
+static int cat_genre_sort(const void *a, const void *b) {
+  const char *x = *(const char *const *)a, *y = *(const char *const *)b;
+  int xy = cat_genre_is_year(x), yy = cat_genre_is_year(y);
+  if (xy != yy)
+    return xy - yy; /* genres first, years last */
+  return xy ? strcmp(y, x) : strcasecmp(x, y); /* years newest first; genres A-Z */
+}
+/* a "genre" property that lists something else (the countries of an airing-today catalogue, Day / Week): not for the list
+   of all the genres */
+static int cat_genre_not_genres(const cJSON *opts) {
+  const cJSON *o;
+  int n = 0, other = 0;
+  cJSON_ArrayForEach(o, opts) {
+    if (!cJSON_IsString(o) || !o->valuestring[0])
+      continue;
+    const char *v = o->valuestring;
+    n++;
+    other += (strlen(v) == 2 && v[0] >= 'A' && v[0] <= 'Z' && v[1] >= 'A' && v[1] <= 'Z') || !strcmp(v, "Day") ||
+             !strcmp(v, "Week") || !strcmp(v, "None");
+  }
+  return n > 0 && other == n;
+}
+/* "All" on each catalogue-type tab: unique genres from the catalogues it shows, with None first. */
+static void cat_filter_genres_all(void) {
+  int years = 1;
+  catGenres[catGenreN++] = NULL;
+  for (int c = 1; c < catFilterN; c++) {
+    int req = 0;
+    const cJSON *opts = NULL, *o;
+    if (!addon_cat_extra(catFilterChoices[c].cat, "genre", &req, &opts, NULL) || !opts || cat_genre_not_genres(opts))
+      continue;
+    cJSON_ArrayForEach(o, opts) {
+      if (!cJSON_IsString(o) || !o->valuestring[0])
+        continue;
+      if (cat_genre_add(o->valuestring) && !cat_genre_is_year(o->valuestring))
+        years = 0;
+    }
+  }
+  if (catGenreN <= 1) {
+    catGenreN = 0;
+    catFilterGenre = catGenrePending = catGenreScroll = 0;
+    return;
+  }
+  qsort(catGenres + 1, (size_t)catGenreN - 1, sizeof catGenres[0], cat_genre_sort);
+  catGenreYear = years;
+  if (catFilterGenre < 0 || catFilterGenre >= catGenreN)
+    catFilterGenre = 0;
+  catGenrePending = catFilterGenre;
+  catGenreScroll = 0;
+}
+/* what the picked catalogue lets be chosen as its genre (a year, a country ... by the provider): the options of its
+   "genre" property, with None first when the property is not required; none declared: the control is off */
+static void cat_filter_genres(void) {
+  catGenreN = 0;
+  catGenreYear = 0;
+  if (catFilterChoice == 0 && catTabIdx >= 0 && catTabIdx <= 2) {
+    cat_filter_genres_all();
+    return;
+  }
+  if (catFilterChoice <= 0 || catFilterChoice >= catFilterN) {
+    catFilterGenre = catGenrePending = catGenreScroll = 0;
+    return;
+  }
+  int req = 0;
+  const cJSON *opts = NULL, *o;
+  if (!addon_cat_extra(catFilterChoices[catFilterChoice].cat, "genre", &req, &opts, NULL) || !opts) {
+    catFilterGenre = catGenrePending = catGenreScroll = 0;
+    return;
+  }
+  if (!req)
+    catGenres[catGenreN++] = NULL;
+  int years = 1, any = 0;
+  cJSON_ArrayForEach(o, opts) {
+    if (!cJSON_IsString(o) || !o->valuestring[0])
+      continue;
+    if (cat_genre_add(o->valuestring)) {
+      any = 1;
+      if (!cat_genre_is_year(o->valuestring))
+        years = 0;
+    }
+  }
+  if (!any) {
+    catGenreN = 0;
+    catFilterGenre = catGenrePending = catGenreScroll = 0;
+    return;
+  }
+  int first = catGenres[0] == NULL ? 1 : 0;
+  qsort(catGenres + first, (size_t)(catGenreN - first), sizeof catGenres[0], cat_genre_sort);
+  catGenreYear = years;
+  if (catFilterGenre < 0 || catFilterGenre >= catGenreN)
+    catFilterGenre = 0;
+  catGenrePending = catFilterGenre;
+  catGenreScroll = 0;
+}
+/* the catalogues the picked type has, one by one (index zero: all of them, as the tab shows them without a filter) */
+static void cat_filter_choices(void) {
+  if (catTabIdx == 1)
+    catFilterType = 2;
+  else if (catTabIdx == 2)
+    catFilterType = 1;
+  catChoicesTab = catTabIdx;
+  catFilterN = 1;
+  catFilterChoices[0].addon = catFilterChoices[0].cat = NULL;
+  catFilterChoices[0].ai = catFilterChoices[0].ci = 0;
+  snprintf(catFilterChoices[0].title, sizeof catFilterChoices[0].title, "%s", T("All"));
+  char dup[CAT_FILTER_MAX] = { 0 };
+  cJSON *addons = sb_addons();
+  const cJSON *ad;
+  int ai = 0;
+  if (addons)
+    cJSON_ArrayForEach(ad, addons) {
+      int thisAi = ai++; /* (every add-on counts, a switched off one too: the row keys of the build count the same) */
+      if (!sb_addon_on(ad))
+        continue;
+      char addonKey[300];
+      sb_addon_key(ad, addonKey, sizeof addonKey);
+      if (!strcmp(addonKey, "io.github.better-stremio.whattowatchnext"))
+        continue;
+      const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat;
+      int ci = 0;
+      cJSON_ArrayForEach(cat, cats) {
+        int thisCi = ci++;
+        const char *type = js_str(cat, "type", ""), *id = js_str(cat, "id", "");
+        char required[200];
+        if (!*id || (strcmp(type, "movie") && strcmp(type, "series")) ||
+            (catFilterType == 1 && strcmp(type, "movie")) || (catFilterType == 2 && strcmp(type, "series")) ||
+            addon_cat_default_extra(cat, required, sizeof required) != 0)
+          continue;
+        if (catFilterN >= CAT_FILTER_MAX)
+          break;
+        CatFilterChoice *c = &catFilterChoices[catFilterN++];
+        c->addon = ad;
+        c->cat = cat;
+        c->ai = thisAi;
+        c->ci = thisCi;
+        snprintf(c->title, sizeof c->title, "%s", js_str(cat, "name", id));
+        if (catFilterType == 0) /* (both types: the title says which) */
+          snprintf(c->title + strlen(c->title), sizeof c->title - strlen(c->title), " · %s",
+                   !strcmp(type, "movie") ? T("Movies") : T("Series"));
+      }
+    }
+  for (int i = 1; i < catFilterN; i++)
+    for (int j = 1; j < catFilterN && !dup[i]; j++)
+      dup[i] = j != i && cat_same_title(catFilterChoices[i].title, catFilterChoices[j].title);
+  for (int i = 1; i < catFilterN; i++)
+    if (dup[i]) { /* the same name from two add-ons: the add-on tells them apart */
+      size_t l = strlen(catFilterChoices[i].title);
+      snprintf(catFilterChoices[i].title + l, sizeof catFilterChoices[i].title - l, " (%s)",
+               addon_name(catFilterChoices[i].addon));
+    }
+  if (catFilterChoice < 0 || catFilterChoice >= catFilterN)
+    catFilterChoice = 0;
+  cat_filter_genres();
+}
+/* the board in hand is the one the state speaks of, and the choices are made for it (a background build of another tab
+   may have changed them) */
+static void cat_filter_ready(const Board *b) {
+  int t = cat_tab_of(b);
+  if (t < 0)
+    return;
+  catTabIdx = t;
+  if (catChoicesTab != t)
+    cat_filter_choices();
+}
+/* what a catalogue is asked with: its required properties' first options, and the genre picked (instead of its own
+   first option, when it is a required one); -1: a required property has no options to ask with */
+static int cat_extra_string(const cJSON *cat, const char *genre, char *out, size_t cap) {
+  const cJSON *ex = cJSON_GetObjectItemCaseSensitive(cat, "extra"), *e;
+  if (!cJSON_IsArray(ex))
+    return addon_cat_default_extra(cat, out, cap); /* (the old short form: no options to pick from) */
+  out[0] = 0;
+  cJSON_ArrayForEach(e, ex) {
+    const char *nm = js_str(e, "name", "");
+    const cJSON *o = js_arr(e, "options"), *f = o ? cJSON_GetArrayItem(o, 0) : NULL;
+    const char *val = NULL;
+    if (genre && !strcmp(nm, "genre"))
+      val = genre;
+    else if (js_bool(e, "isRequired", 0)) {
+      if (!cJSON_IsString(f))
+        return -1;
+      val = f->valuestring;
+    }
+    if (val && *nm)
+      addon_extra_add(out, cap, nm, val);
+  }
+  return 0;
+}
+static int cat_filter_def(CatalogDef *d, const cJSON *ad, const cJSON *cat, int addonIndex, int catalogIndex,
+                          const char *genre) {
+  const char *type = js_str(cat, "type", ""), *id = js_str(cat, "id", "");
+  char extra[200], base[ADDON_URL_MAX], te[96], ie[300], tail[420], key[48], title[96], genreTitle[48];
+  if (!*id || (!strcmp(type, "movie") && catFilterType == 2) ||
+      (!strcmp(type, "series") && catFilterType == 1) ||
+      (strcmp(type, "movie") && strcmp(type, "series")) ||
+      cat_extra_string(cat, genre, extra, sizeof extra) < 0)
+    return 0;
+  const char *nm = js_str(cat, "name", id);
+  snprintf(title, sizeof title, "%s%s%s", nm, *nm ? " · " : "",
+           !strcmp(type, "movie") ? T("Movies") : T("Series"));
+  if (genre && *genre) {
+    size_t used = strlen(title);
+    cat_genre_display(genre, genreTitle, sizeof genreTitle);
+    snprintf(title + used, sizeof title - used, " · %s", genreTitle);
+  }
+  memset(d, 0, sizeof *d);
+  snprintf(d->title, sizeof d->title, "%s", title);
+  snprintf(d->type, sizeof d->type, "%s", type);
+  addon_base(ad, base, sizeof base);
+  addon_urlenc(type, te, sizeof te);
+  addon_urlenc(id, ie, sizeof ie);
+  snprintf(tail, sizeof tail, "/catalog/%s/%s", te, ie);
+  addon_join(d->path, sizeof d->path, base, tail);
+  snprintf(d->extra, sizeof d->extra, "%s", extra);
+  snprintf(tail, sizeof tail, "%s%s.json", extra[0] ? "/" : "", extra);
+  addon_join(d->url, sizeof d->url, d->path, tail);
+  d->skip = addon_cat_extra(cat, "skip", NULL, NULL, NULL);
+  snprintf(key, sizeof key, "a%d_%d", addonIndex, catalogIndex);
+  if (genre) { /* (a genre's page is its own: the key is the page's cache; the genre itself, not its place in a list) */
+    unsigned gh = 2166136261u;
+    for (const char *gp = genre; *gp; gp++)
+      gh = (gh ^ (unsigned char)cat_fold(*gp)) * 16777619u;
+    snprintf(key + strlen(key), sizeof key - strlen(key), "_g%08x", gh);
+  }
+  snprintf(d->key, sizeof d->key, "%s", key);
+  return 1;
+}
+/* the genre picked, as the catalogue in hand spells it (NULL: none picked, or the catalogue has no such option) */
+static const char *cat_filter_genre_for(const cJSON *cat) {
+  if (catGenreN <= 0 || !catGenres[catFilterGenre])
+    return NULL;
+  return cat_genre_option(cat, cat_genre_key_of(catFilterGenre));
+}
+/* every compatible catalogue of the tab's type, asked with the genre picked: the ones without it are left out */
+static int cat_filter_all_defs(CatalogDef *defs, int max) {
+  int picked = catGenreN > 0 && catGenres[catFilterGenre] != NULL, nd = 0, ai = 0;
+  cJSON *addons = sb_addons();
+  const cJSON *ad;
+  cJSON_ArrayForEach(ad, addons) {
+    int thisAi = ai++;
+    if (!sb_addon_on(ad))
+      continue;
+    char addonKey[300];
+    sb_addon_key(ad, addonKey, sizeof addonKey);
+    if (!strcmp(addonKey, "io.github.better-stremio.whattowatchnext"))
+      continue;
+    const cJSON *cats = js_arr(js_obj(ad, "manifest"), "catalogs"), *cat;
+    int ci = 0;
+    cJSON_ArrayForEach(cat, cats) {
+      int thisCi = ci++;
+      const char *g = cat_filter_genre_for(cat);
+      if (picked && !g)
+        continue;
+      if (nd < max && cat_filter_def(&defs[nd], ad, cat, thisAi, thisCi, g))
+        nd++;
+    }
+  }
+  return nd;
+}
+static void load_catalog_rows(Board *b, int disc, int keep);
+static void hero_soon(Board *b, int ms);
+static void spot_leave(Board *b);
+static void cat_filter_rebuild(Board *b) {
+  cat_filter_ready(b);
+  cat_filter_choices();
+  b->built = 1;
+  load_catalog_rows(b, 1, 0);
+  int focus = -1;
+  if (b == &boards[B_CATALOGUE]) {
+    if (catFilterFirstRow >= 0 && catFilterFirstRow < b->n)
+      focus = b->rowIdx = catFilterFirstRow;
+  } else if ((catFilterChoice > 0 || (catGenreN > 0 && catGenres[catFilterGenre] != NULL)) && b->n > 0) {
+    /* Series, Movies: the first row the filter made */
+    focus = b->n - 1;
+    for (int i = 0; i < b->n; i++)
+      if (b->rows[i].hasDef) {
+        focus = i;
+        break;
+      }
+    if (spotOn(b))
+      spot_leave(b);
+    b->rowIdx = focus;
+  } else {
+    focus = first_visible_row(b, 0, 1);
+    if (focus >= 0)
+      b->rowIdx = focus;
+  }
+  /* A different filter is a new result set: begin at its first poster, not the old horizontal offset. */
+  if (focus >= 0 && focus < b->n) {
+    Row *r = &b->rows[focus];
+    r->col = 0;
+    tween_set(&r->off, 0);
+    tween_set(&r->pos, 0);
+    r->popCol = -1;
+    memset(&r->nudge, 0, sizeof r->nudge);
+  }
+  rows_window(b);
+  hero_soon(b, 70);
+}
+static int cat_filter_enabled(int i) { /* a control with nothing to pick from is off (Series, Movies: the Type is the tab's) */
+  return (i == 0 && catTabIdx == 0) || (i == 1 && catFilterN > 1) || (i == 2 && catGenreN > 1);
+}
+static void cat_filter_move(int dir) { /* the focus to the next control that is on */
+  for (int i = catFilterFocus + dir; i >= 0 && i < 3; i += dir)
+    if (cat_filter_enabled(i)) {
+      catFilterFocus = i;
+      sound_focus();
+      return;
+    }
+}
+static void cat_filter_step(Board *b, int dir) {
+  if (catFilterFocus == 0) {
+    catFilterType += dir;
+    if (catFilterType < 0) catFilterType = 2;
+    if (catFilterType > 2) catFilterType = 0;
+    catFilterChoice = 0;
+    catFilterGenre = 0;
+  } else if (catFilterFocus == 1 && catFilterN > 1) {
+    catFilterChoice += dir;
+    if (catFilterChoice < 0) catFilterChoice = catFilterN - 1;
+    if (catFilterChoice >= catFilterN) catFilterChoice = 0;
+    catFilterGenre = 0;
+  } else if (catFilterFocus == 2 && catGenreN > 1) {
+    catFilterGenre += dir;
+    if (catFilterGenre < 0) catFilterGenre = catGenreN - 1;
+    if (catFilterGenre >= catGenreN) catFilterGenre = 0;
+  } else
+    return;
+  cat_filter_rebuild(b);
+  sound_focus();
+}
+/* the panel that opens from the left edge (the Left menu + filters layout) */
+static void cat_panel_open(const Board *b) {
+  catChoicesTab = -1; /* (the add-ons may have changed since the page was built) */
+  cat_filter_ready(b);
+  catPanelOpen = 1;
+  catPanelAt = app_now();
+  catGenrePending = catFilterGenre;
+  catGenreScroll = 0;
+  catFilterFocus = cat_filter_enabled(0) ? 0 : 1;
+  sound_focus();
+}
+static void cat_panel_close(void) {
+  catPanelOpen = 0;
+  catFilterFocus = -1;
+  sound_focus();
+}
+static void cat_panel_move(Board *b, int dir) {
+  if (catFilterFocus == 2 && catGenreN > 1) {
+    int next = catGenrePending + dir;
+    if (next < 0) {
+      catFilterFocus = 1; /* the first genre sits immediately below Catalogue */
+      sound_focus();
+      return;
+    }
+    if (next >= catGenreN) {
+      catFilterFocus = 3; /* Reset Filters follows the final genre */
+      sound_focus();
+      return;
+    }
+    catGenrePending = next;
+    /* Keep the focused option inside the independently scrolling list. */
+    const float py = CINE_TOP + 12, panelH = SB_H - py - 18;
+    int nctl = (cat_filter_enabled(0) ? 1 : 0) + (cat_filter_enabled(1) ? 1 : 0);
+    float genreHeadY = py + 92 + nctl * (84 + 14) + 2;
+    float listY = genreHeadY + 34, resetY = py + panelH - 142;
+    int visible = (int)((resetY - 22 - listY) / 44.0f);
+    if (visible < 1) visible = 1;
+    if (catGenrePending < catGenreScroll) catGenreScroll = catGenrePending;
+    if (catGenrePending >= catGenreScroll + visible) catGenreScroll = catGenrePending - visible + 1;
+    sound_focus();
+    return;
+  }
+  int order[5], n = 0, first = catTabIdx == 0 ? 0 : 1;
+  for (int i = first; i < 2; i++)
+    if (cat_filter_enabled(i))
+      order[n++] = i;
+  if (cat_filter_enabled(2)) order[n++] = 2; /* the genre list */
+  order[n++] = 3; /* Reset Filters */
+  order[n++] = 4; /* Close */
+  int at = 0;
+  for (int i = 0; i < n; i++)
+    if (order[i] == catFilterFocus) { at = i; break; }
+  at += dir;
+  if (at < 0) at = 0;
+  if (at >= n) at = n - 1;
+  if (catFilterFocus != order[at]) {
+    catFilterFocus = order[at];
+    sound_focus();
+  }
+  (void)b;
+}
+static void cat_panel_reset(Board *b) {
+  if (!b)
+    return;
+  catFilterType = 0;
+  catFilterChoice = 0;
+  catFilterGenre = 0;
+  cat_filter_rebuild(b);
+  catGenrePending = catFilterGenre;
+  catGenreScroll = 0;
+  catFilterFocus = cat_filter_enabled(0) ? 0 : cat_filter_enabled(1) ? 1 : cat_filter_enabled(2) ? 2 : 3;
+  sound_focus();
+}
+static void cat_panel_button_act(int a, int unused) {
+  (void)unused;
+  Board *b = cur();
+  if (!b || cat_filter_mode(b) != 2 || !catPanelOpen)
+    return;
+  if (a == 3)
+    cat_panel_reset(b);
+  else if (a == 4)
+    cat_panel_close();
+}
+
+static void build_catalog_rows_in(Board *b, int disc, int keep) {
   b->animeLibVer = lib_anime_version();
   b->kindsSeen = kindsAsk;
   if (b->kind == 2) {
@@ -1100,6 +1708,10 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
   for (int i = 0; i < b->n; i++)
     row_clear(&b->rows[i]);
   b->n = 0;
+  /* This boundary belongs to the Catalogue board. Other boards are rebuilt in the background too;
+     letting one of those reset it makes UP navigation on the Catalogue intermittent. */
+  if (b == &boards[B_CATALOGUE])
+    catFilterFirstRow = -1;
   b->gen++;
   b->winRow = -1;
   if (!disc) {
@@ -1152,6 +1764,11 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
   int kb = disc && (b->dtype == 1 || b->dtype == 2), an = disc && b->dtype == 4;
   int phCat = disc && b->dtype == 3 && form_touch(); /* (a phone's Catalogue asks its rows as they come near) */
   int fy = kb && fy_ok(b), pg = b->dtype == 1 ? RECS_PG_SHOWS : RECS_PG_MOVIES;
+  int filt = 0; /* Series, Movies with a catalogue picked: that one in place of the recommendations and the catalogues */
+  if (kb && cat_filter_mode(b) == 2) {
+    cat_filter_choices();
+    filt = catFilterChoice > 0 || (catGenreN > 0 && catGenres[catFilterGenre] != NULL);
+  }
   b->fy = fy;
   if (kb)
     b->recsVer = recs_version();
@@ -1160,7 +1777,7 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
   static CatalogDef defs[CATDEFS]; /* (the main thread only; too big for a stack) */
   if (kb) {
     board_cw_row_kind(b, b->dtype == 1 ? LIB_CW_SERIES : LIB_CW_MOVIES);
-    if (fy)
+    if (fy && !filt)
       kind_recs_rows(b, pg);
   }
   int lazyHome = !disc && !form_touch(); /* a TV's Home asks a catalogue row only as the focus nears it (rows_window) */
@@ -1168,6 +1785,14 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
   if (an) {
     ani_rows(b);
     nd = 0;
+  } else if (filt) {
+    if (catFilterChoice > 0) { /* one catalogue, asked with the genre picked */
+      const CatFilterChoice *c = &catFilterChoices[catFilterChoice];
+      nd = cat_filter_def(&defs[0], c->addon, c->cat, c->ai, c->ci, cat_filter_genre_for(c->cat)) ? 1 : 0;
+    } else /* All, with a genre: the catalogues that have it */
+      nd = cat_filter_all_defs(defs, CATDEFS);
+    for (int i = 0, hide = app_anime_on(); i < nd; i++)
+      defs[i].noAnime = hide;
   } else if (fy)
     nd = 0;
   else if (kb) {
@@ -1176,6 +1801,17 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
     nd = sb_kind_defs(defs, (low ? 20 : 36) - b->n, b->dtype == 1 ? "series" : "movie", low);
     for (int i = 0, hide = app_anime_on(); i < nd; i++)
       defs[i].noAnime = hide;
+  } else if (disc && b->dtype == 3 && cat_filter_visible(b)) {
+    cat_filter_choices();
+    if (b == &boards[B_CATALOGUE])
+      catFilterFirstRow = b->n;
+    nd = 0;
+    if (catFilterChoice > 0) { /* one catalogue, asked with the genre in that provider's own spelling */
+      const CatFilterChoice *c = &catFilterChoices[catFilterChoice];
+      if (cat_filter_def(&defs[0], c->addon, c->cat, c->ai, c->ci, cat_filter_genre_for(c->cat)))
+        nd = 1;
+    } else /* All: every compatible catalogue that has the selected genre */
+      nd = cat_filter_all_defs(defs, CATDEFS);
   } else
     nd = !disc           ? (lazyHome ? sb_home_defs_all(defs, HOME_CATS) : sb_home_defs(defs, 12))
          : b->dtype == 3 ? sb_all_defs(defs, CATDEFS)
@@ -1203,6 +1839,8 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
     } /* (never on the row closing) */
   } else
     b->rowIdx = 0;
+  if (disc && b->dtype == 3 && cat_filter_visible(b) && catFilterFirstRow >= 0 && catFilterFirstRow < b->n)
+    b->rowIdx = catFilterFirstRow;
   if (an)
     fprintf(stderr, "[anime] page: %d rows (%s) in %.0f ms\n", b->n, ANI_MODE[aniMode], (app_now() - t0) * 1000);
   if (disc && b->dtype && !an) {
@@ -1224,6 +1862,17 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
   }
 }
 /* Restore by row title because adding or removing Continue Watching shifts all later rows. */
+/* a board is built with its own tab's filters (a background build of another tab leaves the one on screen as it was) */
+static void build_catalog_rows(Board *b, int disc, int keep) {
+  int tab = cat_tab_of(b), was = catTabIdx;
+  if (tab >= 0)
+    catTabIdx = tab;
+  build_catalog_rows_in(b, disc, keep);
+  if (tab >= 0 && tab != was) {
+    catTabIdx = was;
+    catChoicesTab = -1;
+  }
+}
 static void load_catalog_rows(Board *b, int disc, int keep) {
   static char titles[MAXROWS][96];
   int cols[MAXROWS], wasCw[MAXROWS], n = b->n, focused = b->rowIdx, hadRecs = 0, wheel = -1;
@@ -2393,6 +3042,8 @@ int board_disc_type(void) {
 void board_disc_type_set(int t) {
   int bi = t == 2 ? 3 : t == 3 ? B_CATALOGUE : t == 4 ? B_ANIME : 1;
   discBoard = bi;
+  catFilterFocus = -1;
+  catPanelOpen = 0;
   Board *b = &boards[bi];
   if (b->dtype == t)
     return;
@@ -2608,6 +3259,56 @@ static int board_key(Board *b, int k) {
     return 1;
   }
 #endif
+  if (cat_filter_mode(b) == 2 && catPanelOpen) { /* controls first, then Reset Filters and Close */
+    cat_filter_ready(b);
+    if (k == K_UP)
+      cat_panel_move(b, -1);
+    else if (k == K_DOWN)
+      cat_panel_move(b, 1);
+    else if (k == K_LEFT && catFilterFocus == 2) {
+      catFilterFocus = 1; /* leave the list without applying its pending choice */
+      sound_focus();
+    } else if (k == K_LEFT && (catFilterFocus == 0 || catFilterFocus == 1))
+      cat_filter_step(b, -1); /* previous Type/Catalogue value */
+    else if (k == K_OK) {
+      if (catFilterFocus == 0 || catFilterFocus == 1)
+        cat_filter_step(b, 1);
+      else if (catFilterFocus == 2 && catGenreN > 1) {
+        if (catGenrePending != catFilterGenre) {
+          catFilterGenre = catGenrePending;
+          cat_filter_rebuild(b);
+          sound_focus();
+        }
+      } else if (catFilterFocus == 3)
+        cat_panel_reset(b);
+      else if (catFilterFocus == 4)
+        cat_panel_close();
+    } else if (k == K_RIGHT || k == K_BACK)
+      cat_panel_close();
+    return 1;
+  }
+  if (cat_filter_mode(b) == 1 && catFilterFocus >= 0) {
+    cat_filter_ready(b);
+    if (k == K_LEFT || k == K_RIGHT) { /* between the controls (the bar is drawn left to right in every language) */
+      cat_filter_move(k == K_RIGHT ? 1 : -1);
+      return 1;
+    }
+    if (k == K_OK) { /* the next choice of the focused one */
+      cat_filter_step(b, 1);
+      return 1;
+    }
+    if (k == K_DOWN || k == K_BACK) {
+      catFilterFocus = -1;
+      sound_focus();
+      return 1;
+    }
+    if (k == K_UP) {
+      catFilterFocus = -1;
+      topnav_focus();
+      return 1;
+    }
+    return 1;
+  }
   if (spotOn(b) && lay0(b)) { /* the billboard: Play / More info; past them, the next or previous title */
     if (k == K_RIGHT) {
       if (b->billBtn == 0)
@@ -2706,7 +3407,10 @@ static int board_key(Board *b, int k) {
   if (k == K_RIGHT)
     move_h(b, 1);
   else if (k == K_LEFT) {
-    if (r->col <= 0 && !app_key_held() && (b->kind == 0 || (b->kind == 1 && (b->dtype == 1 || b->dtype == 2))))
+    if (cat_filter_mode(b) == 2 && r->col <= 0 && !app_key_held())
+      cat_panel_open(b); /* the docked filter panel takes Left before the upstream top-navigation shortcut */
+    else if (r->col <= 0 && !app_key_held() &&
+             (b->kind == 0 || (b->kind == 1 && (b->dtype == 1 || b->dtype == 2))))
       topnav_focus(); /* Home, Shows, Movies: past the first card, the menu, from any row (a held Left stops there) */
     else
       move_h(b, -1);
@@ -2718,17 +3422,22 @@ static int board_key(Board *b, int k) {
     } else
       nudge_start(&r->nudge, K_DOWN);
   } else if (k == K_UP) {
-    int n = first_visible_row(b, b->rowIdx - 1, -1);
-    if (n >= 0) {
-      b->rowIdx = n;
-      hero_soon(b, 150);
-    } else if (spotk(b) && b->nfeat) {
-      b->featOn = 1;
-      b->billBtn = 0;
-      hero_soon(b, 150);
-      feat_arm(b);
-    } else
-      topnav_focus();
+    if (cat_filter_mode(b) == 1 && catFilterFirstRow >= 0 && b->rowIdx <= catFilterFirstRow) {
+      catFilterFocus = 0;
+      sound_focus();
+    } else {
+      int n = first_visible_row(b, b->rowIdx - 1, -1);
+      if (n >= 0) {
+        b->rowIdx = n;
+        hero_soon(b, 150);
+      } else if (spotk(b) && b->nfeat) {
+        b->featOn = 1;
+        b->billBtn = 0;
+        hero_soon(b, 150);
+        feat_arm(b);
+      } else
+        topnav_focus();
+    }
   } else if (k == K_OK) {
     const Item *it = focused_of(b);
     if (it)
@@ -2759,6 +3468,8 @@ static int key_disc(int k) {
 }
 static const Item *focused_cur(void) {
   Board *b = cur();
+  if (b && catFilterFocus >= 0 && cat_filter_visible(b))
+    return NULL; /* the filter bar has the focus: OK is for it, not for the card above which it sits (app.c asks first) */
   return b ? focused_of(b) : NULL;
 }
 /* the pointer on a card: the highlight moves there, the row follows as for the arrows */
@@ -3033,8 +3744,8 @@ static void board_tick(float dt) {
       b->rows[i].extra = b->cine && fo && i == b->rowIdx && b->rows[i].items.n && !b->rows[i].wide && !b->rows[i].ntiles
                              ? CINE_DET_H
                              : 0;
-    tween_to(&b->topY, b->cine && !spotOn(b) && !(b->bill && topNav.active && !b->rowIdx) ? CINE_TOP : ROWS_TOP, 0.32f,
-             EASE_WEB);
+    int dock = b->cine && !spotOn(b) && !(b->bill && topNav.active && !b->rowIdx);
+    tween_to(&b->topY, dock ? CINE_TOP + (cat_filter_band(b) ? CAT_FILTER_BAND : 0) : ROWS_TOP, 0.32f, EASE_WEB);
     tween_tick(&b->topY, dt);
   }
   if (spotk(b)) {
@@ -4068,6 +4779,193 @@ static void home_pin(Board *b) {
     }
   }
 }
+static void cat_filter_hover(int i, int unused) { /* the pointer on a control */
+  (void)unused;
+  Board *b = cur();
+  if (!b || !cat_filter_visible(b))
+    return;
+  cat_filter_ready(b);
+  topnav_leave();
+  if (catFilterFocus != i) {
+    catFilterFocus = i;
+    sound_focus();
+  }
+}
+static void cat_filter_click(int i, int unused) { /* a click: the next choice of that control */
+  (void)unused;
+  Board *b = cur();
+  if (!b || !cat_filter_visible(b))
+    return;
+  cat_filter_ready(b);
+  topnav_leave();
+  catFilterFocus = i;
+  cat_filter_step(b, 1);
+}
+/* what a control shows: its label and its value (a control with nothing to pick from shows a dash) */
+static void cat_filter_text(int i, const char **label, const char **value) {
+  static const char *const types[] = { "All", "Movies", "Series" };
+  if (i == 0) {
+    *label = T("Type");
+    *value = T(types[catFilterType]);
+  } else if (i == 1) {
+    *label = T("Catalogue");
+    *value = catFilterN ? catFilterChoices[catFilterChoice].title : T("No providers");
+  } else {
+    *label = catGenreYear ? T("Year") : T("Genre");
+    *value = catGenreN > 0 ? (catGenres[catFilterGenre] ? catGenres[catFilterGenre] : T("None")) : "–";
+  }
+}
+/* One quiet, outlined control shared by the horizontal bar and the drawer. The selected state
+   is a light neutral surface, like the focus treatment in Origin's existing navigation. */
+static void cat_filter_control_draw(int i, float x, float y, float w, float h, int focused, int on, int compact) {
+  const char *label, *value;
+  cat_filter_text(i, &label, &value);
+  float r = compact ? 13.0f : 17.0f;
+  /* Match the profile menu's charcoal card and the top navigation's light focus pill.
+     Avoid lglass_shell here: its global accent tint can turn the drawer blue/purple. */
+  gfx_rrect(x, y, w, h, r,
+            focused ? col_alpha(RGB(0xd9, 0xd9, 0xd9), compact ? 0.92f : 0.88f)
+                    : RGBA(0x20, 0x20, 0x23, on ? 132 : 76));
+  gfx_ring(x, y, w, h, r, focused ? 1.6f : 1.0f,
+           focused ? WHITE_A(210) : WHITE_A(on ? 72 : 32));
+  float a = on ? 1.0f : 0.42f;
+  uint32_t fg = focused ? RGB(0x14, 0x14, 0x14) : WHITE_A(238);
+  float lx = compact ? 16.0f : 18.0f;
+  int labelPx = compact ? 14 : 15;
+  int valuePx = compact ? 21 : 23;
+  text_draw(label, x + lx, y + (compact ? 6.0f : 9.0f), labelPx, 600, col_alpha(fg, 0.66f * a), 0, w - lx * 2,
+            ALIGN_LEFT);
+  text_draw(value, x + lx, y + (compact ? 27.0f : 36.0f), valuePx, 650, col_alpha(fg, a), 0, w - lx * 2,
+            ALIGN_LEFT);
+}
+static void cat_filter_draw(Board *b) {
+  if (cat_filter_mode(b) != 1)
+    return;
+  cat_filter_ready(b);
+  const float h = CAT_FILTER_H, gap = 14, x0 = 48;
+  const float y = (lay0(b) ? b->topY.v : ROWS_TOP) - h - CAT_FILTER_GAP;
+  const float widths[3] = { 190, 440, 260 };
+  float x = x0;
+  gfx_clip_push(0, CINE_TOP, SB_W, SB_H - CINE_TOP);
+  for (int i = 0; i < 3; i++) {
+    int focused = catFilterFocus == i, on = cat_filter_enabled(i);
+    if (on && y + h > CINE_TOP + 8)
+      hit_add(x, y, widths[i], h, cat_filter_hover, cat_filter_click, i, 0);
+    cat_filter_control_draw(i, x, y, widths[i], h, focused, on, 1);
+    x += widths[i] + gap;
+  }
+  gfx_clip_pop();
+}
+static void cat_panel_act(int a, int unused) { /* the edge's handle opens the panel, a click outside it closes it */
+  (void)unused;
+  Board *b = cur();
+  if (!b || cat_filter_mode(b) != 2)
+    return;
+  if (a)
+    cat_panel_open(b);
+  else
+    cat_panel_close();
+}
+static void cat_genre_hover(int i, int unused) {
+  (void)unused;
+  if (i < 0 || i >= catGenreN) return;
+  if (catGenrePending != i) { catGenrePending = i; catFilterFocus = 2; sound_focus(); }
+}
+static void cat_genre_click(int i, int unused) {
+  (void)unused;
+  Board *b = cur();
+  if (!b || i < 0 || i >= catGenreN) return;
+  catGenrePending = i;
+  catFilterFocus = 2;
+  if (catFilterGenre != i) {
+    catFilterGenre = i;
+    cat_filter_rebuild(b);
+    sound_focus();
+  }
+}
+/* The genre list is a chooser, not a live filter: focus/scroll is cheap; OK (or a pointer click) applies it. */
+static void cat_panel_draw(Board *b) {
+  if (cat_filter_mode(b) != 2)
+    return;
+  if (!catPanelOpen) {
+    const float hy = SB_H * 0.5f - 60;
+    gfx_rrect(-12, hy, 26, 120, 10, WHITE_A(48));
+    hit_act(0, hy - 20, 44, 160, cat_panel_act, 1, 0);
+    return;
+  }
+  cat_filter_ready(b);
+  float k = fminf(1.0f, fmaxf(0.0f, (float)((app_now() - catPanelAt) / 0.18)));
+  k = 1 - (1 - k) * (1 - k) * (1 - k);
+  const int first = catTabIdx == 0 ? 0 : 1;
+  const float W = 430, x = -W * (1 - k), y = CINE_TOP + 12;
+  const float panelH = SB_H - y - 18, pad = 24, bh = 84, gap = 14;
+  /* The drawer dims the page only slightly; its charcoal surface stays translucent. */
+  gfx_rrect(0, CINE_TOP, SB_W, SB_H - CINE_TOP, 0, RGBA(0, 0, 0, (int)(46 * k)));
+  hit_act(0, CINE_TOP, SB_W, SB_H - CINE_TOP, cat_panel_act, 0, 0);
+  /* Same neutral charcoal as the profile menu (CARD_C), kept translucent so the page
+     remains visible without inheriting the user's blue/purple accent colour. */
+  gfx_rrect(x, y, W, panelH, 22, RGBA(0x31, 0x31, 0x34, 222));
+  gfx_ring(x, y, W, panelH, 22, 1.2f, WHITE_A(54));
+  hit_shield(x, y, W, panelH);
+  text_draw(T("Filters"), x + pad, y + 24, 28, 650, WHITE_A(238), 0, W - pad * 2, ALIGN_LEFT);
+  const float bx = x + pad, bw = W - pad * 2, controlsY = y + 92;
+  float cy = controlsY;
+  for (int i = first; i < 2; i++) {
+    int focused = catFilterFocus == i, on = cat_filter_enabled(i);
+    if (!on) continue;
+    if (k > 0.9f) hit_add(bx, cy, bw, bh, cat_filter_hover, cat_filter_click, i, 0);
+    cat_filter_control_draw(i, bx, cy, bw, bh, focused, on, 0);
+    cy += bh + gap;
+  }
+  const float genreHeadY = cy + 2;
+  const float resetY = y + panelH - 142, closeY = y + panelH - 76;
+  const float listY = genreHeadY + 34, listBottom = resetY - 22;
+  const float itemH = 44, listH = fmaxf(0, listBottom - listY);
+  const int visible = (int)(listH / itemH);
+  text_draw(catGenreYear ? T("Year") : T("Genre"), bx + 4, genreHeadY, 19, 650, WHITE_A(218), 0,
+            bw - 8, ALIGN_LEFT);
+  if (catGenreN > 1 && visible > 0) {
+    int maxScroll = catGenreN - visible;
+    if (maxScroll < 0) maxScroll = 0;
+    if (catGenreScroll > maxScroll) catGenreScroll = maxScroll;
+    if (catGenreScroll < 0) catGenreScroll = 0;
+    gfx_clip_push(bx, listY, bw, listH);
+    for (int j = 0; j < visible && catGenreScroll + j < catGenreN; j++) {
+      int gi = catGenreScroll + j;
+      float gy = listY + j * itemH;
+      int focused = catFilterFocus == 2 && catGenrePending == gi;
+      int applied = catFilterGenre == gi;
+      if (focused)
+        gfx_rrect(bx + 2, gy + 2, bw - 4, itemH - 4, 12, col_alpha(RGB(0xd9, 0xd9, 0xd9), 0.90f));
+      else
+        gfx_rrect(bx + 2, gy + 2, bw - 4, itemH - 4, 12, WHITE_A(18));
+      if (k > 0.9f)
+        hit_add(bx + 2, gy + 2, bw - 4, itemH - 4, cat_genre_hover, cat_genre_click, gi, 0);
+      const char *gv = catGenres[gi] ? catGenres[gi] : T("All");
+      text_draw(gv, bx + 16, gy + 11, 19, 600, focused ? RGB(0x14, 0x14, 0x14) : WHITE_A(218), 0,
+                bw - 64, ALIGN_LEFT);
+      if (applied)
+        text_draw("✓", bx + bw - 34, gy + 10, 20, 700, focused ? RGB(0x14, 0x14, 0x14) : WHITE_A(230), 0,
+                  24, ALIGN_CENTER);
+    }
+    gfx_clip_pop();
+  } else {
+    text_draw("–", bx + 8, listY + 4, 19, 500, WHITE_A(125), 0, bw - 16, ALIGN_LEFT);
+  }
+  if (k > 0.9f) {
+    hit_act(bx, resetY - 8, bw, 52, cat_panel_button_act, 3, 0);
+    hit_act(bx, closeY - 8, bw, 52, cat_panel_button_act, 4, 0);
+  }
+  if (catFilterFocus == 3)
+    gfx_rrect(bx + 8, resetY - 7, bw - 16, 48, 16, col_alpha(RGB(0xd9, 0xd9, 0xd9), 0.88f));
+  if (catFilterFocus == 4)
+    gfx_rrect(bx + 8, closeY - 7, bw - 16, 48, 16, col_alpha(RGB(0xd9, 0xd9, 0xd9), 0.88f));
+  text_draw(T("Reset Filters"), bx + bw / 2, resetY, 21, 600,
+            catFilterFocus == 3 ? RGB(0x14, 0x14, 0x14) : WHITE_A(190), 0, bw, ALIGN_CENTER);
+  text_draw(T("Close"), bx + bw / 2, closeY, 21, 600,
+            catFilterFocus == 4 ? RGB(0x14, 0x14, 0x14) : WHITE_A(175), 0, bw, ALIGN_CENTER);
+}
+
 static void board_draw(void) {
   Board *b = cur();
   if (!b)
@@ -4086,6 +4984,7 @@ static void board_draw(void) {
   } else
 #endif
     hero_draw(b);
+  cat_filter_draw(b);
   {
     const ColFolder *tf =
         focusOn(b) ? tile_cur(b) : NULL; /* a tile in focus: its logo, or its name, where a title's would be */
@@ -4190,6 +5089,7 @@ static void board_draw(void) {
     home_pin(b);
   gfx_offset_pop();
   gfx_clip_pop();
+  cat_panel_draw(b);
 }
 /* the first cards of the first rows (as drawn): asked for; whether all are in */
 static int first_cards(Board *b, int nrows) {
@@ -4456,6 +5356,14 @@ void board_rebuild(void) {
     tween_set(&b->rows[i].pos, b->rows[i].pos.to);
   }
   hero_soon(b, 70);
+}
+void board_catalogue_filters_changed(void) {
+  /* Layout/visibility affects Catalogue, Shows and Movies: a hidden filter must restore the tab's normal rows. */
+  boards[B_CATALOGUE].built = boards[1].built = boards[3].built = 0;
+  catFilterFocus = -1;
+  catPanelOpen = 0;
+  if (SCR == SCR_DISC && (discBoard == B_CATALOGUE || discBoard == 1 || discBoard == 3))
+    board_rebuild();
 }
 void board_refresh_current(void) {
   Board *b = cur();
