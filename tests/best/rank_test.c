@@ -25,6 +25,7 @@ static const TvCaps TV4K = { 2160, 1, 1, 1, 1, 1, 0, 0 };
 static const TvCaps TVNOAV1 = { 2160, 1, 1, 0, 1, 1, 0, 0 };
 static const TvCaps *tvc = &TV4K; /* the TV and the line the next picks are made on */
 static double lineMbps = 500;
+static double durMin = 100; /* the running time the next picks use, in minutes */
 static Stream mk(const char *name, const char *title, double sizeGb, int p2p) {
   Stream s;
   memset(&s, 0, sizeof s);
@@ -46,7 +47,7 @@ static int pick(const char *rank, const char *list, const char *lang, Stream *st
   if (lang)
     snprintf(L.pri, sizeof L.pri, "%s", lang);
   BestRate r;
-  const Stream *b = best_pick_o(ptr, n, 100, tvc, lineMbps, &r, &L, &o);
+  const Stream *b = best_pick_o(ptr, n, durMin, tvc, lineMbps, &r, &L, &o);
   return b ? (int)(b - st) : -1;
 }
 /* the same with the preferences: ceiling (p), ticked source types (BEST_Q_*, 0 all) and stream type (0 both, 1 debrid,
@@ -62,7 +63,7 @@ static int pickp(const char *rank, const char *list, Stream *st, int n, int res,
   o.stype = stype;
   BestLangs L = { "", "", "" };
   BestRate r;
-  const Stream *b = best_pick_o(ptr, n, 100, tvc, lineMbps, &r, &L, &o);
+  const Stream *b = best_pick_o(ptr, n, durMin, tvc, lineMbps, &r, &L, &o);
   return b ? (int)(b - st) : -1;
 }
 static void want(const char *what, int got, int exp) {
@@ -121,21 +122,92 @@ int main(void) {
   /* the muted sound comes right after the resolution, before the rest */
   Stream mu[2] = { mk("A", "Movie 1080p BluRay TrueHD", 15, 0), mk("B", "Movie 1080p WEB-DL AAC", 10, 0) };
   want("custom quality first: res, then sound that plays, then quality", pick("custom", "res,quality", NULL, mu, 2), 0);
-  /* a 20 Mbps line, a 100 min film: 8 GB needs 10.7 Mbps (fits with 1.3 headroom), 40 GB needs 53 (does not) */
-  lineMbps = 20;
+  /* a 30 Mbps line, a 100 min film: 8 GB averages 10.7 Mbps (fits: 2.5 times that is 26.7), 40 GB 53 (does not) */
+  lineMbps = 30;
   Stream fit[2] = { mk("A", "Movie 2160p WEB-DL HDR10 English", 8, 0),
                     mk("B", "Movie 1080p WEB-DL Dublado Portuguese", 40, 0) };
-  want("20 Mbps, lang: Portuguese that does not fit beats English that fits", pick("lang", "", "pob", fit, 2), 1);
-  want("20 Mbps, custom lang first: the same", pick("custom", "lang,quality", "pob", fit, 2), 1);
-  want("20 Mbps, picture: the English 4K that fits", pick("picture", "", "pob", fit, 2), 0);
-  want("20 Mbps, custom res first: fit locked, the English that fits", pick("custom", "res,lang", "pob", fit, 2), 0);
-  want("20 Mbps, custom size first (lang not first): the English that fits", pick("custom", "size,lang", "pob", fit, 2),
+  want("30 Mbps, lang: Portuguese that does not fit beats English that fits", pick("lang", "", "pob", fit, 2), 1);
+  want("30 Mbps, custom lang first: the same", pick("custom", "lang,quality", "pob", fit, 2), 1);
+  want("30 Mbps, picture: the English 4K that fits", pick("picture", "", "pob", fit, 2), 0);
+  want("30 Mbps, custom res first: fit locked, the English that fits", pick("custom", "res,lang", "pob", fit, 2), 0);
+  want("30 Mbps, custom size first (lang not first): the English that fits", pick("custom", "size,lang", "pob", fit, 2),
        0);
   Stream pt[3] = { mk("A", "Movie 2160p WEB-DL Dublado Portuguese", 40, 0),
                    mk("B", "Movie 1080p WEB-DL Dublado Portuguese", 8, 0),
                    mk("C", "Movie 2160p WEB-DL English", 8, 0) };
-  want("20 Mbps, lang: Portuguese that fits beats Portuguese that does not", pick("lang", "", "pob", pt, 3), 1);
-  want("20 Mbps, lang: ...and without it the heavy Portuguese, not the English", pick("lang", "", "pob", pt, 1), 0);
+  want("30 Mbps, lang: Portuguese that fits beats Portuguese that does not", pick("lang", "", "pob", pt, 3), 1);
+  Stream pe[2] = { pt[0], pt[2] };
+  want("30 Mbps, lang: ...and without it the heavy Portuguese, not the English", pick("lang", "", "pob", pe, 2), 0);
+  /* ---- the headroom: a sized direct file needs 2.5 times its average bitrate (P2P and unsized streams 1.3) ---- */
+  {
+    /* the report: 80-100 Mbps wifi buffered 50-60 GB films. A 150 min film on 90 Mbps, Hindi wanted: the 58 GB remux
+       (51.6 Mbps, needs 129) is out, the 22 GB 4K Hindi WEB-DL (19.6, needs 49) plays: same picture, same language */
+    durMin = 150;
+    lineMbps = 90;
+    Stream rep[4] = { mk("A", "Movie 2160p BluRay REMUX DV HDR10 TrueHD Atmos 7.1 Hindi", 58, 0),
+                      mk("B", "Movie 2160p WEB-DL DV HDR10 EAC3 Atmos 5.1 Hindi", 22, 0),
+                      mk("C", "Movie 2160p BluRay x265 HDR10 EAC3 5.1 English", 30, 0),
+                      mk("D", "Movie 1080p BluRay REMUX TrueHD 7.1 Hindi", 35, 0) };
+    want("90 Mbps, 150 min: not the 58 GB remux, the 4K Hindi WEB-DL (picture)", pick("picture", "", "hin", rep, 4), 1);
+    want("90 Mbps, 150 min: the same (lang)", pick("lang", "", "hin", rep, 4), 1);
+    want("90 Mbps, 150 min: the same (custom res,lang)", pick("custom", "res,lang", "hin", rep, 4), 1);
+    lineMbps = 300;
+    want("300 Mbps: the 58 GB remux carries (picture)", pick("picture", "", "hin", rep, 4), 0);
+    want("300 Mbps: the 58 GB remux carries (lang)", pick("lang", "", "hin", rep, 4), 0);
+    /* nothing at 4K fits: the lighter 1080p in the same language (the fit comes before the resolution) */
+    lineMbps = 90;
+    Stream only[2] = { rep[0], mk("E", "Movie 1080p WEB-DL EAC3 5.1 Hindi", 12, 0) };
+    want("90 Mbps, only the heavy 4K: the 1080p that fits (picture)", pick("picture", "", "hin", only, 2), 1);
+    want("90 Mbps, only the heavy 4K: the 1080p that fits (lang)", pick("lang", "", "hin", only, 2), 1);
+    want("90 Mbps, the heavy 4K alone: still played (a stream that does not fit is not left out)",
+         pick("picture", "", "hin", only, 1), 0);
+    /* nothing fits on 60 Mbps (the 1080p remux, 31.1 Mbps, needs 78): the highest resolution, not the lighter 1080p */
+    lineMbps = 60;
+    Stream nofit[2] = { rep[3], rep[0] };
+    want("60 Mbps, nothing fits: the 4K remux, the top resolution", pick("picture", "", "hin", nofit, 2), 1);
+    /* 50 GB, 150 min (44.4 Mbps) on 100 Mbps: 2.0 would let it in (89), 2.5 does not (111); labelled only "BluRay" */
+    lineMbps = 100;
+    Stream bd[2] = { mk("A", "Movie 2160p UHD BluRay HDR10 TrueHD Atmos 7.1", 50, 0),
+                     mk("B", "Movie 2160p WEB-DL HDR10 EAC3 Atmos 5.1", 20, 0) };
+    want("100 Mbps, 150 min: a 50 GB BluRay is out, the 4K WEB-DL plays", pick("picture", "", NULL, bd, 2), 1);
+    /* a 24 GB 4K WEB-DL, 120 min (26.7 Mbps) on 60 Mbps: 2.0 lets it in (53), 2.5 does not (67): the lighter 4K */
+    durMin = 120;
+    lineMbps = 60;
+    Stream web[2] = { mk("A", "Movie 2160p WEB-DL HDR10 EAC3 Atmos 5.1", 24, 0),
+                      mk("B", "Movie 2160p WEB-DL HDR10 EAC3 Atmos 5.1", 12, 0) };
+    want("60 Mbps, 120 min: the 12 GB 4K WEB-DL, not the 24 GB one", pick("picture", "", NULL, web, 2), 1);
+    lineMbps = 70;
+    want("70 Mbps: the 24 GB one carries", pick("picture", "", NULL, web, 2), 0);
+    /* a stream whose size is not named keeps 1.3 (its 22 Mbps for 4K is a guess): on 40 Mbps the unsized 4K fits
+       (28.6), so it beats the sized 1080p; at 2.5 (55) it would not */
+    lineMbps = 40;
+    Stream uns[2] = { mk("A", "Movie 2160p WEB-DL HDR10 EAC3 5.1", 0, 0),
+                      mk("B", "Movie 1080p WEB-DL EAC3 5.1", 8, 0) };
+    want("40 Mbps: an unsized 4K keeps the old headroom", pick("picture", "", NULL, uns, 2), 0);
+    /* P2P keeps 1.3: an 8 GB, 100 min swarm of 10 seeds (cap 17 Mbps) needs 13.9 there (26.7 at 2.5), so with P2P
+       preferred it still beats the direct stream */
+    durMin = 100;
+    lineMbps = 500;
+    Stream sw[2] = { mk("A", "Movie 1080p WEB-DL seeds: 10", 8, 1), mk("B", "Movie 1080p WEB-DL", 8, 0) };
+    want("P2P preferred: a 10-seed swarm still fits with its own headroom", pickp("picture", "", sw, 2, 0, 0, 2), 0);
+    /* ...and so does a p2p:// address an addon gave as its url (no P2P flag): 20 GB, 100 min (26.7 Mbps) on 60 Mbps
+       needs 34.7 at 1.3 (66.7 at 2.5) */
+    lineMbps = 60;
+    Stream pu[2] = { mk("A", "Movie 1080p WEB-DL", 20, 0), mk("B", "Movie 1080p WEB-DL", 8, 0) };
+    snprintf(pu[0].url, sizeof pu[0].url, "p2p://0123456789abcdef0123456789abcdef01234567/0?");
+    want("P2P preferred: a p2p:// url keeps the swarm's headroom", pickp("picture", "", pu, 2, 0, 0, 2), 0);
+    /* the early pick follows the same rule */
+    tvc = &TV4K;
+    BestRate r;
+    BestLangs L = { "hin", "", "" };
+    int ok = best_rate(&rep[0], tvc, 90, 150, &r);
+    want("early: the 58 GB remux on 90 Mbps is no early pick", ok && best_pick_is_ideal(&r, tvc, 90, &L), 0);
+    ok = best_rate(&rep[0], tvc, 300, 150, &r);
+    want("early: ...on 300 Mbps it is", ok && best_pick_is_ideal(&r, tvc, 300, &L), 1);
+    ok = best_rate(&rep[1], tvc, 90, 150, &r);
+    want("early: the 22 GB 4K Hindi WEB-DL on 90 Mbps is", ok && best_pick_is_ideal(&r, tvc, 90, &L), 1);
+    durMin = 100;
+  }
   /* a picture that cannot play here (AV1 without the decoder) does not win on size or quality */
   tvc = &TVNOAV1;
   lineMbps = 500;

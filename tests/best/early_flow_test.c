@@ -234,6 +234,17 @@ int main(void) {
   now = 2;
   tick();
   assert(calls == 1 && !F.on && strstr(lastTitle, "1080p"));
+  /* the headroom: a 50 GB 1080p remux over 100 min (68 Mbps) does not fit 100 Mbps at 2.5 times its bitrate, so it is
+     no early pick (at 1.3 it was); a lighter one from a later addon is, and wins */
+  start("100");
+  offer_as("Movie 1080p BluRay REMUX 50 GB", 0);
+  now = 2;
+  tick();
+  assert(calls == 0 && F.on);
+  offer_as("Movie 1080p WEB-DL 8 GB", 1);
+  now = 4;
+  tick();
+  assert(calls == 1 && !F.on && strstr(lastTitle, "8 GB"));
   /* an unticked source type is no early pick */
   start("100");
   F.ord.qmask = BEST_Q_BLURAY | BEST_Q_REMUX | BEST_Q_HDTV;

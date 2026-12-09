@@ -1,8 +1,10 @@
 // Holds the native scoring (best_test) against the web app's own bestRate / pickBest, run here in Node on the
 // same captured stream lists. Usage: node tests/best/compare.js <web app dir (holds index.html, player.js)> [-v]
+// [--picks-may-differ]: the native pick asks more headroom of a sized direct file (2.5 times its bitrate, the web app
+// 1.3), so on a slow line its picks may differ on purpose: they are still listed, and only differing scores fail
 'use strict';
 const fs = require('fs'), path = require('path'), vm = require('vm'), cp = require('child_process');
-const dir = process.argv[2], verbose = process.argv.includes('-v');
+const dir = process.argv[2], verbose = process.argv.includes('-v'), picksMayDiffer = process.argv.includes('--picks-may-differ');
 if (!dir) { console.error('usage: compare.js <web app dir> [-v]'); process.exit(2); }
 const page = fs.readFileSync(path.join(dir, 'index.html'), 'utf8'), player = fs.readFileSync(path.join(dir, 'player.js'), 'utf8');
 function fn(src, name) { const i = src.indexOf('function ' + name + '('); if (i < 0) throw new Error('no ' + name);
@@ -43,4 +45,4 @@ for (const f of fs.readdirSync(fdir).filter(x => x.endsWith('.json')).sort()) {
   }
 }
 console.log('\n' + cases + ' cases: ' + rateDiffs + ' stream scores differ, ' + pickDiffs + ' picks differ');
-process.exit(rateDiffs || pickDiffs ? 1 : 0);
+process.exit(rateDiffs || (pickDiffs && !picksMayDiffer) ? 1 : 0);

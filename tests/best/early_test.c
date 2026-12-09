@@ -54,6 +54,10 @@ int main(void) {
   check("the same on a 1080p TV: above the panel, nothing to pick", &a, 1, &hd, 200, &none, 0);
   check("line never measured", &a, 1, &uhd, 0, &none, 0);
   check("line too slow for it: the lightest, not a fit", &a, 1, &uhd, 20, &none, 0);
+  /* a 58 GB remux over 120 min averages 66 Mbps: it needs 2.5 times that (165) from the line */
+  a = mk("Movie 2024 2160p BluRay REMUX HDR10 EAC3 58 GB", 0);
+  check("a 58 GB remux on 200 Mbps", &a, 1, &uhd, 200, &none, 1);
+  check("the same on 150 Mbps: not carried with room for its peaks", &a, 1, &uhd, 150, &none, 0);
   a = mk("Movie 2024 1080p WEB-DL EAC3 6 GB", 0);
   check("1080p on a 4K TV: a 4K one may still come", &a, 1, &uhd, 200, &none, 0);
   check("1080p on a 1080p TV", &a, 1, &hd, 200, &none, 1);

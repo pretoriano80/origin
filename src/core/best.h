@@ -141,9 +141,9 @@ int best_lang_tier(const Stream *s, const BestLangs *langs);
 int best_langs_eq(const BestLangs *a, const BestLangs *b);
 /* 1 when a pick (r from best_pick_l) is as good as this TV and line allow, so waiting for more addons can only find
    a marginally better one: the panel's own resolution, a direct (debrid / http) stream, the line measured (mbps > 0)
-   and carrying it with best_pick's 30% headroom by a size the stream names, an http(s) address (no YouTube entry), not
-   a debrid file still being prepared, a sound that plays here, no AV1 stand-in, and the first wanted audio language
-   named (when one is set). Anything doubtful says 0: the wait goes on as before */
+   and carrying it with best_pick's headroom (2.5 times its average bitrate) by a size the stream names, an http(s)
+   address (no YouTube entry), not a debrid file still being prepared, a sound that plays here, no AV1 stand-in, and the
+   first wanted audio language named (when one is set). Anything doubtful says 0: the wait goes on as before */
 int best_pick_is_ideal(const BestRate *r, const TvCaps *c, double mbps, const BestLangs *langs);
 int best_lang_known(const char *code); /* a 3-letter code the stream text is read for ("tam" 1, "xyz" 0) */
 /* the title's own running time in minutes, 0 when the metadata names none */

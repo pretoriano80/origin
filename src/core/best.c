@@ -906,12 +906,23 @@ int best_rate(const Stream *s, const TvCaps *c, double mbps, double durMin, Best
   curOrd = was;
   return ok;
 }
-/* The TV's own resolution first (never above it), lower pictures only after it, and only among streams the line
-   carries without buffering: a file's average bitrate (its size over the running time) plus 30% headroom must
-   fit the speed measured when the setting was switched on. The first resolution with such a stream wins (its
-   best one); when nothing fits anywhere, the lightest stream at the TV's resolution. */
-/* A fitting stream always wins. Then prefer the highest resolution, working audio, and the original score.
-   When none fits, the lightest stream in the highest resolution with working audio wins. Keep addon order on ties. */
+/* "The line carries it": a debrid / http file of a known size needs the line to give 2.5 times its average bitrate
+   (its size over the running time). Its peaks run well above the average (a Blu-ray remux's reach twice it), and the
+   speed was measured on three connections to a nearby server, where the player pulls one from the debrid host, often
+   far away: on 80-100 Mbps a 50-60 GB film buffered with the 1.3 used before. A P2P stream keeps 1.3: a swarm's cap
+   is already a guess from its seeds (see rate), and a p2p:// address an addon gave as its url (no P2P flag: rate caps
+   it by the line, as a direct stream) is played by the swarm all the same. So does a stream whose size is not named
+   (its need is a guess from the resolution). An estimate, not a promise: the line is the one measured when the setting
+   was switched on (before any test, 100 Mbps; 40 for a flagged swarm) */
+#define FIT_DIRECT 2.5
+#define FIT_GUESS 1.3
+static int fits_line(const BestRate *r) {
+  return r->need * (is_p2p(r->s) || !r->sized ? FIT_GUESS : FIT_DIRECT) <= r->cap;
+}
+/* Picture mode: a stream the line should carry (fits_line) first; then the preferences (pref_cmp: an unticked source
+   type last, a P2P stream first when P2P is preferred), the highest resolution (never above the panel's or the
+   ceiling set), sound that plays here, and the score. When neither fits, the same preferences, resolution and sound,
+   then the lighter one (the lower average bitrate), then the score. Ties keep the addon order. */
 /* the preferences' place in the ranking, right after "fits the line": a source type the user unticked loses (1 the
    candidate wins, -1 loses, 0 level); with p2p set (and p2pFirst) a P2P stream beats a direct one. Defaults: 0 */
 static int pref_cmp(const BestRate *a, const BestRate *b, const BestOrder *ord, int p2pFirst) {
@@ -928,8 +939,8 @@ static int pref_cmp(const BestRate *a, const BestRate *b, const BestOrder *ord, 
 static int better_rate(const BestRate *candidate, const BestRate *best, const BestOrder *ord) {
   if (!best->s)
     return 1;
-  int fits = candidate->need * 1.3 <= candidate->cap;
-  int bestFits = best->need * 1.3 <= best->cap;
+  int fits = fits_line(candidate);
+  int bestFits = fits_line(best);
   if (fits != bestFits)
     return fits;
   int pd = pref_cmp(candidate, best, ord, 1);
@@ -1056,8 +1067,8 @@ static int cmp_criterion(int k, const BestRate *a, const BestRate *b, const Best
 static int better_ord(const BestRate *candidate, const BestRate *best, const BestOrder *ord) {
   if (!best->s)
     return 1;
-  int fits = candidate->need * 1.3 <= candidate->cap;
-  int bestFits = best->need * 1.3 <= best->cap;
+  int fits = fits_line(candidate);
+  int bestFits = fits_line(best);
   int langFirst = ord->n > 0 && ord->c[0] == BEST_C_LANG;
   if (!langFirst && fits != bestFits)
     return fits;
@@ -1194,7 +1205,7 @@ int best_langs_eq(const BestLangs *a, const BestLangs *b) {
   return !strcmp(a->pri, b->pri) && !strcmp(a->fb, b->fb) && !strcmp(a->subs, b->subs);
 }
 /* What an early pick has to be (see decide). Each test is the pick's own: the first tier of best_pick (res == the
-   panel's), its "fits the line" rule (need * 1.3 <= cap, here with a measured line), its mute / stand-in flags and its
+   panel's), its "fits the line" rule (fits_line, here with a measured line), its mute / stand-in flags and its
    language tier 0. P2P is left out: a debrid stream scores +40 where a swarm reaches +10, so a slow debrid addon would
    probably have a better one. So are YouTube entries (not an http(s) address), debrid files still being prepared, and
    a stream whose size is not named (its need is only a guess from the resolution). Subtitles are not asked for: they
@@ -1208,7 +1219,7 @@ static int ideal_ord(const BestRate *r, const TvCaps *c, double mbps, const Best
     return 0;
   if (r->s->cache == STREAM_CACHE_PENDING || !r->sized)
     return 0;
-  if (r->mute || r->weak || r->need * 1.3 > r->cap)
+  if (r->mute || r->weak || !fits_line(r))
     return 0;
   return !langs || !langs->pri[0] || best_lang_tier(r->s, langs) == 0;
 }
