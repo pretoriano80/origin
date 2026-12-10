@@ -1512,6 +1512,17 @@ static void on_sync_addons(int changed, void *ud) {
   subs_provider_opts();
   S.dirty = 1;
 }
+static void on_logout_asked(int yes, void *ud) {
+  (void)ud;
+  if (yes)
+    logout();
+}
+/* signing out takes the sign-in off this device: asked first, as the other things with a cost are (a press of OK on the
+   row, or a tap on a phone, is easy to make by mistake) */
+static void ask_logout(void) {
+  confirm_show(T("Log out?"), T("You will need to sign in again on this device."), T("Log out"), T("Cancel"),
+               on_logout_asked, NULL);
+}
 static void on_sync_lib(int changed, void *ud) {
   (void)ud;
   if (changed)
@@ -2246,7 +2257,7 @@ static int key(int k) {
     int c = S.cat;
     if (cats[c].out && (k == K_OK || k == K_RIGHT)) {
       if (k == K_OK)
-        logout();
+        ask_logout();
       else
         nudge_start(&S.nudge, k);
       return 1;
@@ -2443,7 +2454,7 @@ static int key(int k) {
       else if (!strcmp(op->k, "__check"))
         update_check(1);
       else if (!strcmp(op->k, "__logout"))
-        logout();
+        ask_logout();
       return 1;
     } /* (only Log out signs out: a row with no action of its own does nothing) */
     if (is_switch(op)) {
@@ -3260,7 +3271,7 @@ static void ph_cat(int i, int b) {
   if (i < 0 || i >= ncat)
     return;
   if (cats[i].out) {
-    logout();
+    ask_logout();
     return;
   }
   S.cat = i;
