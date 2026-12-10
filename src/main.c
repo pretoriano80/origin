@@ -586,6 +586,11 @@ static void p2p_test_tick(int frame) {
 }
 #if SB_WEBOS
 static int drawW, drawH; /* the drawing size the viewport was last given */
+/* LG can report a smaller fullscreen EGL surface while keeping the same backing buffer (#112).
+   A launch at 720p has its own requested size, as does a development SB_WIN override. */
+static int webos_surface_grew(int w, int h, int oldW, int oldH) {
+  return w >= oldW && h >= oldH && (w > oldW || h > oldH);
+}
 #endif
 /* the mouse's place in layout units through window and drawable pixels */
 static void to_layout(SDL_Window *win, int mx, int my, float *x, float *y) {
@@ -809,10 +814,15 @@ int main(int argc, char **argv) {
 #if SB_WEBOS
   {
     int sw = w, sh = h;
-    if (plat_egl_surface_size(&sw, &sh))
+    int queried = plat_egl_surface_size(&sw, &sh);
+    if (queried)
       fprintf(stderr, "[start] EGL surface %dx%d\n", sw, sh);
-    drawW = dw = sw;
-    drawH = dh = sh;
+    if (queried && webos_surface_grew(sw, sh, w, h)) {
+      w = sw;
+      h = sh;
+    }
+    drawW = dw = w;
+    drawH = dh = h;
   }
 #endif
   if (!gfx_init(dw, dh))
@@ -1172,11 +1182,7 @@ int main(int argc, char **argv) {
         int nw = gw, nh = gh, apply = 1;
 #if SB_WEBOS
         resizeAfterSwap = 1;
-        /* A TV's window does not shrink, yet the compositor reports a smaller one at times: 1280x720 for a full-screen
-           window whose EGL surface stays 1920x1080 (LG OLED55BX, webOS 5.6.2, after a while in use, #11). The size
-           that counts is the EGL surface's, asked of the driver: it is taken when it differs from the drawing size,
-           larger or smaller, and when the driver does not answer the drawing size stays as it is. */
-        apply = plat_egl_surface_size(&nw, &nh) && (nw != dw || nh != dh);
+        apply = plat_egl_surface_size(&nw, &nh) && webos_surface_grew(nw, nh, dw, dh);
 #endif
         { /* every one is logged, one line a second at most, so one on a TV shows in the log */
           static Uint32 sizeLogAt;
@@ -1491,7 +1497,7 @@ int main(int argc, char **argv) {
     if (resizeAfterSwap) { /* a resize may be applied by the swap itself: ask the surface again once it has */
       resizeAfterSwap = 0;
       int sw, sh;
-      if (plat_egl_surface_size(&sw, &sh) && (sw != dw || sh != dh)) {
+      if (plat_egl_surface_size(&sw, &sh) && webos_surface_grew(sw, sh, dw, dh)) {
         drawW = dw = sw;
         drawH = dh = sh;
         gfx_resize(dw, dh);
