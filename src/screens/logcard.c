@@ -3,6 +3,7 @@
    what happened and sends it. A running line while the logs are sealed and sent, the reason when that failed. Any
    key or click closes it (the remote's OK drawn at its foot). It rises in and settles (0.3 s). */
 #include "screens/logcard.h"
+#include "screens/confirmcard.h"
 #include "core/app.h"
 #include "core/applog.h"
 #include "core/i18n.h"
@@ -201,7 +202,7 @@ static void draw(void) {
   gfx_opacity_pop();
 }
 Screen logCard = { NULL, NULL, key, tick, draw, NULL, NULL, NULL };
-void logcard_show(void) {
+static void logcard_open(void) {
   C.out[0] = 0;
   C.where[0] = 0;
   C.err[0] = 0;
@@ -212,4 +213,17 @@ void logcard_show(void) {
   C.open = 1;
   sglass_bake(&glass, SB_W / 2 - CW / 2, SB_H / 2 - CH / 2, CW, CH);
   app_overlay = &logCard;
+}
+static void on_asked(int yes, void *ud) {
+  (void)ud;
+  if (yes)
+    logcard_open();
+}
+/* the card sends the logs as it opens, so it is asked about first: it is easy to reach by a press too many, from the
+   profile menu as well as from Settings */
+void logcard_show(void) {
+  confirm_show(T("Share your logs?"),
+               T("The app's recent log, cleaned of accounts, links, emails and addresses, is sent over the internet, "
+                 "sealed so that only the developer can read it. You get a code to give to whoever helps you."),
+               T("Share"), T("Cancel"), on_asked, NULL);
 }
