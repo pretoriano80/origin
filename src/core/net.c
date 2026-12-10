@@ -543,6 +543,39 @@ static int fix_retry(const char *url) {
   return fix_retry_ms(url, 2000, -1);
 }
 
+/* Is the link itself down? Every request tells it how it ended; connection failures in a row, with no answer between
+   them from any host, mean the network (or its DNS, or the TV's clock) and not one addon. */
+static pthread_mutex_t lkMu = PTHREAD_MUTEX_INITIALIZER;
+static int lkFails, lkWhy;
+static unsigned long long lkAt;
+static void link_note(CURLcode rc, long code) {
+  int why = rc == CURLE_COULDNT_RESOLVE_HOST || rc == CURLE_COULDNT_RESOLVE_PROXY ? NET_WHY_NAME
+            : rc == CURLE_COULDNT_CONNECT                                         ? NET_WHY_CONNECT
+            : rc == CURLE_OPERATION_TIMEDOUT                                      ? NET_WHY_TIMEOUT
+            : rc == CURLE_SSL_CONNECT_ERROR || rc == CURLE_PEER_FAILED_VERIFICATION || rc == CURLE_SSL_CACERT_BADFILE
+                ? NET_WHY_SECURE
+                : 0;
+  pthread_mutex_lock(&lkMu);
+  if (rc == CURLE_OK && code > 0)
+    lkFails = 0;
+  else if (why) {
+    lkFails++;
+    lkWhy = why;
+    lkAt = ms_now();
+  }
+  pthread_mutex_unlock(&lkMu);
+}
+void net_link_reset(void) {
+  pthread_mutex_lock(&lkMu);
+  lkFails = 0;
+  pthread_mutex_unlock(&lkMu);
+}
+int net_link_down(void) {
+  pthread_mutex_lock(&lkMu);
+  int d = lkFails >= 2 && ms_now() - lkAt < 90000 ? lkWhy : 0;
+  pthread_mutex_unlock(&lkMu);
+  return d;
+}
 int net_host_blocked(void) {
   int r = 0;
   pthread_mutex_lock(&fxMu);
@@ -571,6 +604,7 @@ static void net_stats(CURL *c, CURLcode rc, double waitMs) {
   char *pip = NULL;
   f_easy_getinfo(c, CURLINFO_PRIMARY_IP, &pip);
   fix_result(host, rc, code, pip);
+  link_note(rc, code);
   int failed = rc != CURLE_OK || code == 0 || code == 429 || code >= 500;
   pthread_mutex_lock(&mu);
   if (netLog < 0)
@@ -1632,6 +1666,7 @@ static unsigned char *fetch_sync_once(const char *url, const char *hdr, const vo
       url_host(url, h, sizeof h);
       fix_result(h, rc, code, pip); /* (net_stats does this for kept handles) */
     }
+    link_note(rc, code);
     f_easy_cleanup(c);
   }
   if (hs)

@@ -1,0 +1,8 @@
+{
+  "The TV cannot find the servers. Check the network and its DNS settings.": "Televizyon sunucuları bulamıyor. Ağı ve DNS ayarlarını kontrol edin.",
+  "The network answers too slowly. Check the Wi-Fi signal, then try again.": "Ağ çok yavaş yanıt veriyor. Wi-Fi sinyalini kontrol edip tekrar deneyin.",
+  "The secure connection failed. Check the date and time of the TV.": "Güvenli bağlantı kurulamadı. Televizyonun tarih ve saatini kontrol edin.",
+  "The connection failed. Check that the network works on this TV.": "Bağlantı kurulamadı. Ağın bu televizyonda çalıştığını kontrol edin.",
+  "Try again": "Tekrar dene",
+  "Trying again…": "Tekrar deneniyor…"
+}

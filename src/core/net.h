@@ -47,6 +47,11 @@ int net_pending(void);
    a TMDB host did not connect and a DNS-over-HTTPS answer is used, 2 a TMDB host does not answer at all for now
    (skipped for 5 minutes) */
 int net_host_blocked(void);
+/* 0 while requests get answered; else why the last ones all failed (2 or more in a row, none answered since, in the
+   last 90 seconds): the name lookup, the connection, a timeout, or the secure handshake (often a wrong clock) */
+enum { NET_WHY_NAME = 1, NET_WHY_CONNECT, NET_WHY_TIMEOUT, NET_WHY_SECURE };
+int net_link_down(void);
+void net_link_reset(void); /* a retry by hand starts the count again */
 /* synchronous fetch for worker threads of other modules (images); returns malloc'd body or NULL */
 unsigned char *net_fetch_sync(const char *url, size_t *len, int *status, int timeoutMs);
 /* a POST the same way (worker threads only: it blocks), tried once; hdr: one header line (Content-Type...) or NULL.

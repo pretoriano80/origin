@@ -1,0 +1,8 @@
+{
+  "The TV cannot find the servers. Check the network and its DNS settings.": "Телевизор не находит серверы. Проверьте сеть и настройки DNS.",
+  "The network answers too slowly. Check the Wi-Fi signal, then try again.": "Сеть отвечает слишком медленно. Проверьте сигнал Wi-Fi и повторите попытку.",
+  "The secure connection failed. Check the date and time of the TV.": "Не удалось установить защищённое соединение. Проверьте дату и время на телевизоре.",
+  "The connection failed. Check that the network works on this TV.": "Не удалось подключиться. Проверьте, работает ли сеть на этом телевизоре.",
+  "Try again": "Повторить",
+  "Trying again…": "Повторная попытка…"
+}

@@ -1,0 +1,8 @@
+{
+  "The TV cannot find the servers. Check the network and its DNS settings.": "El televisor no encuentra los servidores. Comprueba la red y su configuración de DNS.",
+  "The network answers too slowly. Check the Wi-Fi signal, then try again.": "La red responde demasiado despacio. Comprueba la señal wifi y vuelve a intentarlo.",
+  "The secure connection failed. Check the date and time of the TV.": "Falló la conexión segura. Comprueba la fecha y la hora del televisor.",
+  "The connection failed. Check that the network works on this TV.": "Falló la conexión. Comprueba que la red funciona en este televisor.",
+  "Try again": "Reintentar",
+  "Trying again…": "Reintentando…"
+}

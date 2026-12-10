@@ -129,6 +129,8 @@ typedef struct {
   int n, rowIdx, built, winRow;
   unsigned gen, libVer, animeLibVer, kindsSeen;
   int cwStale;
+  int errOn; /* the focus is on the offline card's Try again */
+  double retryAt; /* when Try again was last pressed (the card says so for a few seconds) */
   /* Discover's spotlight: this year's films and the trending series, alternating; it moves on every 4 s */
   Item feat[NFEAT];
   int nfeat, featIdx, featOn, featLoad, featGotM, featGotS;
@@ -223,7 +225,7 @@ static int focusOn(Board *b) {
   if (b->pointerBrowse)
     return 0;
 #endif
-  return cur() == b && !topNav.active && !spotOn(b);
+  return cur() == b && !topNav.active && !spotOn(b) && !b->errOn;
 }
 /* the fast-scroll test: where Home's focus is (rank among the shown rows; -2 top bar, -1 billboard), the shown rows */
 const void *board_focus_row(char *title, size_t cap) { /* the fast-scroll test: the focused row and its title */
@@ -3409,6 +3411,85 @@ void board_home_keyboard(void) {
 }
 #endif
 
+/* ---- no connection ---- */
+/* Home, Shows or Movies when the network is what is missing: every catalogue came back empty, nothing but the local
+   rows (Continue Watching, My List) is there, and the last requests all failed to connect. Returns why (NET_WHY_*),
+   else 0; *retrying: Try again was pressed a moment ago and the answers have not come yet */
+static int board_offline(const Board *b, int *retrying) {
+  if (retrying)
+    *retrying = 0;
+  if (!b->built || !(b->kind == 0 || (b->kind == 1 && (b->dtype == 1 || b->dtype == 2))))
+    return 0;
+  int defs = 0, pending = 0;
+  for (int i = 0; i < b->n; i++) {
+    const Row *r = &b->rows[i];
+    if (r->recsIdx >= 0 && !r->hidden)
+      return 0;
+    if (!r->hasDef)
+      continue;
+    defs++;
+    if (!r->resolved)
+      pending++;
+    else if (!r->hidden && r->items.n)
+      return 0;
+  }
+  if (!defs)
+    return 0;
+  if (b->retryAt > 0 && app_now() - b->retryAt < 5 && retrying && pending) {
+    *retrying = 1;
+    return NET_WHY_CONNECT;
+  }
+  return pending ? 0 : net_link_down();
+}
+static void board_retry(Board *b) {
+  net_link_reset();
+  b->retryAt = app_now();
+  b->built = 0;
+  board_enter_k(b);
+}
+static void offline_focus(int a, int c) {
+  (void)a;
+  (void)c;
+  Board *b = cur();
+  if (b)
+    b->errOn = 1;
+}
+static void offline_click(int a, int c) {
+  (void)a;
+  (void)c;
+  Board *b = cur();
+  if (b && board_offline(b, NULL))
+    board_retry(b);
+}
+/* what the card says under its title: the reason, in words the TV's owner can act on */
+static const char *offline_reason(int why) {
+  return why == NET_WHY_NAME      ? T("The TV cannot find the servers. Check the network and its DNS settings.")
+         : why == NET_WHY_TIMEOUT ? T("The network answers too slowly. Check the Wi-Fi signal, then try again.")
+         : why == NET_WHY_SECURE  ? T("The secure connection failed. Check the date and time of the TV.")
+                                  : T("The connection failed. Check that the network works on this TV.");
+}
+/* under the last row (or in the middle of an empty Home): the title, the reason, the button */
+static void offline_draw(Board *b, float y) {
+  int retrying = 0, why = board_offline(b, &retrying);
+  if (!why) {
+    b->errOn = 0;
+    return;
+  }
+  if (first_visible_row(b, 0, 1) < 0 && !topNav.active && !spotOn(b))
+    b->errOn = 1; /* nothing else to focus: the button has it */
+  float cy = y + 70 < SB_H * 0.36f ? SB_H * 0.36f : y + 70;
+  if (cy > SB_H - 330)
+    cy = SB_H - 330;
+  text_draw(T("No connection"), SB_W / 2, cy, 44, 700, WHITE_A(235), 0, SB_W - 96, ALIGN_CENTER);
+  text_draw_wrapped(retrying ? "" : offline_reason(why), SB_W / 2, cy + 74, 960, 3, 28, 400, WHITE_A(160), 0,
+                    ALIGN_CENTER, 40);
+  const char *lbl = retrying ? T("Trying again…") : T("Try again");
+  float bw = text_width(lbl, 30, 600, 0) + 96, bh = 72, bx = (SB_W - bw) / 2, by = cy + 196;
+  hit_add(bx, by, bw, bh, offline_focus, offline_click, 0, 0);
+  gfx_rrect(bx, by, bw, bh, bh / 2, b->errOn ? WHITE_A(240) : WHITE_A(36));
+  text_draw(lbl, SB_W / 2, by + (bh - text_line_height(30)) / 2, 30, 600, b->errOn ? BLACK_A(230) : WHITE_A(210), 0, bw,
+            ALIGN_CENTER);
+}
 static int board_key(Board *b, int k) {
 #if SB_PRECISE_POINTER_NAV
   if (k == K_BACK && b->pointerBrowse) {
@@ -3597,6 +3678,30 @@ static int board_key(Board *b, int k) {
     }
     return k != K_BACK;
   }
+  int offWhy = board_offline(b, NULL);
+  if (!offWhy)
+    b->errOn = 0;
+  if (offWhy && b->errOn) { /* the offline card's button */
+    if (k == K_OK)
+      board_retry(b);
+    else if (k == K_UP) {
+      int n = first_visible_row(b, b->n - 1, -1);
+      b->errOn = 0;
+      if (n >= 0)
+        b->rowIdx = n;
+      else
+        topnav_focus();
+    } else if (k == K_BACK) {
+      b->errOn = 0;
+      return 0;
+    }
+    return 1;
+  }
+  if (offWhy && k == K_DOWN && first_visible_row(b, b->rowIdx + 1, 1) < 0) {
+    b->errOn = 1;
+    sound_focus();
+    return 1;
+  } /* (past the last row: the button) */
   if (!b->n || b->rowIdx >= b->n) {
     if (k == K_UP)
       topnav_focus();
@@ -5302,6 +5407,7 @@ static void board_draw(void) {
     y += h;
   }
   img_ctx_row(-1);
+  offline_draw(b, y);
   if (SCR == SCR_HOME)
     home_pin(b);
   gfx_offset_pop();
