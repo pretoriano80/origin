@@ -1294,6 +1294,7 @@ set_s(&playBase[15], "dvPrefer", "Dolby Vision",
   set_s(&lookS[nlook++], "posterCards", "Poster cards",
         "The posters your addons give, or each title\xe2\x80\x99s wide picture cut to fit the card", POSC, 2,
         "original");
+  set_s(&lookS[nlook++], "posterShine", "Card shine", "The light that sweeps across a focused card", OO, 2, "true");
   set_s(&lookS[nlook++], "catalogueTab", "Catalogue tab",
         "Collections and your addons\xe2\x80\x99 catalogues in their own tab", OO, 2, "true");
   set_s(&lookS[nlook++], "animeTab", "Anime tab", "Anime in its own tab. Uses Anime Kitsu on this device.", OO, 2,
