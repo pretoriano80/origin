@@ -697,19 +697,15 @@ void subs_list(const char *type, const char *vid, void (*cb)(SubEntry *, int, in
    first. The built-in list above is never mixed in. ---- */
 /* subtitle addons asked per video: 16, not ADDONS_MAX, since find_add's duplicate check compares every new file with
    all kept so far on the player's thread (64 addons of 400 files each would stall a weak TV) */
-#define SUBS_ADDONS_MAX 16
-typedef struct {
-  char name[64], base[ADDON_URL_MAX];
-  int order, preferred;
-} FindSrc;
 struct FindQ {
   unsigned tok;
   SubQuery q;
-  FindSrc src[SUBS_ADDONS_MAX];
+  char base[SUBS_ADDONS_MAX][ADDON_URL_MAX]; /* beside sources[]: same index */
+  SubFindSource sources[SUBS_ADDONS_MAX];
   int nsrc, pending, nok, preferredPending;
   SubEntry *all;
   int n, cap;
-  void (*cb)(SubEntry *, int, int, int, int, void *);
+  SubFindCb cb;
   void *ud;
 };
 static void entry_name(SubEntry *e, const char *raw) {
@@ -723,7 +719,7 @@ static void list_parse(SubJob *j) {
   cJSON *js = j->body && j->status == 200 ? cJSON_ParseWithLength((const char *)j->body, j->len) : NULL;
   const cJSON *arr = js_arr(js, "subtitles"), *s;
   if (j->body && j->status == 200 && !js)
-    fprintf(stderr, "[subs] %s: the answer is not JSON\n", j->fq->src[j->src].name);
+    fprintf(stderr, "[subs] %s: the answer is not JSON\n", j->fq->sources[j->src].name);
   j->parsed = js != NULL;
   int n = j->raw = arr ? cJSON_GetArraySize(arr) : 0;
   if (n > 400)
@@ -731,7 +727,7 @@ static void list_parse(SubJob *j) {
   j->got = calloc(n ? n : 1, sizeof *j->got);
   char langs[64][24];
   int per[64], nl = 0;
-  const FindSrc *fs = &j->fq->src[j->src];
+  const SubFindSource *source = &j->fq->sources[j->src];
   if (arr)
     cJSON_ArrayForEach(s, arr) {
       if (j->ngot >= n) {
@@ -771,12 +767,12 @@ static void list_parse(SubJob *j) {
       snprintf(e->lang, sizeof e->lang, "%s", key);
       snprintf(e->url, sizeof e->url, "%s", url);
       snprintf(e->label, sizeof e->label, "%s", js_str(s, "label", ""));
-      snprintf(e->addon, sizeof e->addon, "%s", fs->name);
+      snprintf(e->addon, sizeof e->addon, "%s", source->name);
       entry_name(e,lang);
       e->from = SUB_ADDON;
-      e->order = fs->order;
+      e->order = source->order;
       e->n = per[li];
-      e->preferred = fs->preferred ? e->n : 0;
+      e->preferred = j->fq->sources[j->src].preferred ? e->n : 0;
       subs_entry_facts(e, s);
     }
   cJSON_Delete(js);
@@ -795,7 +791,7 @@ static void find_deliver(FindQ *f) {
   SubEntry *out = f->n ? malloc(f->n * sizeof *out) : NULL;
   if (out)
     memcpy(out, f->all, f->n * sizeof *out);
-  f->cb(out, out ? f->n : 0, f->pending <= 0, f->nok, f->preferredPending, f->ud);
+  f->cb(out, out ? f->n : 0, f->pending <= 0, f->nok, f->preferredPending, f->sources, f->nsrc, f->ud);
   if (f->pending <= 0) {
     free(f->all);
     free(f);
@@ -854,20 +850,21 @@ static void log_skipped(const char *name, const char *url, const char *reason) {
 static void find_answer(SubJob *j) {
   FindQ *f = j->fq;
   f->pending--;
-  if (f->src[j->src].preferred)
+  f->sources[j->src].pending = 0;
+  if (f->sources[j->src].preferred)
     f->preferredPending = 0;
   int before = f->n, dup = find_add(f, j->got, j->ngot);
   char host[128];
-  const FindSrc *src = &f->src[j->src];
-  addon_host(src->base, host, sizeof host);
+  const char *name = f->sources[j->src].name;
+  addon_host(f->base[j->src], host, sizeof host);
   if (j->parsed)
     f->nok++;
   if (j->status > 0)
     fprintf(stderr, "[subs] addon %s (%s): http %d, %d raw, %d kept, dropped: %d no-url, %d long-url, "
-            "%d lang-cap, %d dup, %d source-cap\n", src->name, host, j->status, j->raw, f->n-before,
+            "%d lang-cap, %d dup, %d source-cap\n", name, host, j->status, j->raw, f->n-before,
             j->noUrl, j->longUrl, j->langCap, dup, j->sourceCap);
   else
-    fprintf(stderr, "[subs] addon %s (%s): no answer after %.1fs\n", src->name, host, j->elapsed / 1000.0);
+    fprintf(stderr, "[subs] addon %s (%s): no answer after %.1fs\n", name, host, j->elapsed / 1000.0);
   find_deliver(f);
 }
 /* the hash (when the file can be read in ranges), then one request per source */
@@ -898,7 +895,7 @@ static void *find_main(void *a) {
   for (int i = 0; i < ns; i++) {
     SubJob *j = calloc(1, sizeof *j);
     char url[ADDON_URL_MAX + 2000];
-    addon_url(url, sizeof url, f->src[i].base, "subtitles", q->type, q->vid, ex);
+    addon_url(url, sizeof url, f->base[i], "subtitles", q->type, q->vid, ex);
     j->url = strdup(url);
     j->list = 1;
     j->fq = f;
@@ -907,14 +904,11 @@ static void *find_main(void *a) {
   }
   return NULL;
 }
-int subs_addons_for(const char *type, const char *vid) {
-  return addon_count_subs(type, vid);
-}
 void subs_find(const SubQuery *q, const SubEntry *own, int nown, const char *preferred,
-               void (*cb)(SubEntry *, int, int, int, int, void *), void *ud) {
+               SubFindCb cb, void *ud) {
   FindQ *f = calloc(1, sizeof *f);
   if (!f) {
-    cb(NULL, 0, 1, 0, 0, ud);
+    cb(NULL, 0, 1, 0, 0, NULL, 0, ud);
     return;
   }
   f->q = *q;
@@ -942,26 +936,25 @@ void subs_find(const SubQuery *q, const SubEntry *own, int nown, const char *pre
           log_skipped(addon_name(ad),js_str(ad,"transportUrl",""),"over the 16-provider cap");
           continue;
         }
-        FindSrc *last = &f->src[SUBS_ADDONS_MAX - 1];
-        log_skipped(last->name,last->base,"over the 16-provider cap");
+        int last = SUBS_ADDONS_MAX - 1;
+        log_skipped(f->sources[last].name, f->base[last], "over the 16-provider cap");
       }
       int index = f->nsrc < SUBS_ADDONS_MAX ? f->nsrc++ : SUBS_ADDONS_MAX - 1;
-      FindSrc *s = &f->src[index];
-      snprintf(s->name, sizeof s->name, "%s", addon_name(ad));
-      addon_base(ad, s->base, sizeof s->base);
-      s->order = order;
-      s->preferred = selected;
+      SubFindSource *source = &f->sources[index];
+      snprintf(source->name, sizeof source->name, "%s", addon_name(ad));
+      source->order = order;
+      source->pending = 1;
+      addon_base(ad, f->base[index], sizeof f->base[index]);
+      source->preferred = selected;
       f->preferredPending |= selected;
     }
   if (nown)
     find_add(f, own, nown);
   f->pending = f->nsrc;
-  if (!f->nsrc) {
-    find_deliver(f);
+  int haveSources = f->nsrc > 0;
+  find_deliver(f); /* publish the selected sources and any stream subtitles before sending requests */
+  if (!haveSources)
     return;
-  } /* only the stream's own: final at once */
-  if (nown || f->preferredPending)
-    find_deliver(f); /* the stream's own and the preferred provider's pending state, before any requests start */
   pthread_t t;
   if (pthread_create(&t, NULL, find_main, f))
     find_main(f);

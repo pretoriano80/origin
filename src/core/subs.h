@@ -34,13 +34,20 @@ const char *subs_sub_name(
 /* the built-in OpenSubtitles list for a video (asked by id alone); cb through subs_pump, subs malloc'd (the callback's
    owner frees them), ok: an answer was read */
 void subs_list(const char *type, const char *vid, void (*cb)(SubEntry *subs, int n, int ok, void *ud), void *ud);
-/* The subtitles for a video from every installed subtitles addon that serves its type and id (declared at all: movies
+/* The subtitles for a video from installed subtitles addons that serve its type and id (declared at all: movies
    and series always; the id prefixes apply), never the built-in list above; asked with the file's OpenSubtitles hash
    (hashable: the url can be read in ranges; it is worked out first, off the drawing thread), its size and file name
-   when known. own: the subtitles the stream carried, listed first. cb (through subs_pump) after each answer with
-   everything so far (malloc'd: the callback's owner frees it); final once every source answered or failed; ok: how many
-   answered; preferredPending: the preferred add-on still has a request in flight */
+   when known. own: the subtitles the stream carried, listed first. The callback runs at request start and again
+   through subs_pump after each answer. It owns the subtitle list (free with free) and borrows sources for the call.
+   final: every source answered or failed; ok: how many answered; preferredPending: preferred add-on still pending. */
 #define SUBS_PROVIDER_KEY_SIZE 300
+#define SUBS_ADDONS_MAX 16
+typedef struct {
+  char name[64];
+  int order, pending, preferred; /* preferred: the add-on picked as the default provider */
+} SubFindSource;
+typedef void (*SubFindCb)(SubEntry *subs, int n, int final, int ok, int preferredPending,
+                          const SubFindSource *sources, int nsrc, void *ud);
 typedef struct {
   char type[16], vid[80], url[4096], filename[256], hash[24];
   double size;
@@ -48,8 +55,7 @@ typedef struct {
   double fps;
 } SubQuery; /* fps: the picture's, when known (Auto-sync) */
 void subs_find(const SubQuery *q, const SubEntry *own, int nown, const char *preferred,
-               void (*cb)(SubEntry *subs, int n, int final, int ok, int preferredPending, void *ud), void *ud);
-int subs_addons_for(const char *type, const char *vid); /* installed subtitles addons serving it */
+               SubFindCb cb, void *ud);
 /* The path's final component, if it looks like a media filename; never includes the host, query or fragment. */
 void subs_filename_from_url(const char *url, char *filename, size_t cap);
 /* Worker threads only. Update the size from the range response and fill in a missing filename when possible. */
