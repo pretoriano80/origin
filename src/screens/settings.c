@@ -287,9 +287,9 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "indigo", "Indigo" },
                                    { "graphite", "Graphite" } };
 #if SB_WEBOS
-#define NCAT 15
-#else
 #define NCAT 14
+#else
+#define NCAT 13
 #endif
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
 enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB_N };
