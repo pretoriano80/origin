@@ -134,7 +134,7 @@ const char *update_current(void) {
   return U.cur;
 }
 const char *update_avail(void) {
-  return U.has ? U.avail.ver : NULL;
+  return NULL; /* fork: no upstream update checks */
 }
 int update_note_count(void) {
   return U.has ? U.avail.nnotes : 0;
