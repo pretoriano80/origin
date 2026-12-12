@@ -1,9 +1,7 @@
-/* USB drives for the P2P stream cache. A background thread looks at the mounted filesystems every few seconds (never
-   the drawing thread) and keeps the best writable USB drive: when one comes that was never answered, the notice
-   slides out of the Settings icon ("USB drive found: use it for P2P?"); OK turns it on for that drive (kept per
-   drive in the store). While it is on and the drive is there, P2P streams keep their window on it (p2p.c); when it
-   goes, they move on by themselves. Development: SB_USB_DIR=<folder> stands in for a drive mounted there, SB_USB_ON=1
-   counts it as switched on. */
+/* USB drives for the app's caches. A background thread looks at mounted filesystems every few seconds (never the
+   drawing thread) and keeps the best writable drive. P2P caching has its own per-drive switch; the debrid HTTP cache
+   has a separate mode. Both live below usb_cache_root(), outside the USB filesystem root and each other's cleanup.
+   Development: SB_USB_DIR=<folder> stands in for a drive mounted there, SB_USB_ON=1 counts it as switched on. */
 #ifndef SB_USB_H
 #define SB_USB_H
 #include <stddef.h>
@@ -19,6 +17,7 @@ typedef struct {
 void usb_pump(void); /* main thread, every frame: what the watcher found, the notice */
 int usb_drive(UsbDrive *out); /* 1 and the drive when one is there (any thread) */
 int usb_cache_on(UsbDrive *out); /* 1 when P2P streams should use it now: there and switched on (any thread) */
+void usb_cache_root(char *out, size_t cap, const char *mnt); /* this app's writable parent on a mounted drive */
 int usb_unreachable(char *name, size_t n); /* 1 when the TV has a drive mounted that this app cannot reach (a jail made
                                               before it came); its label */
 unsigned usb_serial(void); /* changes when a drive comes or goes, or its switch changes */
@@ -32,6 +31,11 @@ static inline int usb_drive(UsbDrive *out) {
 static inline int usb_cache_on(UsbDrive *out) {
   (void)out;
   return 0;
+}
+static inline void usb_cache_root(char *out, size_t cap, const char *mnt) {
+  (void)mnt;
+  if (out && cap)
+    out[0] = 0;
 }
 static inline int usb_unreachable(char *name, size_t n) {
   (void)name;

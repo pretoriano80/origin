@@ -4,11 +4,19 @@
    that is not one, keep their 206. Built and run by tests/hlsrw/run.sh. */
 #include "../../src/core/net.c"
 #include "core/hproxy.h"
+#include "core/usb.h"
 #include "core/usenet.h"
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <netinet/in.h>
 #include <sys/socket.h>
+int usb_drive(UsbDrive *d) { /* (the Debrid cache is off here) */
+  (void)d;
+  return 0;
+}
+void usb_cache_root(char *out, size_t cap, const char *mnt) {
+  snprintf(out, cap, "%s/cache", mnt);
+}
 
 /* ---- what the code under test takes from the rest of the app ---- */
 unsigned SDL_GetTicks(void) {

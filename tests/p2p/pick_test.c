@@ -78,6 +78,9 @@ int usb_cache_on(UsbDrive *d) {
   (void)d;
   return 0;
 }
+void usb_cache_root(char *out, size_t cap, const char *mnt) {
+  snprintf(out, cap, "%s/io.github.betterstremio.origin-cache", mnt);
+}
 int usb_drive(UsbDrive *d) {
   (void)d;
   return 0;

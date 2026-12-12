@@ -65,6 +65,7 @@
 #include "core/hproxy.h"
 #include "core/stallwatch.h"
 #include "core/downloads.h"
+#include "core/usb.h"
 #include "core/addons.h"
 #include "core/sleeptimer.h"
 #include "core/subsync.h"
@@ -1266,6 +1267,32 @@ static int meta_runtime_min(void) {
 } /* (0: the runtime is not known; an episode with none of its own is not given the series') */
 static int debrid_link(void) {
   return !P.st.p2p && P.st.debridVerified && !strncmp(P.st.url, "http", 4);
+}
+static int debrid_cache_link(void) {
+  /* Prefer the addon's explicit behaviorHints.cached flag and Origin's existing cached/pending labels. Some
+     TorBox/debrid addons omit that hint, so their addon identifier is also accepted; never infer it from a URL or
+     title, which could accidentally enable caching for an unrelated direct stream. */
+  int provider = strcasestr(P.st.addon, "debrid") || strcasestr(P.st.addon, "torbox");
+  return !P.st.p2p && (P.st.debridVerified || P.st.cache != STREAM_CACHE_UNKNOWN || provider) &&
+         !strncmp(P.st.url, "http", 4);
+}
+/* the USB drive's Debrid cache mode for the stream about to play (Off without a drive), and what names it there. An
+   addon's video hash is stable across refreshed signed links; without one the proxy hashes the whole address, preferring
+   a cache miss to another encode of the same title */
+static int debrid_cache_mode(const Stream *s, char *identity, size_t cap) {
+  UsbDrive d;
+  if (!debrid_cache_link() || !usb_drive(&d))
+    return HPROXY_CACHE_OFF;
+  char key[128];
+  snprintf(key, sizeof key, "debridCache_%s", d.id);
+  const char *mode = store_get(key, "off");
+  int m = !strcmp(mode, "temporary")    ? HPROXY_CACHE_TEMPORARY
+          : !strcmp(mode, "persistent") ? HPROXY_CACHE_PERSISTENT
+                                        : HPROXY_CACHE_OFF;
+  if (m && s->hash[0])
+    snprintf(identity, cap, "%.60s|%.76s|%.90s|%.23s|%.0f|%.220s", P.id, P.vid, s->addon, s->hash, s->size,
+             s->filename[0] ? s->filename : s->name);
+  return m;
 }
 static int short_clip(void) {
   double d = dur();
@@ -7773,6 +7800,7 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
     hand_snap();
   if (again) {
     video_unload();
+    hproxy_cache_playback_end();
     hls_conv_stop();
     P.live = 0;
     asssubs_close();
@@ -7946,10 +7974,13 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   snprintf(P.url, sizeof P.url, "%s", s->url);
   snprintf(P.alt, sizeof P.alt, "%s", nextAlt);
   nextAlt[0] = 0;
-  if ((s->hdrs[0] || s->rhdrs[0]) && !strncmp(s->url, "http", 4)) {
-    hproxy_url(s->url, s->hdrs, s->rhdrs, P.url, sizeof P.url);
+  char cacheIdentity[512] = "";
+  int cacheMode = debrid_cache_mode(s, cacheIdentity, sizeof cacheIdentity);
+  if ((s->hdrs[0] || s->rhdrs[0] || cacheMode) && !strncmp(s->url, "http", 4)) {
+    hproxy_url_ex(s->url, s->hdrs, s->rhdrs, cacheMode, cacheIdentity, P.url, sizeof P.url);
     char logHost[160];
-    fprintf(stderr, "[player] the stream wants its own headers: through %s\n", log_url(P.url, logHost, sizeof logHost));
+    fprintf(stderr, "[player] the stream wants %s: through %s\n", cacheMode ? "the USB cache" : "its own headers",
+            log_url(P.url, logHost, sizeof logHost));
   } /* every request for it carries them */
 #if SB_WEBOS
   else if (own_connection_first(s->url)) {
@@ -8774,6 +8805,7 @@ static void close_step(void) {
   if (closeAt > 0) {
     closeAt = 0;
     video_unload();
+    hproxy_cache_playback_end();
     hls_conv_stop();
     P.live = 0;
     P.exitFade = 1;

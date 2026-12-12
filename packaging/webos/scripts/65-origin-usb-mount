@@ -1,0 +1,315 @@
+#!/bin/sh
+# Origin USB cache mount worker for webOS / HBC.
+# Default-deny: no USB mount or USB filesystem changes without explicit approval.
+# Mounts directly at Origin's jail /tmp path; does not modify PDM/ASM/system partitions.
+
+# EXT4 kernel support is mandatory. Exit before approval checks, state creation, or USB detection.
+if ! awk '$NF == "ext4" { found = 1 } END { exit(found ? 0 : 1) }' /proc/filesystems 2>/dev/null; then
+    echo "[origin-usb] EXT4 kernel support is unavailable; worker disabled." >&2
+    exit 0
+fi
+
+EXPECTED_FS="ext4"
+APP_UID="5352"
+APP_GID="5000"
+APP_DIR="io.github.betterstremio.origin-cache"
+APPROVAL_FILE="/var/lib/webosbrew/origin-usb-rw-enabled"
+APPROVAL_TOKEN="I_APPROVE_EXTERNAL_USB_RW"
+STATE_DIR="/tmp/.origin-usb-mount-state"
+LOG="$STATE_DIR/worker.log"
+LOCK_DIR="$STATE_DIR/lock"
+BLKID="/sbin/blkid"
+NOHUP="/usr/bin/nohup"
+MOUNT="/bin/mount"
+JAIL_TMP="/var/palm/jail/io.github.betterstremio.origin/tmp"
+
+umask 077
+
+log() { echo "[$(date)] $*"; }
+
+approved() {
+    [ -f "$APPROVAL_FILE" ] && [ ! -L "$APPROVAL_FILE" ] || return 1
+    APPROVAL_META=$(stat -c '%u:%a' "$APPROVAL_FILE" 2>/dev/null) || return 1
+    [ "$APPROVAL_META" = "0:600" ] || return 1
+    [ "$(cat "$APPROVAL_FILE" 2>/dev/null)" = "$APPROVAL_TOKEN" ]
+}
+
+# No persistent logging: all state and logs live on tmpfs under a private dir.
+prepare_state() {
+    [ ! -L "$STATE_DIR" ] || return 1
+    if [ ! -e "$STATE_DIR" ]; then
+        mkdir "$STATE_DIR" 2>/dev/null || return 1
+    fi
+    [ -d "$STATE_DIR" ] && [ ! -L "$STATE_DIR" ] || return 1
+    STATE_META=$(stat -c '%u:%a' "$STATE_DIR" 2>/dev/null) || return 1
+    [ "$STATE_META" = "0:700" ] || return 1
+    [ ! -L "$LOG" ] || return 1
+    [ ! -e "$LOG" ] || [ -f "$LOG" ] || return 1
+    : >> "$LOG" || return 1
+    LOG_META=$(stat -c '%u:%a' "$LOG" 2>/dev/null) || return 1
+    [ "$LOG_META" = "0:600" ] || return 1
+    exec >> "$LOG" 2>&1
+}
+
+fail() {
+    log "ERROR: $*; refusing to continue."
+    if [ "$MOUNT_PRESENT" = "1" ] || [ "$MOUNT_ATTEMPTED" = "1" ]; then
+        log "A USB mount is present or may have succeeded; no automatic unmount will be attempted, to avoid disrupting possible users."
+    fi
+    exit 1
+}
+
+# Validate privilege and explicit approval before creating even tmpfs state.
+[ "$(id -u 2>/dev/null)" = "0" ] || exit 0
+approved || exit 0
+prepare_state || exit 0
+
+if [ "$1" != "--worker" ]; then
+    log "Origin USB mount hook started; approval marker validated."
+    [ -x "$BLKID" ] || fail "blkid is unavailable"
+    [ -x "$NOHUP" ] || fail "nohup is unavailable"
+    "$NOHUP" "$0" --worker </dev/null >/dev/null 2>&1 &
+    log "Background worker started (PID $!)."
+    exit 0
+fi
+
+log "Origin USB mount worker started (PID $$)."
+approved || fail "approval marker absent, invalid, or not root-owned mode 600"
+[ -x "$BLKID" ] || fail "blkid is unavailable"
+[ -x "$MOUNT" ] || fail "mount command is unavailable"
+
+# A lock is deliberately not auto-reclaimed if its owner cannot be identified.
+# This avoids deleting a lock belonging to a worker in the middle of startup.
+# A stale lock is confined to tmpfs and disappears on reboot; manual removal
+# is safer than guessing whether another worker is alive.
+if ! mkdir "$LOCK_DIR" 2>/dev/null; then
+    log "Worker lock already exists; refusing to start a second worker."
+    exit 0
+fi
+LOCK_OWNED=1
+MOUNT_PRESENT=0
+MOUNT_ATTEMPTED=0
+CACHE_CREATED=0
+SETUP_COMPLETE=0
+printf '%s\n' "$$" > "$LOCK_DIR/pid" || { rmdir "$LOCK_DIR" 2>/dev/null || :; fail "could not write worker PID"; }
+
+cleanup() {
+    if [ "$CACHE_CREATED" = "1" ] && [ "$SETUP_COMPLETE" != "1" ]; then
+        # rmdir removes only an empty directory; it cannot delete cache contents.
+        rmdir "$CACHE_ROOT" 2>/dev/null || :
+    fi
+    if [ "$LOCK_OWNED" = "1" ] && [ "$(cat "$LOCK_DIR/pid" 2>/dev/null)" = "$$" ]; then
+        rm -f "$LOCK_DIR/pid"
+        rmdir "$LOCK_DIR" 2>/dev/null || :
+    fi
+}
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+# Wait for the expected USB partition and Origin's actual jail tmpfs.
+# This worker is detached, so it does not block HBC startup.
+TICKS=0
+PART=""
+while :; do
+    approved || fail "approval marker was removed or changed while waiting"
+    PART=""
+    PART_COUNT=0
+    CANDIDATES=""
+
+    for CANDIDATE in /dev/sd[a-z][0-9]*; do
+        [ -b "$CANDIDATE" ] || continue
+        CANDIDATE_FS=$("$BLKID" -s TYPE -o value "$CANDIDATE" 2>/dev/null)
+        [ "$CANDIDATE_FS" = "$EXPECTED_FS" ] || continue
+
+        PART_COUNT=$((PART_COUNT + 1))
+        PART="$CANDIDATE"
+        CANDIDATES="$CANDIDATES $CANDIDATE"
+    done
+
+    [ "$PART_COUNT" -le 1 ] ||
+        fail "multiple EXT4 partitions detected:$CANDIDATES; refusing ambiguous selection"
+
+    JAIL_READY=0
+    if awk -v mnt="$JAIL_TMP" '
+        $5 == mnt {
+            for (i = 1; i <= NF; i++)
+                if ($i == "-" && $(i+1) == "tmpfs" && $(i+2) == "tmpfs" && $4 == "/")
+                    found = 1
+        }
+        END { exit(found ? 0 : 1) }
+    ' /proc/1/mountinfo; then
+        JAIL_READY=1
+    fi
+
+    if [ -n "$PART" ] && [ "$JAIL_READY" -eq 1 ]; then
+        break
+    fi
+
+    TICKS=$((TICKS + 1))
+    if [ $((TICKS % 60)) -eq 0 ]; then
+        log "Still waiting: expected USB detected=$([ -n "$PART" ] && echo yes || echo no), Origin jail tmpfs ready=$JAIL_READY."
+    fi
+    sleep 30
+done
+
+PART_NAME=${PART##*/}
+DISK_NAME=$(printf '%s\n' "$PART_NAME" | sed 's/[0-9][0-9]*$//')
+[ -n "$DISK_NAME" ] || fail "could not derive USB disk name"
+
+verify_partition() {
+    CURRENT_FS=$("$BLKID" -s TYPE -o value "$PART" 2>/dev/null)
+    [ "$CURRENT_FS" = "$EXPECTED_FS" ] ||
+        fail "expected EXT4, found '$CURRENT_FS'"
+
+    CURRENT_COUNT=0
+    SELECTED_FOUND=0
+
+    for CANDIDATE in /dev/sd[a-z][0-9]*; do
+        [ -b "$CANDIDATE" ] || continue
+        CANDIDATE_FS=$("$BLKID" -s TYPE -o value "$CANDIDATE" 2>/dev/null)
+        [ "$CANDIDATE_FS" = "$EXPECTED_FS" ] || continue
+
+        CURRENT_COUNT=$((CURRENT_COUNT + 1))
+        [ "$CANDIDATE" = "$PART" ] && SELECTED_FOUND=1
+    done
+
+    [ "$CURRENT_COUNT" -eq 1 ] ||
+        fail "expected exactly one EXT4 partition during verification; found $CURRENT_COUNT"
+    [ "$SELECTED_FOUND" -eq 1 ] ||
+        fail "selected EXT4 partition is no longer present"
+}
+
+verify_jail_tmp() {
+    awk -v mnt="$JAIL_TMP" '
+        $5 == mnt {
+            for (i = 1; i <= NF; i++)
+                if ($i == "-" && $(i+1) == "tmpfs" && $(i+2) == "tmpfs" && $4 == "/")
+                    found = 1
+        }
+        END { exit(found ? 0 : 1) }
+    ' /proc/1/mountinfo
+}
+
+verify_partition || fail "partition verification failed"
+verify_jail_tmp || fail "Origin jail tmpfs disappeared before mount setup"
+
+for PATH_CHECK in \
+    /var \
+    /var/palm \
+    /var/palm/jail \
+    /var/palm/jail/io.github.betterstremio.origin \
+    "$JAIL_TMP"; do
+    [ -d "$PATH_CHECK" ] || fail "expected directory is missing: $PATH_CHECK"
+    [ ! -L "$PATH_CHECK" ] || fail "path component is a symlink: $PATH_CHECK"
+done
+
+USB_DIR="$JAIL_TMP/usb"
+DISK_DIR="$USB_DIR/$DISK_NAME"
+MNT="$DISK_DIR/$PART_NAME"
+CACHE_ROOT="$MNT/$APP_DIR"
+
+ensure_directory() {
+    DIR_TO_ENSURE="$1"
+    [ ! -L "$DIR_TO_ENSURE" ] || fail "directory path is a symlink: $DIR_TO_ENSURE"
+    if [ -e "$DIR_TO_ENSURE" ]; then
+        [ -d "$DIR_TO_ENSURE" ] || fail "path exists but is not a directory: $DIR_TO_ENSURE"
+    else
+        mkdir "$DIR_TO_ENSURE" || fail "could not create directory: $DIR_TO_ENSURE"
+    fi
+    [ -d "$DIR_TO_ENSURE" ] && [ ! -L "$DIR_TO_ENSURE" ] ||
+        fail "directory validation failed after creation: $DIR_TO_ENSURE"
+}
+
+ensure_directory "$USB_DIR"
+ensure_directory "$DISK_DIR"
+
+# ORIGIN_USB_PARENT_PERMISSIONS_V1
+# Allow Origin UID 5352 to traverse its USB discovery directories.
+approved || fail "RW approval was withdrawn before setting USB directory permissions"
+chmod 0755 "$USB_DIR" "$DISK_DIR" || fail "could not set USB directory permissions"
+USB_DIR_META=$(stat -c "%u:%a" "$USB_DIR" 2>/dev/null) || fail "cannot verify USB directory permissions"
+DISK_DIR_META=$(stat -c "%u:%a" "$DISK_DIR" 2>/dev/null) || fail "cannot verify disk directory permissions"
+[ "$USB_DIR_META" = "0:755" ] || fail "unexpected USB directory owner/mode ($USB_DIR_META)"
+[ "$DISK_DIR_META" = "0:755" ] || fail "unexpected disk directory owner/mode ($DISK_DIR_META)"
+log "USB discovery directories verified as root:root mode 0755."
+ensure_directory "$MNT"
+
+# Refuse to use the partition if it is already mounted at another location.
+MOUNT_LINE=$(awk -v mnt="$MNT" '$2 == mnt { print $1 "|" $3 "|" $4; exit }' /proc/mounts)
+if [ -n "$MOUNT_LINE" ]; then
+    MOUNT_SOURCE=${MOUNT_LINE%%|*}
+    MOUNT_REST=${MOUNT_LINE#*|}
+    MOUNT_FS=${MOUNT_REST%%|*}
+    MOUNT_OPTS=${MOUNT_REST#*|}
+    [ "$MOUNT_SOURCE" = "$PART" ] || fail "$MNT is mounted from unexpected source $MOUNT_SOURCE"
+    [ "$MOUNT_FS" = "$EXPECTED_FS" ] || fail "$MNT has unexpected filesystem $MOUNT_FS"
+    case ",$MOUNT_OPTS," in
+        *,rw,*) MOUNT_PRESENT=1; log "Expected partition is already mounted read-write at Origin's jail path." ;;
+        *) fail "expected partition is already mounted but is not read-write" ;;
+    esac
+else
+    OTHER_MOUNT=$(awk -v dev="$PART" '$1 == dev { print $2; exit }' /proc/mounts)
+    [ -z "$OTHER_MOUNT" ] || fail "$PART is already mounted elsewhere at $OTHER_MOUNT"
+    EXISTING=$(find "$MNT" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)
+    [ -z "$EXISTING" ] || fail "mount point is not empty: $MNT"
+
+    # Last approval and identity checks immediately before the RW mount.
+    approved || fail "RW approval was withdrawn before mounting"
+    verify_partition || fail "partition verification failed before mounting"
+    verify_jail_tmp || fail "Origin jail tmpfs disappeared immediately before mounting"
+
+    log "Mounting verified external partition $PART directly at Origin's jail path $MNT."
+    MOUNT_ATTEMPTED=1
+    "$MOUNT" -n -t ext4 \
+        -o rw,noatime,nodev,nosuid,noexec,errors=remount-ro \
+        "$PART" "$MNT" || fail "read-write EXT4 mount failed"
+    MOUNT_PRESENT=1
+fi
+
+# Recheck filesystem type, unique selection and the live mount table after mount.
+verify_partition || fail "partition verification failed after mounting"
+MOUNT_LINE=$(awk -v mnt="$MNT" '$2 == mnt { print $1 "|" $3 "|" $4; exit }' /proc/mounts)
+[ -n "$MOUNT_LINE" ] || fail "mount is not present in /proc/mounts"
+MOUNT_SOURCE=${MOUNT_LINE%%|*}
+MOUNT_REST=${MOUNT_LINE#*|}
+MOUNT_FS=${MOUNT_REST%%|*}
+MOUNT_OPTS=${MOUNT_REST#*|}
+[ "$MOUNT_SOURCE" = "$PART" ] || fail "mounted source does not match verified partition"
+[ "$MOUNT_FS" = "$EXPECTED_FS" ] || fail "mounted filesystem is not EXT4"
+case ",$MOUNT_OPTS," in
+    *,rw,*) ;;
+    *) fail "mount verification did not find read-write access" ;;
+esac
+
+# Prepare only the dedicated Origin cache directory. Never alter the USB root
+# or an existing cache directory. A newly-created empty directory is removed
+# on failure where possible; rmdir cannot remove non-empty data.
+if [ -L "$CACHE_ROOT" ]; then
+    fail "Origin cache path is a symlink"
+elif [ -e "$CACHE_ROOT" ]; then
+    [ -d "$CACHE_ROOT" ] || fail "Origin cache path is not a directory"
+    CACHE_META=$(stat -c '%u:%g:%a' "$CACHE_ROOT" 2>/dev/null) ||
+        fail "cannot inspect existing cache directory"
+    [ "$CACHE_META" = "$APP_UID:$APP_GID:700" ] ||
+        fail "existing cache directory has unexpected owner/mode ($CACHE_META)"
+    log "Existing Origin cache directory has expected owner and mode."
+else
+    approved || fail "RW approval was withdrawn before cache directory creation"
+    mkdir "$CACHE_ROOT" || fail "could not create Origin cache directory"
+    CACHE_CREATED=1
+    approved || fail "RW approval was withdrawn after cache directory creation"
+    chown "$APP_UID:$APP_GID" "$CACHE_ROOT" ||
+        fail "could not assign cache directory ownership"
+    approved || fail "RW approval was withdrawn before setting cache permissions"
+    chmod 0700 "$CACHE_ROOT" ||
+        fail "could not set cache directory permissions"
+    CACHE_META=$(stat -c '%u:%g:%a' "$CACHE_ROOT" 2>/dev/null) ||
+        fail "cannot verify new cache directory"
+    [ "$CACHE_META" = "$APP_UID:$APP_GID:700" ] ||
+        fail "new cache directory owner/mode verification failed ($CACHE_META)"
+    log "Created $CACHE_ROOT with owner $APP_UID:$APP_GID and mode 0700."
+fi
+
+SETUP_COMPLETE=1
+log "USB cache mount setup completed. Origin should see the drive at /tmp/usb/$DISK_NAME/$PART_NAME."
+exit 0

@@ -7,6 +7,7 @@
 #include "core/keys.h"
 #include "core/store.h"
 #include "core/miniwin.h"
+#include "core/hproxy.h"
 #include "core/i18n.h"
 #include "ui/shared.h"
 #include "ui/osk.h"
@@ -3082,6 +3083,7 @@ static void tick_regular_input_and_page(float dt) {
 void app_tick(float dt) {
   DT = dt;
   NOW = SDL_GetTicks() / 1000.0;
+  hproxy_cache_maintenance();
   FRAME++;
   /* Kids mode has its own browser, but the services below (stream choice, sync, recommendations, previews, the player)
      run as ever: the player and the tabs wait on them */
