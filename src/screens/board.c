@@ -3240,8 +3240,8 @@ static int board_key(Board *b, int k) {
   if (k == K_RIGHT)
     move_h(b, 1);
   else if (k == K_LEFT) {
-    if (r->col <= 0 && !app_key_held() && (b->kind == 0 || (b->kind == 1 && (b->dtype == 1 || b->dtype == 2))))
-      topnav_focus(); /* Home, Shows, Movies: past the first card, the menu, from any row (a held Left stops there) */
+    if (r->col <= 0 && !app_key_held() && b->kind == 1 && (b->dtype == 1 || b->dtype == 2))
+      topnav_focus(); /* Shows, Movies: past the first card, the menu, from any row (a held Left stops there). Home stays */
     else
       move_h(b, -1);
   } else if (k == K_DOWN) {
