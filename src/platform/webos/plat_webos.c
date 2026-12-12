@@ -148,6 +148,78 @@ void plat_pre_init(const char *appId) {
   }
   snprintf(devName, sizeof devName, "LG webOS %s", rel);
 }
+
+/* Install/update the USB startup symlinks only when the running kernel exposes EXT4.
+   The privileged helper repeats this gate before touching /var/lib/webosbrew. */
+void plat_usb_hooks_setup(void) {
+  static int attempted;
+  if (attempted++)
+    return;
+
+  FILE *f = fopen("/proc/filesystems", "r");
+  if (!f) {
+    fprintf(stderr, "[usb-hooks] cannot read /proc/filesystems; EXT4 support is unconfirmed, skipping registration\n");
+    return;
+  }
+  char line[128];
+  int ext4 = 0;
+  while (fgets(line, sizeof line, f)) {
+    char *token = strtok(line, " \t\r\n"), *last = NULL;
+    while (token) {
+      last = token;
+      token = strtok(NULL, " \t\r\n");
+    }
+    if (last && !strcmp(last, "ext4")) {
+      ext4 = 1;
+      break;
+    }
+  }
+  fclose(f);
+  if (!ext4) {
+    fprintf(stderr, "[usb-hooks] EXT4 kernel support is absent; skipping root-service check and hook registration\n");
+    return;
+  }
+
+  const char *id = getenv("APPID");
+  if (!id || strcmp(id, "io.github.betterstremio.origin")) {
+    fprintf(stderr, "[usb-hooks] unexpected application ID; refusing hook registration\n");
+    return;
+  }
+  char command[512];
+  snprintf(command, sizeof command,
+           "/bin/sh '/media/developer/apps/usr/palm/applications/%s/scripts/install-usb-hooks.sh' '%s'",
+           id, id);
+  cJSON *request = cJSON_CreateObject();
+  if (!request)
+    return;
+  cJSON_AddStringToObject(request, "command", command);
+  char *payload = cJSON_PrintUnformatted(request);
+  cJSON_Delete(request);
+  if (!payload)
+    return;
+  char *reply = plat_luna_call("luna://org.webosbrew.hbchannel.service/exec", payload, 3000);
+  free(payload);
+  if (!reply) {
+    fprintf(stderr, "[usb-hooks] Homebrew root execution service did not answer; hooks were not registered\n");
+    return;
+  }
+  cJSON *response = cJSON_Parse(reply);
+  const cJSON *rv = response ? cJSON_GetObjectItemCaseSensitive(response, "returnValue") : NULL;
+  const cJSON *out = response ? cJSON_GetObjectItemCaseSensitive(response, "stdoutString") : NULL;
+  const cJSON *err = response ? cJSON_GetObjectItemCaseSensitive(response, "stderrString") : NULL;
+  if (cJSON_IsString(out) && out->valuestring && *out->valuestring)
+    fprintf(stderr, "[usb-hooks] %s\n", out->valuestring);
+  if (cJSON_IsString(err) && err->valuestring && *err->valuestring)
+    fprintf(stderr, "[usb-hooks] helper stderr: %s\n", err->valuestring);
+  if (cJSON_IsTrue(rv) && cJSON_IsString(out) && out->valuestring &&
+      strstr(out->valuestring, "ORIGIN_USB_HOOKS_REGISTERED"))
+    fprintf(stderr, "[usb-hooks] registration helper completed successfully\n");
+  else
+    fprintf(stderr, "[usb-hooks] registration failed or was refused: %s\n", reply);
+  cJSON_Delete(response);
+  free(reply);
+}
+
 void plat_post_window(SDL_Window *w) {
   (void)w;
   foregroundSub = plat_luna_subscribe("luna://com.webos.applicationManager/getForegroundAppInfo",

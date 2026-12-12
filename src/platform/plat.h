@@ -90,6 +90,8 @@ void plat_gl_size(SDL_Window *w, int *pw, int *ph);
 void plat_gl_destroy(void *ctx);
 #endif
 #if SB_WEBOS
+/* Check EXT4 kernel support and idempotently register bundled USB startup hooks through HBC root exec. */
+void plat_usb_hooks_setup(void);
 /* the size in pixels of the EGL surface the app draws to, asked of the driver itself (not of the window): 1 when it
    answered (*pw and *ph set), 0 when it did not (they stay as they were) */
 int plat_egl_surface_size(int *pw, int *ph);

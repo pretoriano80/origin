@@ -708,6 +708,9 @@ int main(int argc, char **argv) {
     fprintf(stderr, "SDL_Init: %s\n", SDL_GetError());
     return 1;
   }
+#if SB_WEBOS
+  plat_usb_hooks_setup();
+#endif
 #if !SB_GL_ES
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_COMPATIBILITY);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 2);

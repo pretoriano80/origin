@@ -1,0 +1,71 @@
+#!/bin/sh
+
+# EXT4 kernel support is a hard prerequisite. Do not inspect USB devices otherwise.
+if ! awk '$NF == "ext4" { found = 1 } END { exit(found ? 0 : 1) }' /proc/filesystems 2>/dev/null; then
+    exit 0
+fi
+
+LOG="/var/lib/webosbrew/origin-usb-diagnostic.log"
+
+exec >> "$LOG" 2>&1
+
+echo
+echo "================================================"
+echo "Origin USB diagnostic: $(date)"
+echo "================================================"
+
+echo "EXT4 kernel support: available"
+
+BLKID="/sbin/blkid"
+
+if [ ! -x "$BLKID" ]; then
+    echo "ERROR: blkid unavailable"
+    exit 0
+fi
+
+ATTEMPT=0
+
+while [ "$ATTEMPT" -lt 15 ]; do
+    PART=""
+    PART_COUNT=0
+    CANDIDATES=""
+
+    for CANDIDATE in /dev/sd[a-z][0-9]*; do
+        [ -b "$CANDIDATE" ] || continue
+
+        TYPE=$("$BLKID" -s TYPE -o value "$CANDIDATE" 2>/dev/null)
+        [ "$TYPE" = "ext4" ] || continue
+
+        PART_COUNT=$((PART_COUNT + 1))
+        PART="$CANDIDATE"
+        CANDIDATES="$CANDIDATES $CANDIDATE"
+    done
+
+    if [ "$PART_COUNT" -eq 1 ]; then
+        echo "Device: $PART"
+        echo "Filesystem: ext4"
+
+        MOUNT_INFO=$(awk -v dev="$PART" '$1 == dev {print}' /proc/mounts)
+
+        if [ -n "$MOUNT_INFO" ]; then
+            echo "Already mounted:"
+            echo "$MOUNT_INFO"
+        else
+            echo "Not mounted."
+        fi
+
+        echo "Exactly one EXT4 partition detected."
+        echo "Diagnostic completed successfully."
+        exit 0
+    elif [ "$PART_COUNT" -gt 1 ]; then
+        echo "ERROR: Multiple EXT4 partitions detected:$CANDIDATES"
+        echo "Refusing to select a partition automatically."
+        exit 0
+    fi
+
+    ATTEMPT=$((ATTEMPT + 1))
+    sleep 2
+done
+
+echo "No EXT4 partition detected after 30 seconds."
+exit 0

@@ -35,6 +35,8 @@ try:
     info = info.replace('"id": "io.github.betterstremio.origin"', '"id": "%s"' % ID)
     open(A + '/appinfo.json', 'w', encoding='utf-8', newline='\n').write(info.replace('"version": "0.0.0"', '"version": "%s"' % VER))
     shutil.copy(BIN, A + '/stremioorigin')
+    shutil.rmtree(A + '/scripts', ignore_errors=True)
+    shutil.copytree(ROOT + '/packaging/webos/scripts', A + '/scripts')
 
     # the P2P engine: ENGINE, else this checkout's own build (tools/build-engine.sh webos), else the official 1.0.0 one
     eng = os.environ.get('ENGINE') or f'{ROOT}/build/webos/libsbengine.so'
@@ -70,7 +72,7 @@ try:
                 if isd:
                     ti.type = tarfile.DIRTYPE; ti.mode = 0o777; t.addfile(ti)
                 else:
-                    ti.size = os.path.getsize(p); ti.mode = 0o755 if k.endswith(('/stremioorigin', '.so')) else 0o644
+                    ti.size = os.path.getsize(p); ti.mode = 0o755 if k.endswith(('/stremioorigin', '.so')) or '/scripts/' in '/' + k else 0o644
                     with open(p, 'rb') as h: t.addfile(ti, h)
         return buf.getvalue()
 
