@@ -1193,25 +1193,36 @@ static float sub_rest(void) {
   return SB_H * 0.08f + ph * SUBPOS_PCT[pos_idx()] / 100.0f;
 }
 /* (the same choices as Settings > Subtitles; silver, grey and soft yellow for dark rooms and OLED screens) */
-static const char *SUB_COLORS[] = { "#ffffff", "#d0d0d0", "#a0a0a0", "#f0e2a8", "#ffe600", "#00e5ff" },
-                  *SUB_BGS[] = { "0", "1", ".6" };
+static const char *SUB_COLORS[] = { "#ffffff", "#d0d0d0", "#a0a0a0", "#f0e2a8", "#ffe600", "#00e5ff" };
 #define NSUBCOL ((int)(sizeof SUB_COLORS / sizeof *SUB_COLORS))
 static const int SUB_OPS[] = { 100, 90, 80, 70, 60, 50 };
 #define NSUBOP ((int)(sizeof SUB_OPS / sizeof *SUB_OPS))
 static GfxLayer subLayer; /* (the lines below full opacity: sub_layer_begin) */
+
+#include "core/subedge.h"
+
+static const char *hdr_sub_opacity(void) {
+#if SB_WEBOS
+  const char *value = store_get("subsHdrOpacity", "sdr");
+  char hdr[32];
+  if (strcmp(value, "sdr") && !P.isTrailer && video_hdr(hdr, sizeof hdr) &&
+      (strcasestr(hdr, "hdr") || strcasestr(hdr, "hlg") || strcasestr(hdr, "dolby")))
+    return value;
+#endif
+  return NULL;
+}
+
 static int op_idx(void) {
-  int v = atoi(store_get("subsOpacity", "100"));
+  const char *hdr = hdr_sub_opacity();
+  int v = atoi(hdr ? hdr : store_get("subsOpacity", "100"));
   for (int i = 0; i < NSUBOP; i++)
     if (SUB_OPS[i] == v)
       return i;
   return 0;
 }
+
 static int bg_idx(void) {
-  const char *v = store_get("subsBgStyle", "0");
-  for (int i = 0; i < 3; i++)
-    if (!strcmp(SUB_BGS[i], v))
-      return i;
-  return 0;
+  return subbg_id(store_get("subsBgStyle", "0"));
 }
 static int color_idx(void) {
   const char *v = store_get("subsColor", "#ffffff");
@@ -4305,9 +4316,10 @@ static void swatch_one(int which, int v, float cx, float cy, float r, float a) {
   uint32_t A = (uint32_t)(a * 255 + .5f) << 24;
   if (which == 0)
     gfx_circle(cx, cy, r, (hexcol(SUB_COLORS[v]) & 0xffffff) | A);
-  else if (v == 1)
-    gfx_circle(cx, cy, r, A);
   else {
+    float alpha = subbg_alpha(v);
+    if (alpha <= 0)
+      return;
     if (!checkTex) {
       unsigned char px[4 * 4 * 4];
       for (int i = 0; i < 16; i++) {
@@ -4317,8 +4329,8 @@ static void swatch_one(int which, int v, float cx, float cy, float r, float a) {
       }
       checkTex = gfx_tex_create(px, 4, 4, 4, 0);
     }
-    uint32_t tint = v == 2 ? RGB(102, 102, 102) : RGB(255, 255, 255); /* (.6 black over it) */
-    gfx_image(checkTex, cx - r, cy - r, 2 * r, 2 * r, r, (tint & 0xffffff) | A, 0, 0, 1, 1);
+    uint32_t tint = RGB(255, 255, 255);
+    gfx_image(checkTex, cx - r, cy - r, 2 * r, 2 * r, r, (tint & 0xffffff) | (uint32_t)(alpha * 255 + .5f) << 24, 0, 0, 1, 1);
   }
 }
 static void swatch_draw(int which, int v, float cx, float cy, float r) {
@@ -5265,13 +5277,18 @@ static void adjust(const char *k) {
   } else if (!strcmp(k, "op")) {
     char v[8];
     snprintf(v, sizeof v, "%d", SUB_OPS[(op_idx() + 1) % NSUBOP]);
-    store_set("subsOpacity", v);
+    store_set(hdr_sub_opacity() ? "subsHdrOpacity" : "subsOpacity", v);
   } else if (!strcmp(k, "pos")) {
     char v[8];
     snprintf(v, sizeof v, "%d", SUBPOS_PCT[subpos_next(pos_idx())]);
     store_set("subsPos", v);
-  } else if (!strcmp(k, "bg"))
-    store_set("subsBgStyle", SUB_BGS[(bg_idx() + 1) % 3]);
+  } else if (!strcmp(k, "bg")) {
+    char v[8];
+    int id = bg_idx();
+    id = (id + 1) % SUBBG_N;
+    subbg_value(id, v, sizeof v);
+    store_set("subsBgStyle", v);
+  }
   render_tray(0);
 }
 static void choose(TItem *it) {
@@ -7995,17 +8012,20 @@ typedef struct {
   int px;
   uint32_t col, ol;
   float bo, op;
+  int edge;
 } SubStyle;
 static const SubStyle *sub_style(void) {
   static SubStyle st;
-  if (st.ser == store_serial() && st.ser)
+  float opacity = SUB_OPS[op_idx()] / 100.0f;
+  if (st.ser == store_serial() && st.ser && st.op == opacity)
     return &st;
   st.ser = store_serial();
   st.px = (int)(38 * SUB_SIZES[size_idx()] / 100.0f + 0.5f);
   st.col = hexcol(store_get("subsColor", "#ffffff"));
   st.ol = hexcol(store_get("subsOutlineColor", "#000000"));
-  st.bo = (float)atof(SUB_BGS[bg_idx()]);
-  st.op = SUB_OPS[op_idx()] / 100.0f;
+  st.bo = subbg_alpha(bg_idx());
+  st.edge = subedge_flags(store_get("subsEdge", "outline"));
+  st.op = opacity;
   return &st;
 }
 /* subtitles below full opacity: the lines (outline, letters, box) go into one picture, made again only when what is
@@ -8102,7 +8122,12 @@ static void draw_subs(void) {
   float bottom = P.subB.v; /* the page's bottom: 8 %, above the controls (420), the seek bar (200) or an open tray (62
                               %), gliding 0.3 s */
   if (asssubs_on()) {
+    const char *hdr = hdr_sub_opacity();
+    if (hdr)
+      gfx_opacity_push(SUB_OPS[op_idx()] / 100.0f);
     asssubs_draw();
+    if (hdr)
+      gfx_opacity_pop();
     return;
   } /* styled (libass) */
   if (!strncmp(P.curSub, "emb:", 4) && SL.mkv && !SL.tv &&

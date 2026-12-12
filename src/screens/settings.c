@@ -246,8 +246,15 @@ static const Opt COLORS[] = { { "#ffffff", "White" },       { "#d0d0d0", "Silver
                               { "#f0e2a8", "Soft yellow" }, { "#ffe600", "Yellow" }, { "#00e5ff", "Cyan" } };
 static const Opt SUBOP[] = { { "100", "100%" }, { "90", "90%" }, { "80", "80%" },
                              { "70", "70%" },   { "60", "60%" }, { "50", "50%" } };
+#if SB_WEBOS
+static const Opt HDRSUBOP[] = { { "sdr", "Same as SDR" }, { "100", "100%" }, { "90", "90%" }, { "80", "80%" },
+                               { "70", "70%" }, { "60", "60%" }, { "50", "50%" } };
+#endif
 static const Opt OUTL[] = { { "#000000", "Black" }, { "#ffffff", "White" } };
-static const Opt BGS[] = { { "0", "None" }, { "1", "Solid" }, { ".6", "Transparent" } };
+/* the background's darkness, in tenths (core/subedge.h; "1" and ".6" are what Solid and Transparent saved) */
+static const Opt BGS[] = { { "0", "None" }, { ".1", "10%" }, { ".2", "20%" }, { ".3", "30%" },
+                           { ".4", "40%" }, { ".5", "50%" }, { ".6", "60%" }, { ".7", "70%" },
+                           { ".8", "80%" }, { ".9", "90%" }, { "1", "100%" } };
 static const Opt ASSO[] = { { "styled", "Styled" }, { "plain", "Plain" } };
 static const Opt SS_OPTS[] = {
   { "0", "Off" }, { "1", "1 min" }, { "2", "2 min" }, { "5", "5 min" }, { "10", "10 min" }
@@ -287,7 +294,7 @@ enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB
 enum { AB_ON, AB_MODE, AB_NOLANG, AB_ORDER, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
-static Setting playBase[15], playS[15], subsS[10], audS[4], lookS[9], perfS[2], imgPerfS[2], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
+static Setting playBase[15], playS[15], subsS[11], audS[4], lookS[9], perfS[2], imgPerfS[2], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
     profS[4];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -1182,12 +1189,16 @@ static void build(void) {
   set_s(&subsS[4], "subsColor", "Colour", "", COLORS, 6, "#ffffff");
   set_s(&subsS[5], "subsOpacity", "Opacity", "Lower lets the picture show through the words", SUBOP, 6, "100");
   set_s(&subsS[6], "subsOutlineColor", "Outline", "", OUTL, 2, "#000000");
-  set_s(&subsS[7], "subsBgStyle", "Background", "", BGS, 3, "0");
+  set_s(&subsS[7], "subsBgStyle", "Background", "", BGS, sizeof BGS / sizeof *BGS, "0");
   set_s(&subsS[8], "subsPos", "Position",
         "Moves the subtitles up or down. Also in the player. Not for a track the TV draws itself", SUBPOS,
         sizeof SUBPOS / sizeof *SUBPOS, "0");
   set_s(&subsS[9], "subsAssStyle", "Styled subtitles",
         "Signs, fonts and effects as the film\xe2\x80\x99s own ASS / SSA subtitles draw them", ASSO, 2, "styled");
+#if SB_WEBOS
+  set_s(&subsS[10], "subsHdrOpacity", "HDR subtitle opacity", "",
+        HDRSUBOP, sizeof HDRSUBOP / sizeof *HDRSUBOP, "sdr");
+#endif
   int naud = 0; /* (DTS: only where the app converts it; the startup sound: only where the package has one) */
   if (SB_HAS_DTS)
     set_s(&audS[naud++], "dtsMode", "DTS sound",
@@ -1324,7 +1335,13 @@ static void build(void) {
       0 }, /* (the counts: play_layout) */
     { "Watch", "Autoplay", "g_bolt", "Plays a stream by itself", NULL, autoS, AB_N, 0 },
     { "Watch", "Playback", "set_play", "Seek step, next episode, picture size", NULL, playS, 6, 0 },
-    { "Watch", "Subtitles", "set_subs", "Size, colour, opacity, background, provider", "subs", subsS, 10, 0 },
+    { "Watch", "Subtitles", "set_subs", "Size, colour, opacity, background, provider", "subs", subsS,
+#if SB_WEBOS
+      11,
+#else
+      10,
+#endif
+      0 },
     { "Watch", "Audio", "set_aud", "DTS, interface sounds", NULL, audS, naud, 0 },
     { "Watch", "For You", "g_spark", "Recommendations on Home, region, languages", NULL, recsS, nr, 0 },
     { "Screens", "Appearance", "set_look", "Accent colour, filter panel and appearance", "look", lookS, nlook, 0 },
