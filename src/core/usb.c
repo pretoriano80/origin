@@ -1,4 +1,4 @@
-/* USB drives for the P2P stream cache (see usb.h). Where a drive is mounted is gathered three ways, because a
+/* USB drives for the app's caches (see usb.h). Where a drive is mounted is gathered three ways, because a
    developer-mode app runs jailed and may not see what the TV sees: the physical device service (luna, its
    mountName), /proc/mounts, and a walk of /tmp/usb/<disk>/<part> (webOS mounts drives there, the letters follow
    the plug order). A candidate counts only if, from inside the app, it is a mount of its own (another device than
@@ -43,6 +43,15 @@
 
 #define MIN_FREE_MB 512 /* less than this is no help over the TV's own storage */
 #define LOOK_S 3 /* seconds between looks */
+#ifndef SB_APP_ID
+#define SB_APP_ID "io.github.betterstremio.origin"
+#endif
+
+void usb_cache_root(char *out, size_t cap, const char *mnt) {
+  if (!out || !cap)
+    return;
+  snprintf(out, cap, "%s/%s-cache", mnt ? mnt : "", SB_APP_ID);
+}
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t wake = PTHREAD_COND_INITIALIZER;
@@ -114,11 +123,25 @@ static int dev_alive(const char *p) {
   return 1;
 #endif
 }
-/* can the app write there, and free bytes inside a file (else the engine keeps segment files) */
-static int probe(const char *mnt, int *punch) {
-  char p[640];
-  snprintf(p, sizeof p, "%s/.sb-probe-%d", mnt, (int)getpid());
-  int fd = open(p, O_CREAT | O_TRUNC | O_RDWR, 0600);
+/* can the app write in its private cache parent, and punch holes there (the P2P engine keeps segment files) */
+static int probe(const char *mnt, int *punch, int development) {
+  char root[640], p[800];
+  usb_cache_root(root, sizeof root, mnt);
+  /* The USB filesystem root belongs to root on webOS (normally 0755). The startup hook prepares this
+     app-owned directory; the app probes only inside it and never changes permissions on existing files. */
+  if (development && mkdir(root, 0700) && errno != EEXIST)
+    return 0;
+  struct stat st;
+  if (lstat(root, &st))
+    return 0;
+  if (!S_ISDIR(st.st_mode) || S_ISLNK(st.st_mode)) {
+    errno = ENOTDIR;
+    return 0;
+  }
+  if (access(root, W_OK | X_OK))
+    return 0;
+  snprintf(p, sizeof p, "%s/.probe-XXXXXX", root);
+  int fd = mkstemp(p);
   if (fd < 0)
     return 0;
   char buf[4096];
@@ -139,7 +162,14 @@ static int probe(const char *mnt, int *punch) {
 #endif
   }
   int er = ok ? 0 : errno;
-  close(fd);
+  if (ok && fsync(fd)) {
+    ok = 0;
+    er = errno;
+  }
+  if (close(fd) && ok) {
+    ok = 0;
+    er = errno;
+  }
   unlink(p);
   errno = er;
   return ok;
@@ -386,7 +416,7 @@ static int look(UsbDrive *best, const UsbDrive *prev, int hadPrev) {
       snprintf(d.id, sizeof d.id, "%s-%ld", d.fs, tot); /* no UUID in view: its type and size */
     if (hadPrev && !strcmp(prev->mnt, d.mnt) && !strcmp(prev->id, d.id))
       d.punch = prev->punch; /* the same drive: probed already */
-    else if (!probe(d.mnt, &d.punch)) {
+    else if (!probe(d.mnt, &d.punch, devDir)) {
       if (note(d.mnt, WHY_WRITE))
         fprintf(stderr, "[usb] %s (%s, %ld MB free): cannot write there (%s), not used\n", d.mnt, d.fs, fr,
                 strerror(errno));

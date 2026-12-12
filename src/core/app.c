@@ -4,6 +4,7 @@
 #include "core/best.h"
 #include "core/keys.h"
 #include "core/store.h"
+#include "core/hproxy.h"
 #include "core/i18n.h"
 #include "ui/shared.h"
 #include "ui/orbs.h"
@@ -2610,6 +2611,7 @@ void app_away_tick(void) {
 void app_tick(float dt) {
   DT = dt;
   NOW = SDL_GetTicks() / 1000.0;
+  hproxy_cache_maintenance();
   FRAME++;
   ptr_frame();
   touch_tick();

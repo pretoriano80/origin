@@ -71,6 +71,7 @@ static Tween supK;
 static int supWant; /* the support row: which code shows (0 the coffee, 1 GitHub); OK turns it over */
 #include "ui/img.h"
 #include "core/usb.h"
+#include "core/hproxy.h"
 #include "core/recs.h"
 #include "core/recs_core.h"
 #include "core/anime_addon.h"
@@ -99,6 +100,9 @@ typedef struct {
   int out;
 } Cat;
 static const Opt OO[] = { { "true", "On" }, { "false", "Off" } };
+static const Opt DEBRID_CACHE[] = { { "off", "Off" }, { "temporary", "Temporary" }, { "persistent", "Persistent" } };
+static const Opt DEBRID_CACHE_EXPIRY[] = { { "0", "Never" }, { "1", "1 day" }, { "3", "3 days" },
+                                           { "7", "7 days" }, { "14", "14 days" }, { "30", "30 days" } };
 /* a desktop (#44): how far the player reads ahead, and the interface's size */
 static const Opt BUFA[] = { { "0", "Standard" }, { "300", "Up to 5 minutes" }, { "600", "Up to 10 minutes" } };
 static const Opt POSC[] = { { "original", "Original posters" }, { "wide", "Cropped wide picture" } };
@@ -281,7 +285,7 @@ enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB
 enum { AB_ON, AB_MODE, AB_NOLANG, AB_ORDER, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
-static Setting playBase[12], playS[12], subsS[10], audS[4], lookS[9], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
+static Setting playBase[15], playS[15], subsS[10], audS[4], lookS[9], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
     profS[4];
 #if SB_WEBOS
 static Setting perfS[2];
@@ -1007,6 +1011,9 @@ static void play_layout(void) {
 #if SB_HAS_USB
   iUsb = n;
   playS[n++] = playBase[5];
+  playS[n++] = playBase[12];
+  playS[n++] = playBase[13];
+  playS[n++] = playBase[14];
 #endif
   int lw = rank_lang_wanted(), np = 0, na = 0;
   prefS[np++] = prefBase[PB_AUTO];
@@ -1044,17 +1051,31 @@ static void play_layout(void) {
   }
 }
 static void usb_row(void) {
-  Setting *s = &playBase[5];
+  Setting *s = &playBase[5], *dc = &playBase[12];
   UsbDrive d;
   usbSeen = usb_serial();
   if (usb_drive(&d)) {
-    char k[128], gb[16];
+    char k[128], dk[128], gb[16];
     snprintf(k, sizeof k, "usbCache_%s", d.id);
+    snprintf(dk, sizeof dk, "debridCache_%s", d.id);
     set_s(s, k, T("Cache P2P on USB"), "", OO, 2, "false");
     s->raw = 1;
     snprintf(gb, sizeof gb, "%.*f", d.freeMb >= 10240 ? 0 : 1, d.freeMb / 1024.0);
     snprintf(s->ds, sizeof s->ds, "%s · %s. %s", d.name[0] ? d.name : T("USB drive"), T1("{n} GB free", "n", gb),
              T("Faster seeks and less memory used"));
+    set_s(dc, dk, T("Debrid/TorBox cache"),
+          T("Temporary is removed after playback. Persistent keeps ranges for later plays. Off clears saved ranges"),
+          DEBRID_CACHE, 3, "off");
+    dc->raw = 1;
+    snprintf(dk, sizeof dk, "debridCacheExpiry_%s", d.id);
+    set_s(&playBase[13], dk, T("Expire cached content after"),
+          T("Remove a title's cached ranges after they have not been used for this long"),
+          DEBRID_CACHE_EXPIRY, sizeof DEBRID_CACHE_EXPIRY / sizeof *DEBRID_CACHE_EXPIRY, "7");
+    playBase[13].raw = 1;
+    snprintf(dk, sizeof dk, "__debridClear_%s", d.id);
+    set_act(&playBase[14], dk, T("Clear Debrid/TorBox cache"),
+            T("Remove all persistent Debrid/TorBox ranges stored on this USB drive"));
+    playBase[14].raw = 1;
   } else {
     set_s(s, "__usbNone", T("Cache P2P on USB"),
           usb_unreachable(NULL, 0) ? T("USB drive plugged in after the app started: restart the TV to use it")
@@ -1062,6 +1083,17 @@ static void usb_row(void) {
           NULL, 0, "");
     s->raw = 1;
     s->off = 1;
+    set_s(dc, "__debridCacheNone", T("Debrid/TorBox cache"), T("A writable USB drive is required"), NULL, 0, "");
+    dc->raw = 1;
+    dc->off = 1;
+    set_s(&playBase[13], "__debridExpiryNone", T("Expire cached content after"),
+          T("A writable USB drive is required"), NULL, 0, "");
+    playBase[13].raw = 1;
+    playBase[13].off = 1;
+    set_act(&playBase[14], "__debridClearNone", T("Clear Debrid/TorBox cache"),
+            T("A writable USB drive is required"));
+    playBase[14].raw = 1;
+    playBase[14].off = 1;
   }
 }
 static void caps_known(const TvCaps *c, void *ud) {
@@ -1638,7 +1670,46 @@ static void on_title_warned(int yes, void *ud) {
   set_val(titleAsk.o, "title", titleAsk.dir);
   titleAsk.ok = 0;
 }
+typedef struct {
+  char key[160], driveId[96];
+} DebridConfirm;
+static DebridConfirm debridOffAsk, debridClearAsk;
+static const char *debrid_drive_id(const char *key, const char *prefix) {
+  size_t n = strlen(prefix);
+  return !strncmp(key, prefix, n) && key[n] ? key + n : NULL;
+}
+static void on_debrid_off_confirmed(int yes, void *ud) {
+  DebridConfirm *ask = ud;
+  if (!yes || !ask || !ask->key[0] || !ask->driveId[0])
+    return;
+  int cleared = hproxy_cache_clear_persistent(ask->driveId);
+  store_set(ask->key, "off");
+  S.dirty = 1;
+  if (cleared)
+    toast(T("Debrid/TorBox cache cleared"), 2500, NULL);
+  else
+    toast(T("Caching is off, but the USB cache could not be cleared"), 3000, NULL);
+}
+static void on_debrid_clear_confirmed(int yes, void *ud) {
+  DebridConfirm *ask = ud;
+  if (!yes || !ask || !ask->driveId[0])
+    return;
+  if (hproxy_cache_clear_persistent(ask->driveId))
+    toast(T("Debrid/TorBox cache cleared"), 2500, NULL);
+  else
+    toast(T("Could not clear the Debrid/TorBox cache"), 3000, NULL);
+}
 static void set_val(Setting *o, const char *v, int dir) {
+  if (!strncmp(o->k, "debridCache_", 12) && !strcmp(v, "off") && strcmp(cur_val(o), "off")) {
+    const char *id = debrid_drive_id(o->k, "debridCache_");
+    snprintf(debridOffAsk.key, sizeof debridOffAsk.key, "%s", o->k);
+    snprintf(debridOffAsk.driveId, sizeof debridOffAsk.driveId, "%s", id ? id : "");
+    confirm_show(T("Turn off and clear Debrid cache?"),
+                 T("Persistent Debrid/TorBox ranges on this USB drive will be deleted. "
+                   "Playback will continue, but those ranges may need to be downloaded again."),
+                 T("Turn off and clear"), T("Cancel"), on_debrid_off_confirmed, &debridOffAsk);
+    return;
+  }
   if (!strcmp(o->k, "bgPreview") && !strcmp(v, "title") &&
       !titleAsk.ok) { /* its cost is said before it is on: the choice stays with the viewer */
     titleAsk.o = o;
@@ -2314,6 +2385,15 @@ static int key(int k) {
       }
       if (!strcmp(op->k, "__keys")) {
         settings_open_keys();
+        return 1;
+      }
+      if (!strncmp(op->k, "__debridClear_", 14)) {
+        const char *id = debrid_drive_id(op->k, "__debridClear_");
+        snprintf(debridClearAsk.driveId, sizeof debridClearAsk.driveId, "%s", id ? id : "");
+        confirm_show(T("Clear Debrid/TorBox cache?"),
+                     T("All persistent Debrid/TorBox ranges stored on this USB drive will be removed. "
+                       "Active playback continues, but data may need to be downloaded again."),
+                     T("Clear cache"), T("Cancel"), on_debrid_clear_confirmed, &debridClearAsk);
         return 1;
       }
       if (!strcmp(op->k, "__acctswitch"))

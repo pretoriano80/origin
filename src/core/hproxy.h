@@ -7,6 +7,14 @@
 #include <stddef.h>
 /* the local address for url with reqHdrs / respHdrs ("Name: value" lines); 0 when the proxy cannot start (then url) */
 int hproxy_url(const char *url, const char *reqHdrs, const char *respHdrs, char *out, size_t cap);
+enum { HPROXY_CACHE_OFF, HPROXY_CACHE_TEMPORARY, HPROXY_CACHE_PERSISTENT };
+/* Like hproxy_url, with an optional USB-backed cache for addon-verified debrid links. cacheIdentity should be
+   stable across refreshed signed URLs when the addon supplies a content hash. */
+int hproxy_url_ex(const char *url, const char *reqHdrs, const char *respHdrs, int cacheMode,
+                  const char *cacheIdentity, char *out, size_t cap);
+void hproxy_cache_playback_end(void); /* discard the current temporary cache after the player unloads */
+int hproxy_cache_clear_persistent(const char *driveId); /* clear only this drive's app-owned Debrid cache */
+void hproxy_cache_maintenance(void); /* schedule idle-content expiration; cheap to call from the main tick */
 
 /* A file whose only sound the TV can't decode, or whose picture is Dolby Vision profile 7, converted on this device
    (libsbdts: video copied, a profile 7 picture as 8.1, the sound as Dolby Digital or as it is) and served as local HLS:

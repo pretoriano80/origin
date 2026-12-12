@@ -37,6 +37,7 @@
 #include "ui/glass.h"
 #include "core/rating.h"
 #include "core/hproxy.h"
+#include "core/usb.h"
 #include "core/addons.h"
 #include "core/subsync.h"
 #include "ui/asssubs.h"
@@ -941,6 +942,14 @@ static int meta_runtime_min(void) {
 } /* (0: the runtime is not known; an episode with none of its own is not given the series') */
 static int debrid_link(void) {
   return !P.st.p2p && P.st.debridVerified && !strncmp(P.st.url, "http", 4);
+}
+static int debrid_cache_link(void) {
+  /* Prefer the addon's explicit behaviorHints.cached flag and Origin's existing cached/pending labels. Some
+     TorBox/debrid addons omit that hint, so their addon identifier is also accepted; never infer it from a URL or
+     title, which could accidentally enable caching for an unrelated direct stream. */
+  int provider = strcasestr(P.st.addon, "debrid") || strcasestr(P.st.addon, "torbox");
+  return !P.st.p2p && (P.st.debridVerified || P.st.cache != STREAM_CACHE_UNKNOWN || provider) &&
+         !strncmp(P.st.url, "http", 4);
 }
 static int short_clip(void) {
   double d = dur();
@@ -6345,6 +6354,7 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
     hand_snap();
   if (again) {
     video_unload();
+    hproxy_cache_playback_end();
     hls_conv_stop();
     P.live = 0;
     asssubs_close();
@@ -6513,10 +6523,29 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   snprintf(P.url, sizeof P.url, "%s", s->url);
   snprintf(P.alt, sizeof P.alt, "%s", nextAlt);
   nextAlt[0] = 0;
-  if ((s->hdrs[0] || s->rhdrs[0]) && !strncmp(s->url, "http", 4)) {
-    hproxy_url(s->url, s->hdrs, s->rhdrs, P.url, sizeof P.url);
-    fprintf(stderr, "[player] the stream wants its own headers: through %s\n", P.url);
-  } /* every request for it carries them */
+  if (!strncmp(s->url, "http", 4)) {
+    int cacheMode = HPROXY_CACHE_OFF;
+    char cacheIdentity[512] = "";
+    if (debrid_cache_link()) {
+      UsbDrive d;
+      if (usb_drive(&d)) {
+        char key[128];
+        snprintf(key, sizeof key, "debridCache_%s", d.id);
+        const char *mode = store_get(key, "off");
+        cacheMode = !strcmp(mode, "temporary") ? HPROXY_CACHE_TEMPORARY
+                    : !strcmp(mode, "persistent") ? HPROXY_CACHE_PERSISTENT
+                                                    : HPROXY_CACHE_OFF;
+        /* An addon video hash is stable across refreshed signed links. Without one, the proxy hashes the full URL
+           instead, preferring a cache miss to accidentally reusing another encode of the same title. */
+        if (cacheMode && s->hash[0])
+          snprintf(cacheIdentity, sizeof cacheIdentity, "%.60s|%.76s|%.90s|%.23s|%.0f|%.220s", P.id, P.vid,
+                   s->addon, s->hash, s->size, s->filename[0] ? s->filename : s->name);
+      }
+    }
+    if ((s->hdrs[0] || s->rhdrs[0] || cacheMode) &&
+        hproxy_url_ex(s->url, s->hdrs, s->rhdrs, cacheMode, cacheIdentity, P.url, sizeof P.url))
+      fprintf(stderr, "[player] HTTP stream routed through the local proxy\n");
+  } /* custom headers and enabled debrid caching: every range request goes through the same local address */
   char info[700];
   sb_stream_info(s, info, sizeof info);
   snprintf(P.sname, sizeof P.sname, "%s", info);
@@ -6930,6 +6959,7 @@ static void close_step(void) {
   if (closeAt > 0) {
     closeAt = 0;
     video_unload();
+    hproxy_cache_playback_end();
     hls_conv_stop();
     P.live = 0;
     P.exitFade = 1;
