@@ -502,11 +502,7 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "blue", "Blue" },
                                    { "indigo", "Indigo" },
                                    { "graphite", "Graphite" } };
-#if SB_WEBOS
-#define NCAT 18 /* (and Performance) */
-#else
-#define NCAT 17
-#endif
+#define NCAT 18
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
 enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
 enum { AB_ON, AB_MODE, AB_WAIT, AB_NOLANG, AB_ORDER, AB_ADDONS, AB_N };
@@ -528,10 +524,16 @@ static Setting subsS[16];
 static Setting audS[5];
 static Setting
     lookS[13]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher row: 13) */
+enum {
 #if SB_WEBOS
-enum { PERF_CACHE, PERF_CACHE_PCT, PERF_N };
-static Setting perfS[PERF_N];
+  PERF_CACHE,
+  PERF_CACHE_PCT,
 #endif
+  PERF_DECODE,
+  PERF_GUARD,
+  PERF_N
+};
+static Setting perfS[PERF_N];
 static Setting upcomingBase; /* Upcoming episodes' row */
 static Setting videosBase; /* the Videos tab's switch */
 static Setting tabS[8]; /* (after the six switches: what a channel opens, not on a phone, and the Live TV addon, with
@@ -2054,8 +2056,11 @@ static const char *aud_sub(void) {
 #endif
   return "Interface sounds";
 }
+/* ---- Performance: the pictures' loading and, on webOS, how much of the TV's storage the cache may take ---- */
+static const Opt IMG_DECODE[] = { { "auto", "Automatic" },
+                                  { "balanced", "Balanced (2 at a time)" },
+                                  { "faster", "Faster (CPU-based limit)" } };
 #if SB_WEBOS
-/* ---- Performance: how much of the TV's storage the picture and data cache may take ---- */
 static const Opt PCACHE_MODE[] = { { "auto", "Auto (10%)" }, { "custom", "Custom" }, { "off", "Off" } };
 static const Opt PCACHE_PCT[] = { { "20", "20%" }, { "30", "30%" }, { "40", "40%" }, { "50", "50%" } };
 void settings_cache_limit(void (*apply)(int mode, int value)) {
@@ -2065,10 +2070,11 @@ void settings_cache_limit(void (*apply)(int mode, int value)) {
                                : CACHE_LIMIT_AUTO,
         atoi(store_get("persistentCachePct", "30")));
 }
-static void perf_opts(void) {
-  set_s(&perfS[PERF_CACHE], "persistentCache", "Persistent Cache",
-        "Auto uses 10% of the available storage, Custom your own share. Off keeps nothing on the TV", PCACHE_MODE, 3,
+static void perf_cache_opts(void) {
+  set_s(&perfS[PERF_CACHE], "persistentCache", T("Persistent Cache"),
+        T("Auto uses 10% of the available storage, Custom your own share. Off keeps nothing on the TV"), PCACHE_MODE, 3,
         "auto");
+  perfS[PERF_CACHE].raw = 1; /* (perf_tick writes its words with numbers in them) */
   set_s(&perfS[PERF_CACHE_PCT], "persistentCachePct", "Custom percentage",
         "Percentage of available storage for persistent cache. Minimum 150 MB free is kept.", PCACHE_PCT, 4, "30");
   perfS[PERF_CACHE_PCT].sub = 1;
@@ -2110,10 +2116,21 @@ static void perf_tick(void) { /* the row's words: how much is kept, of how much 
   }
 }
 #endif
-static void build(void) {
+static void perf_opts(void) {
 #if SB_WEBOS
-  perf_opts();
+  perf_cache_opts();
 #endif
+  set_s(&perfS[PERF_DECODE], "imgDecode", "Image decoder concurrency",
+        "Automatic keeps the device safeguards. Balanced limits decoding to two images. "
+        "Faster uses the normal CPU-based limit. Restart Origin to apply.",
+        IMG_DECODE, 3, "auto");
+  set_s(&perfS[PERF_GUARD], "imgMemoryGuard", "Decoded image memory guard",
+        "Keeps speculative decoded images waiting for upload near a 96 MiB target. "
+        "Restart Origin to apply.",
+        OO, 2, "true");
+}
+static void build(void) {
+  perf_opts();
   set_s(&playBase[15], "preserveAddonOrder", "Preserve addon order",
         "Keep each addon's order when browsing sources manually", OO, 2, "false");
   set_s(&playBase[0], "seekStep", "Seek step", form_touch() ? "" : "How far Left / Right jumps in the player", SEEK, 5,
@@ -2401,9 +2418,7 @@ static void build(void) {
     { "Screens", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
     { "Account and system", "Account", "set_acct", "Stremio or Nuvio, and your profiles", NULL, profS, nprof, 0 },
     { "Account and system", "Addons", "set_addon", "", NULL, addonS, na, 0 },
-#if SB_WEBOS
-    { "Account and system", "Performance", "p_speed", "Persistent cache and memory use", NULL, perfS, PERF_N, 0 },
-#endif
+    { "Account and system", "Performance", "p_speed", "Image loading and memory use", NULL, perfS, PERF_N, 0 },
     { "Account and system", "Keys", "set_keys", "Titles in your language, ratings and reviews", "keys", keyS, nk, 0 },
     { "Account and system", "About", "info", "Version, updates, logs and support", "about", supS, nab, 0 },
     { "", "Log out", "set_out", "", NULL, acctS, 1, 1 }
@@ -3109,10 +3124,8 @@ static float right_w(const Setting *o,
 #define DS_LH 32.0f
 /* the words under a row: only About's rows and the best stream's (its connection measured) keep them */
 static int keep_ds(const Setting *o) {
-#if SB_WEBOS
   if (o >= perfS && o < perfS + PERF_N)
     return 1;
-#endif
   if (o >= searchS && o < searchS + nsearch)
     return 1;
   return (o >= supS && o < supS + sizeof supS / sizeof *supS) || (o >= homeS && o < homeS + rowsPg[ROWS_HOME].n) ||

@@ -17,6 +17,10 @@ static int fake_clock(clockid_t c, struct timespec *t) {
 #undef clock_gettime
 
 /* ---- what stands in ---- */
+const char *store_get(const char *k, const char *d) {
+  (void)k;
+  return d;
+}
 static unsigned char *png;
 static int pngLen;
 static _Atomic int netStatus, asked; /* 200: the picture; anything else: that status and no body */

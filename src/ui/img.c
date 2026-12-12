@@ -294,7 +294,41 @@ static double mono_s(void);
    its pixels and never showed: a backdrop waiting for one never changed again) */
 static Img *doneHead;
 static int dn;
-static long dnBytes, dnPeak; /* pixels decoded and waiting for upload (a worker pause above a cap was tried: no effect on the memory peaks, dropped) */
+static long dnBytes, dnPeak; /* pixels decoded and waiting for upload */
+#ifndef SB_DONE_TARGET_MB
+#define SB_DONE_TARGET_MB 96 /* discard obsolete speculative decoded results before they consume hundreds of MB */
+#endif
+static int doneGuard = 1; /* enabled by default; the performance setting can turn it off */
+static void done_trim(void) { /* under mu: discard oldest class-1 speculative results only */
+  if (!doneGuard)
+    return;
+  long target = (long)SB_DONE_TARGET_MB * 1024L * 1024L;
+  while (dnBytes > target) {
+    Img **victim = NULL;
+    unsigned oldest = 0;
+    for (Img **p = &doneHead; *p; p = &(*p)->dnext) {
+      Img *d = *p;
+      if (q_class(d) != 1 || !d->px)
+        continue; /* visible, pinned, ahead/urgent, or otherwise protected */
+      if (!victim || (int)(d->seq - oldest) < 0) {
+        victim = p;
+        oldest = d->seq;
+      }
+    }
+    if (!victim)
+      break; /* protected results can exceed the target; do not sacrifice them */
+    Img *d = *victim;
+    *victim = d->dnext;
+    d->dnext = NULL;
+    d->inDone = 0;
+    dn--;
+    dnBytes -= d->pbytes;
+    free(d->px);
+    d->px = NULL;
+    d->pbytes = 0;
+    d->state = 5; /* deferred: a later request can enqueue it again */
+  }
+}
 static void done_push(Img *im) {
   if (im->inDone)
     return;
@@ -307,6 +341,7 @@ static void done_push(Img *im) {
   dnBytes += im->pbytes;
   if (dnBytes > dnPeak)
     dnPeak = dnBytes;
+  done_trim();
 } /* under mu; never twice (it would point to itself and the list never end) */
 static Img *done_pop(void) { /* the order of the loading: a backdrop, what is on screen (in its order), title art, the rest */
   Img **pp = &doneHead;
@@ -952,12 +987,18 @@ int img_init(const char *dir) {
   long nc = sysconf(_SC_NPROCESSORS_ONLN);
   if (nc >= 4 && (mb <= 0 || mb >= 1500))
     decMax = nc > 5 ? 4 : (int)nc - 1;
-  if (mb > 0 && mb <= 2048 && decMax > 2)
+  /* Settings > Performance > Image decoder concurrency: Automatic keeps the 2 GB rule, Balanced is two at most, Faster
+     drops the 2 GB rule only */
+  const char *dec = store_get("imgDecode", "auto");
+  if (strcmp(dec, "faster") && mb > 0 && mb <= 2048 && decMax > 2)
     decMax = 2; /* 3 decoders on a quad-core 2 GB stick compete with the drawing thread: two at most */
 #if SB_WINDOWED
   if (nc > 6)
     decMax = nc - 2 > 8 ? 8 : (int)nc - 2; /* a desktop CPU: every core but the drawing's and the system's, up to 8 */
 #endif
+  if (!strcmp(dec, "balanced") && decMax > 2)
+    decMax = 2;
+  doneGuard = strcmp(store_get("imgMemoryGuard", "true"), "false") != 0;
   int n = mb > 0 && mb < 1200 ? 6 : WORKERS_MAX;
   int started = 0;
   for (int i = 0; i < n; i++) {
@@ -967,7 +1008,8 @@ int img_init(const char *dir) {
       started++;
     }
   }
-  fprintf(stderr, "[img] %d of %d workers, %d decoding at once\n", started, n, decMax);
+  fprintf(stderr, "[img] %d of %d workers, %d decoding at once, decoded queue guard %s\n", started, n, decMax,
+          doneGuard ? "on" : "off");
   if (!started)
     return 0;
   pthread_t et; /* the one encoder (compressed copies of what was shown) */
