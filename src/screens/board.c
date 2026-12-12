@@ -3715,8 +3715,8 @@ static int board_key(Board *b, int k) {
     if (cat_filter_mode(b) == 2 && r->col <= 0 && !app_key_held())
       cat_panel_open(b); /* the docked filter panel takes Left before the upstream top-navigation shortcut */
     else if (r->col <= 0 && !app_key_held() &&
-             (b->kind == 0 || (b->kind == 1 && (b->dtype == 1 || b->dtype == 2))))
-      topnav_focus(); /* Home, Shows, Movies: past the first card, the menu, from any row (a held Left stops there) */
+             (b->kind == 1 && (b->dtype == 1 || b->dtype == 2)))
+      topnav_focus(); /* Shows, Movies: past the first card, the menu, from any row (a held Left stops there) */
     else
       move_h(b, -1);
   } else if (k == K_DOWN) {
