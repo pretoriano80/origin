@@ -973,7 +973,6 @@ static void bill_fill(Board *b, int first, int pg) {
     b->feat[b->nfeat++] = l.items[i];
   itemlist_clear(&l);
   b->recsVer = recs_version();
-  int was = b->bill;
   b->bill = b->nfeat > 0;
   if (!b->bill) {
     b->featOn = 0;
@@ -983,8 +982,10 @@ static void bill_fill(Board *b, int first, int pg) {
     b->featIdx = 0;
   for (int i = 0; i < NFEAT; i++)
     tween_set(&b->dotW[i], i == b->featIdx ? 34 : 10);
-  if ((first || !was) && b->cine)
-    b->featOn = 1; /* Home opens on its billboard */
+  /* Only the first build may choose the initial focus. A later refresh must not
+     steal focus from a row the user is already browsing. */
+  if (first && b->cine)
+    b->featOn = 1;
 }
 /* ---- the Anime tab (dtype 4): the rows are planned by core/anime_page.c from AniList and the taste; this is only the
    board's side: Continue Watching of anime, the rows made and asked near the focus, the lists cleaned as they come ----
@@ -1719,7 +1720,7 @@ static void build_catalog_rows_in(Board *b, int disc, int keep) {
   b->winRow = -1;
   if (!disc) {
     b->cine = b->kind == 0 && strcmp(store_get("homeLayout", "cinematic"), "classic");
-    bill_fill(b, !keep, 0);
+    bill_fill(b, !keep && !hadN, 0);
     board_cw_row(b);
     home_recs_rows(b);
   }
