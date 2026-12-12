@@ -175,6 +175,7 @@ static CIx *cix;
 static unsigned cixCap, cixN, cixUsed; /* slots, live entries, live + deleted */
 static pthread_mutex_t cixMu = PTHREAD_MUTEX_INITIALIZER;
 static volatile int cixReady; /* the scan at start is done */
+static int cacheLimitMode = CACHE_LIMIT_FIXED, cacheLimitValue = 80;
 static void cache_hash(const char *key, unsigned long long *h1, unsigned *h2) {
   unsigned long long a = 1469598103934665603ULL;
   unsigned b = 2166136261u;
@@ -269,6 +270,8 @@ static long cix_get(unsigned long long h1, unsigned h2) {
   return r;
 }
 int cache_known(const char *key, long maxAge) {
+  if (__atomic_load_n(&cacheLimitMode, __ATOMIC_RELAXED) == CACHE_LIMIT_OFF)
+    return 0;
   if (!cixReady)
     return 0;
   unsigned long long h1;
@@ -276,6 +279,9 @@ int cache_known(const char *key, long maxAge) {
   cache_hash(key, &h1, &h2);
   long mt = cix_get(h1, h2);
   return mt > 0 && !(maxAge > 0 && (long)time(NULL) - mt > maxAge);
+}
+int cache_persistent_enabled(void) {
+  return __atomic_load_n(&cacheLimitMode, __ATOMIC_RELAXED) != CACHE_LIMIT_OFF;
 }
 
 /* cache files are written on a thread of their own: a disk write in the middle of a frame was a long frame on the TV
@@ -294,14 +300,15 @@ static CW *cwHead, *cwTail;
 static pthread_mutex_t cwMu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cwCv = PTHREAD_COND_INITIALIZER;
 static int cwThread;
-static long capBytes, keptBytes = -1;
-static long free_bytes(void);
-static long eff_cap(long long kept);
-static long prune_dir(long cap, int index);
+static long long capBytes, keptBytes = -1;
+static long long free_bytes(void);
+static long long eff_cap(long long kept);
+static long long eff_cap_with_free(long long kept, long long fr);
+static long prune_dir(long long cap, int index);
 /* the writer thread's view of the free space: looked at every 10 s at most (a statvfs each write would be a waste) */
-static long cwFree = -1, cwWritten;
+static long long cwFree = -1, cwWritten, cwPendingBytes;
 static time_t cwFreeAt;
-static long cw_free(int force) {
+static long long cw_free(int force) {
   time_t now = time(NULL);
   if (force || now - cwFreeAt >= 10 || cwWritten > 16L * 1024 * 1024) {
     cwFree = free_bytes();
@@ -326,7 +333,9 @@ static void cw_prune(void) {
 }
 /* below the floor: the cache gives way first (it may be what filled the disk); still below: the copy is not written */
 static int cw_full(size_t len) {
-  long fr = cw_free(0);
+  if (__atomic_load_n(&cacheLimitMode, __ATOMIC_RELAXED) == CACHE_LIMIT_OFF)
+    return 1;
+  long long fr = cw_free(0);
   if (fr < 0 || (long long)fr - (long long)len >= FLOOR_BYTES)
     return 0;
   cw_prune();
@@ -337,7 +346,7 @@ static int cw_full(size_t len) {
   time_t now = time(NULL);
   if (now - logAt >= 60) {
     logAt = now;
-    fprintf(stderr, "[cache] disk nearly full (%ld MB free): not writing\n", fr / (1024 * 1024));
+    fprintf(stderr, "[cache] disk nearly full (%lld MB free): not writing\n", fr / (1024 * 1024));
   }
   return 1;
 }
@@ -346,17 +355,16 @@ static int cw_full(size_t len) {
 static void cw_wrote(size_t len) {
   if (__atomic_load_n(&keptBytes, __ATOMIC_RELAXED) < 0)
     return; /* the prune at start has not finished: it will see this file */
-  long long kept = __atomic_add_fetch(&keptBytes, (long)len, __ATOMIC_RELAXED);
-  cwWritten += (long)len;
-  long fr = cw_free(0);
+  long long kept = __atomic_add_fetch(&keptBytes, (long long)len, __ATOMIC_RELAXED);
+  cwWritten += (long long)len;
+  long long fr = cw_free(0);
   if (fr >= 0 && cwWritten > 0) {
-    fr -= (long)len; /* (a number from before this file; a fresh one, cwWritten 0, already has it) */
+    fr -= (long long)len;
     cwFree = fr;
   }
-  long long cap = capBytes;
-  if (fr >= 0 && kept + fr - FLOOR_BYTES < cap)
-    cap = kept + fr - FLOOR_BYTES;
-  if (kept > (cap < 0 ? 0 : cap))
+  long long cap = eff_cap_with_free(kept, fr);
+  __atomic_store_n(&capBytes, cap, __ATOMIC_RELAXED);
+  if (kept > cap)
     cw_prune();
 }
 static volatile int roomDone;
@@ -372,28 +380,47 @@ static void *cw_run(void *a) {
     if (!cwHead)
       cwTail = NULL;
     pthread_mutex_unlock(&cwMu);
-    if (w->ix < 0) { /* cache_room_start: every cache file goes (here, so that no write runs beside it) */
+    if (w->ix == -1) { /* cache_room_start: every cache file goes */
       long total = prune_dir(0, 0);
       __atomic_store_n(&keptBytes, total, __ATOMIC_RELAXED);
-      long fr = cw_free(1);
-      fprintf(stderr, "[cache] emptied for an update: %ld MB free\n", fr < 0 ? -1L : fr / (1024 * 1024));
+      long long fr = cw_free(1);
+      fprintf(stderr, "[cache] emptied for an update: %lld MB free\n", fr < 0 ? -1LL : fr / (1024 * 1024));
       __atomic_store_n(&roomDone, 1, __ATOMIC_RELEASE);
-    } else if (w->ix && cw_full(w->len)) { /* no room: the copy is not written */
-      cix_del(w->h1, w->h2);
+    } else if (w->ix == -3) { /* Persistent Cache was switched Off */
+      long total = prune_dir(0, 0);
+      __atomic_store_n(&keptBytes, total, __ATOMIC_RELAXED);
+      fprintf(stderr, "[cache] persistent cache disabled and cleared\n");
+    } else if (w->ix == -2) { /* a changed Performance setting: apply the new limit */
+      long total = prune_dir(-1, 0);
+      __atomic_store_n(&keptBytes, total, __ATOMIC_RELAXED);
+      cw_free(1);
+    } else if (w->ix > 0 && cw_full(w->len)) {
+      /* no room or cache disabled: don't persist this copy */
     } else if (!write_all(w->path, w->data, w->len)) {
-      if (w->ix)
-        cix_del(w->h1, w->h2);
-    } else if (w->ix) {
+      /* failed writes are not indexed */
+    } else if (w->ix > 0) {
+      cix_put(w->h1, w->h2, (long)time(NULL));
       cw_wrote(w->len);
     }
+    pthread_mutex_lock(&cwMu);
+    if (w->ix > 0 && cwPendingBytes >= (long long)w->len)
+      cwPendingBytes -= (long long)w->len;
+    pthread_mutex_unlock(&cwMu);
     free(w->data);
     free(w);
   }
   return NULL;
 }
+#define CW_CACHE_QUEUE_MAX (8LL * 1024 * 1024)
 static void write_later_x(const char *path, unsigned char *own, size_t len, int ix, unsigned long long h1,
                           unsigned h2) {
-  CW *w = malloc(sizeof *w); /* (own: malloc'd, taken) */
+  CW *w = malloc(sizeof *w);
+  if (!w) {
+    if (!ix)
+      write_all(path, own, len); /* state files are more important than a cache copy */
+    free(own);
+    return;
+  }
   w->ix = ix;
   w->h1 = h1;
   w->h2 = h2;
@@ -402,6 +429,12 @@ static void write_later_x(const char *path, unsigned char *own, size_t len, int 
   w->len = len;
   w->next = NULL;
   pthread_mutex_lock(&cwMu);
+  if (ix > 0 && ((long long)len > CW_CACHE_QUEUE_MAX || cwPendingBytes > CW_CACHE_QUEUE_MAX - (long long)len)) {
+    pthread_mutex_unlock(&cwMu);
+    free(w->data);
+    free(w); /* cache writes are optional; bound their queued RAM use */
+    return;
+  }
   if (!cwThread) {
     pthread_t t;
     if (pthread_create(&t, NULL, cw_run, NULL) == 0) {
@@ -411,12 +444,18 @@ static void write_later_x(const char *path, unsigned char *own, size_t len, int 
   }
   if (!cwThread) {
     pthread_mutex_unlock(&cwMu);
-    if (!write_all(w->path, w->data, w->len) && ix)
+    if (!write_all(w->path, w->data, w->len) && ix > 0)
       cix_del(h1, h2);
+    else if (ix > 0) {
+      cix_put(h1, h2, (long)time(NULL));
+      cw_wrote(w->len);
+    }
     free(w->data);
     free(w);
     return;
   }
+  if (ix > 0)
+    cwPendingBytes += (long long)len;
   if (cwTail)
     cwTail->next = w;
   else
@@ -430,6 +469,8 @@ static void write_later(const char *path, unsigned char *own, size_t len) {
 }
 static void cache_path(const char *key, char *out, size_t cap);
 void cache_write(const char *key, const unsigned char *data, size_t len) {
+  if (__atomic_load_n(&cacheLimitMode, __ATOMIC_RELAXED) == CACHE_LIMIT_OFF)
+    return;
   char p[1200];
   cache_path(key, p, sizeof p);
   unsigned char *c = malloc(len ? len : 1);
@@ -439,7 +480,6 @@ void cache_write(const char *key, const unsigned char *data, size_t len) {
   unsigned long long h1;
   unsigned h2;
   cache_hash(key, &h1, &h2);
-  cix_put(h1, h2, (long)time(NULL)); /* (the file will be there: asked about at once) */
   write_later_x(p, c, len, 1, h1, h2);
 }
 void store_flush(void) {
@@ -568,6 +608,8 @@ static void cache_path(const char *key, char *out, size_t cap) {
   snprintf(out, cap, "%s/cache/%016llx%08x", dir, h1, h2);
 }
 unsigned char *cache_read(const char *key, long maxAge, size_t *len) {
+  if (__atomic_load_n(&cacheLimitMode, __ATOMIC_RELAXED) == CACHE_LIMIT_OFF)
+    return NULL;
   char p[1200];
   cache_path(key, p, sizeof p);
   struct stat st;
@@ -584,10 +626,15 @@ unsigned char *cache_read(const char *key, long maxAge, size_t *len) {
   if (maxAge > 0 && time(NULL) - st.st_mtime > maxAge)
     return NULL;
   unsigned char *b = (unsigned char *)read_all(p, len);
+#if SB_WEBOS
+  /* The app-data filesystem is mounted relatime on webOS. Let the kernel update atime
+     coarsely instead of forcing an eMMC metadata write on every cache hit. */
+#else
   if (b) {
     struct timespec ts[2] = { { 0, UTIME_NOW }, { 0, UTIME_OMIT } };
     utimensat(AT_FDCWD, p, ts, 0);
-  } /* last used: the access time (the change time says how fresh it is) */
+  }
+#endif
   return b;
 }
 /* the cache folder is kept under a cap, the least recently used files going first (the TV's app partition has
@@ -602,28 +649,58 @@ static int cent_cmp(const void *a, const void *b) {
   time_t x = ((const CEnt *)a)->at, y = ((const CEnt *)b)->at;
   return x < y ? -1 : x > y;
 }
-long cache_cap_bytes(void) {
-  return capBytes;
+long long cache_cap_bytes(void) {
+  return __atomic_load_n(&capBytes, __ATOMIC_RELAXED);
 }
-long cache_kept_bytes(void) {
+long long cache_kept_bytes(void) {
   return __atomic_load_n(&keptBytes, __ATOMIC_RELAXED);
 }
-static long free_bytes(void) {
+static long long free_bytes(void) {
   struct statvfs sv;
   if (statvfs(dir, &sv))
     return -1;
-  unsigned long long b = (unsigned long long)sv.f_bavail * sv.f_frsize;
-  return b > (1ULL << 30) ? 1L << 30 : (long)b; /* (long is 32 bits on the TV and on Windows: 1 GB is room enough) */
+  unsigned long long b = (unsigned long long)sv.f_bavail * (unsigned long long)sv.f_frsize;
+  return b > 0x7fffffffffffffffULL ? 0x7fffffffffffffffLL : (long long)b;
 }
-/* the cap in force: the set cap, lowered so that the free space stays above the floor */
-static long eff_cap(long long kept) {
-  long long cap = capBytes, fr = free_bytes();
-  if (fr >= 0) {
-    long long room = kept + fr - FLOOR_BYTES;
-    if (room < cap)
-      cap = room;
+static long long eff_cap_with_free(long long kept, long long fr) {
+  int mode = __atomic_load_n(&cacheLimitMode, __ATOMIC_RELAXED);
+  int value = __atomic_load_n(&cacheLimitValue, __ATOMIC_RELAXED);
+  if (mode == CACHE_LIMIT_OFF)
+    return 0;
+  if (fr < 0)
+    return __atomic_load_n(&capBytes, __ATOMIC_RELAXED);
+  long long room = kept + fr - FLOOR_BYTES;
+  if (room < 0)
+    room = 0;
+  if (mode == CACHE_LIMIT_FIXED) {
+    long long cap = (long long)value * 1024 * 1024;
+    return room < cap ? room : cap;
   }
-  return cap < 0 ? 0 : (long)cap;
+  int pct = mode == CACHE_LIMIT_AUTO ? 10 : value;
+  if (pct < 20 || pct > 50 || pct % 10)
+    pct = 30;
+  return room * pct / 100;
+}
+static long long eff_cap(long long kept) {
+  return eff_cap_with_free(kept, free_bytes());
+}
+static void cache_clear_aux_dir(const char *name) {
+  char d[1200];
+  snprintf(d, sizeof d, "%s/cache/%s", dir, name);
+  DIR *dd = opendir(d);
+  if (!dd)
+    return;
+  struct dirent *de;
+  while ((de = readdir(dd))) {
+    if (de->d_name[0] == '.')
+      continue;
+    char p[1400];
+    struct stat st;
+    snprintf(p, sizeof p, "%s/%s", d, de->d_name);
+    if (!stat(p, &st) && S_ISREG(st.st_mode))
+      remove(p);
+  }
+  closedir(dd);
 }
 static int cent_key(const char *name, unsigned long long *h1, unsigned *h2) {
   if (strlen(name) != 24 || strchr(name, '.'))
@@ -640,7 +717,7 @@ static int cent_key(const char *name, unsigned long long *h1, unsigned *h2) {
 /* scans the cache folder (top level, files only); cap < 0: the cap in force; over cap: the least recently used go until
    3/4 of cap is left. index 1: fills the index with what is kept; 0: takes the removed files out of it. Returns the
    size kept. */
-static long prune_dir(long cap, int index) {
+static long prune_dir(long long cap, int index) {
   char d[1100];
   snprintf(d, sizeof d, "%s/cache", dir);
   DIR *dd = opendir(d);
@@ -672,6 +749,7 @@ static long prune_dir(long cap, int index) {
   closedir(dd);
   if (cap < 0)
     cap = eff_cap(total); /* (the cap in force, from the size just found) */
+  __atomic_store_n(&capBytes, cap, __ATOMIC_RELAXED);
   if (total > cap) {
     qsort(e, n, sizeof *e, cent_cmp);
     long long goal = (long long)cap * 3 / 4;
@@ -689,9 +767,13 @@ static long prune_dir(long cap, int index) {
           cix_del(h1, h2);
       }
     }
-    long fr = free_bytes();
-    fprintf(stderr, "[cache] %d files removed, %ld KB kept (cap %ld MB, %ld MB free)\n", del, (long)(total / 1024),
-            cap / (1024 * 1024), fr < 0 ? -1L : fr / (1024 * 1024));
+    long long fr = free_bytes();
+    fprintf(stderr, "[cache] %d files removed, %lld KB kept (cap %lld MB, %lld MB free)\n", del, total / 1024,
+            cap / (1024 * 1024), fr < 0 ? -1LL : fr / (1024 * 1024));
+  }
+  if (cap == 0) {
+    cache_clear_aux_dir("loc");
+    cache_clear_aux_dir("pg");
   }
   if (index) {
     /* the index from what the scan found and kept (no file I/O here, the lock is short) */
@@ -714,14 +796,61 @@ static void *prune_run(void *a) {
   cixReady = 1;
   return NULL;
 }
-void cache_prune_start(int capMb) {
-  capBytes = (long)capMb * 1024 * 1024;
+static void queue_cache_prune(int empty) {
+  CW *w = calloc(1, sizeof *w);
+  if (!w)
+    return; /* the next normal prune will apply the new cap */
+  w->ix = empty ? -3 : -2;
+  pthread_mutex_lock(&cwMu);
+  if (!cwThread) {
+    pthread_t t;
+    if (pthread_create(&t, NULL, cw_run, NULL) == 0) {
+      pthread_detach(t);
+      cwThread = 1;
+    }
+  }
+  if (!cwThread) {
+    pthread_mutex_unlock(&cwMu);
+    free(w);
+    long total = prune_dir(empty ? 0 : -1, 0);
+    __atomic_store_n(&keptBytes, total, __ATOMIC_RELAXED);
+    return;
+  }
+  if (cwTail)
+    cwTail->next = w;
+  else
+    cwHead = w;
+  cwTail = w;
+  pthread_cond_signal(&cwCv);
+  pthread_mutex_unlock(&cwMu);
+}
+void cache_prune_configure(int mode, int value) {
+  if (mode < CACHE_LIMIT_FIXED || mode > CACHE_LIMIT_OFF)
+    mode = CACHE_LIMIT_AUTO;
+  if (mode == CACHE_LIMIT_CUSTOM && (value < 20 || value > 50 || value % 10))
+    value = 30;
+  __atomic_store_n(&cacheLimitValue, value, __ATOMIC_RELAXED);
+  __atomic_store_n(&cacheLimitMode, mode, __ATOMIC_RELEASE);
+  long long kept = __atomic_load_n(&keptBytes, __ATOMIC_RELAXED);
+  if (kept < 0)
+    kept = 0;
+  __atomic_store_n(&capBytes, eff_cap(kept), __ATOMIC_RELAXED);
+  queue_cache_prune(mode == CACHE_LIMIT_OFF);
+}
+void cache_prune_start(int mode, int value) {
+  if (mode < CACHE_LIMIT_FIXED || mode > CACHE_LIMIT_OFF)
+    mode = CACHE_LIMIT_AUTO;
+  if (mode == CACHE_LIMIT_CUSTOM && (value < 20 || value > 50 || value % 10))
+    value = 30;
+  __atomic_store_n(&cacheLimitValue, value, __ATOMIC_RELAXED);
+  __atomic_store_n(&cacheLimitMode, mode, __ATOMIC_RELEASE);
+  __atomic_store_n(&capBytes, eff_cap(0), __ATOMIC_RELAXED);
   pthread_t t;
   if (!pthread_create(&t, NULL, prune_run, NULL))
     pthread_detach(t);
 }
 int cache_room_start(long needBytes) {
-  long fr = free_bytes();
+  long long fr = free_bytes();
   if (fr < 0 || fr >= needBytes)
     return 1;
   CW *w = calloc(1, sizeof *w);
@@ -755,6 +884,8 @@ int cache_room_done(void) {
   return __atomic_load_n(&roomDone, __ATOMIC_ACQUIRE);
 }
 int cache_file(const char *key, long maxAge, char *p, size_t cap) {
+  if (__atomic_load_n(&cacheLimitMode, __ATOMIC_RELAXED) == CACHE_LIMIT_OFF)
+    return 0;
   cache_path(key, p, cap);
   struct stat st;
   {

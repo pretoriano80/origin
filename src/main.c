@@ -849,7 +849,18 @@ int main(int argc, char **argv) {
   char p[1100];
   snprintf(p, sizeof p, "%s/cacert.pem", plat_asset_dir());
   net_init(p);
-  cache_prune_start(SB_CACHE_MB);
+#if SB_WEBOS
+  {
+    const char *mode = store_get("persistentCache", "auto");
+    int cacheMode = !strcmp(mode, "off") ? CACHE_LIMIT_OFF
+                    : !strcmp(mode, "custom") ? CACHE_LIMIT_CUSTOM
+                                               : CACHE_LIMIT_AUTO;
+    int cachePct = atoi(store_get("persistentCachePct", "30"));
+    cache_prune_start(cacheMode, cachePct);
+  }
+#else
+  cache_prune_start(CACHE_LIMIT_FIXED, SB_CACHE_MB);
+#endif
   snprintf(p, sizeof p, "%s/cache", store_data_dir());
   img_init(p);
   if (form_touch())

@@ -528,7 +528,7 @@ static void prune(void) { /* keep the folder small: the oldest out past 800 titl
 static void run(Job *j) {
   char path[1400];
   snprintf(path, sizeof path, "%s/%s_%s.json", locDir, j->lang, j->id);
-  char *t = read_file(path, NULL);
+  char *t = cache_persistent_enabled() ? read_file(path, NULL) : NULL;
   cJSON *c = t ? cJSON_Parse(t) : NULL;
   free(t);
   const cJSON *cv0 = js_obj(c, "v");
@@ -557,11 +557,11 @@ static void run(Job *j) {
   cJSON_AddItemToObject(o, "v", v);
   char *s = cJSON_PrintUnformatted(o);
   cJSON_Delete(o);
-  if (s) {
+  if (s && cache_persistent_enabled()) {
     mkdir(locDir, 0755);
     write_file(path, s, strlen(s));
-    free(s);
   }
+  free(s);
   if (rand() % 20 == 0)
     prune();
 }

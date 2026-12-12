@@ -270,7 +270,11 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "blue", "Blue" },
                                    { "indigo", "Indigo" },
                                    { "graphite", "Graphite" } };
+#if SB_WEBOS
+#define NCAT 14
+#else
 #define NCAT 13
+#endif
 #define MAXROWS 48
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
 enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB_N };
@@ -279,6 +283,9 @@ static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 static Setting playBase[12], playS[12], subsS[10], audS[4], lookS[9], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
     profS[4];
+#if SB_WEBOS
+static Setting perfS[2];
+#endif
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
 static Cat cats[NCAT];
@@ -1063,6 +1070,48 @@ static void caps_known(const TvCaps *c, void *ud) {
   play_layout();
   S.dirty = 1;
 }
+#if SB_WEBOS
+static const Opt PCACHE_MODE[] = { { "auto", "Auto (10%)" }, { "custom", "Custom" }, { "off", "Off" } };
+static const Opt PCACHE_PCT[] = { { "20", "20%" }, { "30", "30%" }, { "40", "40%" }, { "50", "50%" } };
+static void persistent_cache_changed(void) {
+  const char *mode = store_get("persistentCache", "auto");
+  int m = !strcmp(mode, "off") ? CACHE_LIMIT_OFF
+          : !strcmp(mode, "custom") ? CACHE_LIMIT_CUSTOM
+                                     : CACHE_LIMIT_AUTO;
+  int pct = atoi(store_get("persistentCachePct", "30"));
+  cache_prune_configure(m, pct);
+  int off = m != CACHE_LIMIT_CUSTOM;
+  if (perfS[1].off != off) {
+    perfS[1].off = off;
+    S.dirty = 1;
+  }
+}
+static void persistent_cache_stats(void) {
+  static Uint32 checked;
+  Uint32 now = SDL_GetTicks();
+  if (now - checked < 1500)
+    return;
+  checked = now;
+  const char *mode = store_get("persistentCache", "auto");
+  long long kept = cache_kept_bytes(), cap = cache_cap_bytes();
+  char d[320];
+  if (!strcmp(mode, "off"))
+    snprintf(d, sizeof d, "%s", kept == 0 ? "Persistent cache is off. RAM image caching is unaffected."
+                                           : "Persistent cache is off. Clearing stored cache files…");
+  else if (kept < 0 || cap <= 0)
+    snprintf(d, sizeof d, "Calculating the available storage and cache limit…");
+  else
+    snprintf(d, sizeof d, "Managed cache: %lld MB of %lld MB. %s",
+             (kept + 524288) / 1048576, (cap + 524288) / 1048576,
+             !strcmp(mode, "custom") ? "Custom percentage of available storage, keeping at least 150 MB free."
+                                      : "Auto uses 10% of available storage, keeping at least 150 MB free.");
+  if (strcmp(perfS[0].ds, d)) {
+    snprintf(perfS[0].ds, sizeof perfS[0].ds, "%s", d);
+    S.dirty = 1;
+  }
+}
+#endif
+
 static void build(void) {
   set_s(&playBase[0], "seekStep", "Seek step", "How far Left / Right jumps in the player", SEEK, 5, "10");
   set_s(&playBase[1], "bingeWatch", "Auto-play next episode", "When an episode ends, the next one starts", OO, 2,
@@ -1221,6 +1270,15 @@ static void build(void) {
           "Off: straight into the last profile", OO, 2, "true");
   }
   int nab = about_opts();
+#if SB_WEBOS
+  set_s(&perfS[0], "persistentCache", "Persistent Cache",
+        "Auto uses 10% of available storage. Custom lets you choose 20–50%. Off disables persistent caching.",
+        PCACHE_MODE, 3, "auto");
+  set_s(&perfS[1], "persistentCachePct", "Custom percentage",
+        "Percentage of available storage reserved for the persistent cache. Only used in Custom mode.",
+        PCACHE_PCT, 4, "30");
+  perfS[1].off = strcmp(store_get("persistentCache", "auto"), "custom") != 0;
+#endif
   /* grouped by task: what you watch, what the screens look like, account and system; Log out on its own, last */
   Cat c[NCAT] = {
     { "Watch", "Preferences", "g_heart", "Audio, subtitles, resolution, source quality", NULL, prefS, PB_N,
@@ -1234,6 +1292,9 @@ static void build(void) {
     { "Screens", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
     { "Account and system", "Account", "set_acct", "Stremio or Nuvio, and your profiles", NULL, profS, nprof, 0 },
     { "Account and system", "Addons", "set_addon", "", NULL, addonS, na, 0 },
+#if SB_WEBOS
+    { "Account and system", "Performance", "p_speed", "Persistent cache and memory use", NULL, perfS, 2, 0 },
+#endif
     { "Account and system", "Keys", "set_keys", "Titles in your language, ratings and reviews", "keys", keyS, nk, 0 },
     { "Account and system", "About", "info", "Version, updates, logs and support", "about", supS, nab, 0 },
     { "", "Log out", "set_out", "", NULL, acctS, 1, 1 }
@@ -1475,6 +1536,10 @@ int settings_apply_pref(const char *k, const char *v) {
   }
   store_set(k, v);
   S.dirty = 1;
+#if SB_WEBOS
+  if (!strcmp(k, "persistentCache") || !strcmp(k, "persistentCachePct"))
+    persistent_cache_changed();
+#endif
 #if SB_WINDOWED
   if (!strcmp(k, "uiScale")) {
     gfx_set_ui_zoom(atoi(v) / 100.0f); /* the canvas again, as a window resize does */
@@ -1519,6 +1584,9 @@ static void ab_tick(void) {
     }
   }
   best_tick();
+#if SB_WEBOS
+  persistent_cache_stats();
+#endif
   if (rank_refresh()) { /* (a setting changed from elsewhere: the casting, the Audio page) */
     play_layout();
     S.dirty = 1;
@@ -1615,8 +1683,13 @@ static void set_val(Setting *o, const char *v, int dir) {
     }
     return;
   } /* the same place, in the new language */
+  int changed = strcmp(store_get(o->k, o->d ? o->d : ""), v) != 0;
   store_set(o->k, v);
   S.dirty = 1;
+#if SB_WEBOS
+  if (changed && (!strcmp(o->k, "persistentCache") || !strcmp(o->k, "persistentCachePct")))
+    persistent_cache_changed();
+#endif
   if (!strcmp(o->k, "catalogueTab"))
     catalogue_tab_changed();
   if (!strcmp(o->k, "animeTab"))
