@@ -287,7 +287,41 @@ static double mono_s(void);
    its pixels and never showed: a backdrop waiting for one never changed again) */
 static Img *doneHead;
 static int dn;
-static long dnBytes, dnPeak; /* pixels decoded and waiting for upload (a worker pause above a cap was tried: no effect on the memory peaks, dropped) */
+static long dnBytes, dnPeak; /* pixels decoded and waiting for upload */
+#ifndef SB_DONE_TARGET_MB
+#define SB_DONE_TARGET_MB 96 /* discard obsolete speculative decoded results before they consume hundreds of MB */
+#endif
+static int doneGuard = 1; /* enabled by default; the performance setting can turn it off */
+static void done_trim(void) { /* under mu: discard oldest class-1 speculative results only */
+  if (!doneGuard)
+    return;
+  long target = (long)SB_DONE_TARGET_MB * 1024L * 1024L;
+  while (dnBytes > target) {
+    Img **victim = NULL;
+    unsigned oldest = 0;
+    for (Img **p = &doneHead; *p; p = &(*p)->dnext) {
+      Img *d = *p;
+      if (q_class(d) != 1 || !d->px)
+        continue; /* visible, pinned, ahead/urgent, or otherwise protected */
+      if (!victim || (int)(d->seq - oldest) < 0) {
+        victim = p;
+        oldest = d->seq;
+      }
+    }
+    if (!victim)
+      break; /* protected results can exceed the target; do not sacrifice them */
+    Img *d = *victim;
+    *victim = d->dnext;
+    d->dnext = NULL;
+    d->inDone = 0;
+    dn--;
+    dnBytes -= d->pbytes;
+    free(d->px);
+    d->px = NULL;
+    d->pbytes = 0;
+    d->state = 5; /* deferred: a later request can enqueue it again */
+  }
+}
 static void done_push(Img *im) {
   if (im->inDone)
     return;
@@ -300,6 +334,7 @@ static void done_push(Img *im) {
   dnBytes += im->pbytes;
   if (dnBytes > dnPeak)
     dnPeak = dnBytes;
+  done_trim();
 } /* under mu; never twice (it would point to itself and the list never end) */
 static Img *done_pop(void) { /* the order of the loading: a backdrop, what is on screen (in its order), title art, the rest */
   Img **pp = &doneHead;
