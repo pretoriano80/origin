@@ -534,6 +534,7 @@ static void *tok(Board *b, int row) {
 }
 static void col_search(Board *b);
 static void home_ask(Board *b, int anchor);
+static void feat_arm(Board *b);
 static int colPend, colSearched;
 static void on_catalog(ItemList *l, int cached, void *ud) {
   (void)cached;
@@ -1951,6 +1952,14 @@ static void load_catalog_rows(Board *b, int disc, int keep) {
     if (nowRecs) {
       int top = first_visible_row(b, 0, 1);
       b->rowIdx = top >= 0 ? top : 0;
+      /* If cinematic layout and billboard is now available, take focus to it (cold start:
+         first build ran before recs page loaded, so Continue Watching got focus by default).
+         Only if user was at the exact default position (row 0, col 0) - not horizontally browsing. */
+      if (b->cine && b->bill && b->nfeat > 0 && cols[0] == 0) {
+        b->featOn = 1;
+        b->billBtn = 0;
+        feat_arm(b);
+      }
     }
   } /* For You's page came after Home was built and the focus had not left the top: the new rows go on top and the
        focus stays there. (Following the old first row's title took the focus below all 36 of them: Home looked as if
