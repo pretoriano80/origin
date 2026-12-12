@@ -1052,7 +1052,11 @@ int main(int argc, char **argv) {
   snprintf(p, sizeof p, "%s/cacert.pem", plat_asset_dir());
   net_address = addon_full;
   int networkReady = net_init(p) >= 0; /* (0, no libcurl: the app starts without the network, as before) */
-  cache_prune_start(SB_CACHE_MB);
+#if SB_WEBOS
+  settings_cache_limit(cache_prune_start);
+#else
+  cache_prune_start(CACHE_LIMIT_FIXED, SB_CACHE_MB);
+#endif
   snprintf(p, sizeof p, "%s/cache", store_data_dir());
   if (!networkReady || !img_init(p)) {
     const char *why = networkReady ? "Could not start image loading." : "Could not start network or file loading.";

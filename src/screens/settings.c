@@ -498,7 +498,11 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "blue", "Blue" },
                                    { "indigo", "Indigo" },
                                    { "graphite", "Graphite" } };
+#if SB_WEBOS
+#define NCAT 18 /* (and Performance) */
+#else
 #define NCAT 17
+#endif
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
 enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
 enum { AB_ON, AB_MODE, AB_WAIT, AB_NOLANG, AB_ORDER, AB_ADDONS, AB_N };
@@ -519,6 +523,10 @@ static Setting subsS[16];
 static Setting audS[5];
 static Setting
     lookS[13]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher row: 13) */
+#if SB_WEBOS
+enum { PERF_CACHE, PERF_CACHE_PCT, PERF_N };
+static Setting perfS[PERF_N];
+#endif
 static Setting upcomingBase; /* Upcoming episodes' row */
 static Setting videosBase; /* the Videos tab's switch */
 static Setting tabS[8]; /* (after the six switches: what a channel opens, not on a phone, and the Live TV addon, with
@@ -2014,7 +2022,66 @@ static const char *aud_sub(void) {
 #endif
   return "Interface sounds";
 }
+#if SB_WEBOS
+/* ---- Performance: how much of the TV's storage the picture and data cache may take ---- */
+static const Opt PCACHE_MODE[] = { { "auto", "Auto (10%)" }, { "custom", "Custom" }, { "off", "Off" } };
+static const Opt PCACHE_PCT[] = { { "20", "20%" }, { "30", "30%" }, { "40", "40%" }, { "50", "50%" } };
+void settings_cache_limit(void (*apply)(int mode, int value)) {
+  const char *m = store_get("persistentCache", "auto");
+  apply(!strcmp(m, "off")      ? CACHE_LIMIT_OFF
+        : !strcmp(m, "custom") ? CACHE_LIMIT_CUSTOM
+                               : CACHE_LIMIT_AUTO,
+        atoi(store_get("persistentCachePct", "30")));
+}
+static void perf_opts(void) {
+  set_s(&perfS[PERF_CACHE], "persistentCache", "Persistent Cache",
+        "Auto uses 10% of the available storage, Custom your own share. Off keeps nothing on the TV", PCACHE_MODE, 3,
+        "auto");
+  set_s(&perfS[PERF_CACHE_PCT], "persistentCachePct", "Custom percentage",
+        "Percentage of available storage for persistent cache. Minimum 150 MB free is kept.", PCACHE_PCT, 4, "30");
+  perfS[PERF_CACHE_PCT].sub = 1;
+  perfS[PERF_CACHE_PCT].off = strcmp(store_get("persistentCache", "auto"), "custom") != 0;
+}
+static void perf_changed(const char *k) {
+  if (strcmp(k, "persistentCache") && strcmp(k, "persistentCachePct"))
+    return;
+  settings_cache_limit(cache_prune_configure);
+  perfS[PERF_CACHE_PCT].off = strcmp(store_get("persistentCache", "auto"), "custom") != 0;
+  S.dirty = 1;
+}
+static void perf_tick(void) { /* the row's words: how much is kept, of how much */
+  static Uint32 at;
+  Uint32 now = SDL_GetTicks();
+  if (now - at < 1500)
+    return;
+  at = now;
+  const char *mode = store_get("persistentCache", "auto");
+  long long kept = cache_kept_bytes(), cap = cache_cap_bytes();
+  char d[sizeof perfS[0].ds], a[24], b[24];
+  if (!strcmp(mode, "off"))
+    snprintf(d, sizeof d, "%s",
+             kept ? T("Persistent cache is off. Clearing the stored files") : T("Persistent cache is off"));
+  else if (kept < 0)
+    snprintf(d, sizeof d, "%s", T("Calculating available storage and cache limit..."));
+  else {
+    snprintf(a, sizeof a, "%lld", (kept + 524288) / 1048576);
+    snprintf(b, sizeof b, "%lld", (cap + 524288) / 1048576);
+    size_t n = (size_t)snprintf(d, sizeof d, "%s\n", T2("Managed cache: {a} MB of {b} MB.", "a", a, "b", b));
+    if (n < sizeof d)
+      snprintf(d + n, sizeof d - n, "%s",
+               T1("{n}% of the available storage, keeping at least 150 MB free.", "n",
+                  !strcmp(mode, "custom") ? store_get("persistentCachePct", "30") : "10"));
+  }
+  if (strcmp(perfS[PERF_CACHE].ds, d)) {
+    snprintf(perfS[PERF_CACHE].ds, sizeof perfS[PERF_CACHE].ds, "%s", d);
+    S.dirty = 1;
+  }
+}
+#endif
 static void build(void) {
+#if SB_WEBOS
+  perf_opts();
+#endif
   set_s(&playBase[15], "preserveAddonOrder", "Preserve addon order",
         "Keep each addon's order when browsing sources manually", OO, 2, "false");
   set_s(&playBase[0], "seekStep", "Seek step", form_touch() ? "" : "How far Left / Right jumps in the player", SEEK, 5,
@@ -2302,6 +2369,9 @@ static void build(void) {
     { "Screens", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
     { "Account and system", "Account", "set_acct", "Stremio or Nuvio, and your profiles", NULL, profS, nprof, 0 },
     { "Account and system", "Addons", "set_addon", "", NULL, addonS, na, 0 },
+#if SB_WEBOS
+    { "Account and system", "Performance", "p_speed", "Persistent cache and memory use", NULL, perfS, PERF_N, 0 },
+#endif
     { "Account and system", "Keys", "set_keys", "Titles in your language, ratings and reviews", "keys", keyS, nk, 0 },
     { "Account and system", "About", "info", "Version, updates, logs and support", "about", supS, nab, 0 },
     { "", "Log out", "set_out", "", NULL, acctS, 1, 1 }
@@ -2358,7 +2428,7 @@ static int is_switch(const Setting *o) {
 }
 static const char *val_text(const Setting *o, char *buf, size_t cap) {
   if (o->off)
-    return !strcmp(o->k, "posterShine") ? T("Off") : T("No drive");
+    return !strcmp(o->k, "posterShine") || !strcmp(o->k, "persistentCachePct") ? T("Off") : T("No drive");
   if (!strcmp(o->k, "autoBestOrder")) {
     if (!rank_custom())
       return T("Off");
@@ -2706,6 +2776,9 @@ int settings_apply_pref(const char *k, const char *v) {
   if (!strcmp(k, "screenFit"))
     screen_fit_set(v);
   tabs_changed(k);
+#if SB_WEBOS
+  perf_changed(k);
+#endif
   if (!strcmp(k, "cwCards") || !strcmp(k, "cwUpcoming"))
     board_cw_stale(); /* the row's cards take the new shape */
   if (!strcmp(k, "homeMyList"))
@@ -2741,6 +2814,9 @@ static void ab_tick(void) {
     }
   }
   best_tick();
+#if SB_WEBOS
+  perf_tick();
+#endif
   if (rank_refresh()) { /* (a setting changed from elsewhere: the casting, the Audio page) */
     play_layout();
     S.dirty = 1;
@@ -2872,6 +2948,9 @@ static void set_val(Setting *o, const char *v, int dir) {
   }
   S.dirty = 1;
   tabs_changed(o->k);
+#if SB_WEBOS
+  perf_changed(o->k);
+#endif
   if (!strcmp(o->k, "cwCards") || !strcmp(o->k, "cwUpcoming"))
     board_cw_stale();
   if (!strcmp(o->k, "homeMyList"))
@@ -2959,6 +3038,10 @@ static float right_w(const Setting *o,
 #define DS_LH 32.0f
 /* the words under a row: only About's rows and the best stream's (its connection measured) keep them */
 static int keep_ds(const Setting *o) {
+#if SB_WEBOS
+  if (o >= perfS && o < perfS + PERF_N)
+    return 1;
+#endif
   if (o >= searchS && o < searchS + nsearch)
     return 1;
   return (o >= supS && o < supS + sizeof supS / sizeof *supS) || (o >= homeS && o < homeS + rowsPg[ROWS_HOME].n) ||

@@ -11,6 +11,9 @@ void settings_reload_language(const char *lang);
 int settings_apply_pref(
     const char *key,
     const char *value); /* a setting from outside (a phone): kept and applied as a change here is; 1 = it changed */
+#if SB_WEBOS
+void settings_cache_limit(void (*apply)(int mode, int value)); /* Performance > Persistent Cache, as store.h's limit */
+#endif
 void settings_open_usb(void);
 void settings_ui_size_apply(int pct); /* Interface size / Text size, in percent (100: as designed) */
 #if SB_WINDOWED

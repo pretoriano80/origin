@@ -285,8 +285,9 @@ static long ram_reserve(const Prof *P) {
 static long flash_reserve(void) {
   if (keep_override() >= 0)
     return keep_override();
-  long cap = cache_cap_bytes() / (long)MB, kept = cache_kept_bytes();
-  kept = kept < 0 ? cap / 2 : kept / (long)MB;
+  long cap = (long)(cache_cap_bytes() / (long)MB);
+  long long held = cache_kept_bytes();
+  long kept = held < 0 ? cap / 2 : (long)(held / (long)MB);
   return 24 + (cap > kept ? cap - kept : 0);
 }
 static long ram_free_now(const char *root) {

@@ -28,6 +28,8 @@ static void disk_path(const char *id, char *out, size_t cap) {
   snprintf(out, cap, "%s/cache/pg/%s", store_data_dir(), id);
 }
 static int disk_read(const char *id, ParGuide *g) {
+  if (!cache_persistent_enabled())
+    return 0;
   char p[1300];
   disk_path(id, p, sizeof p);
   FILE *f = fopen(p, "r");
@@ -46,6 +48,8 @@ static int disk_read(const char *id, ParGuide *g) {
   return 1;
 }
 static void disk_write(const char *id, const ParGuide *g) {
+  if (!cache_persistent_enabled())
+    return;
   char p[1300], d[1300];
   snprintf(d, sizeof d, "%s/cache/pg", store_data_dir());
   mkdir(d, 0755);

@@ -32,14 +32,19 @@ int cache_file(const char *key, long maxAgeSec, char *path,
    on I/O. 0 while the index is not ready (the scan at start, in cache_prune_start's thread) or when the key is unknown
  */
 int cache_known(const char *key, long maxAgeSec);
-void cache_prune_start(int capMb); /* the cache folder kept under capMb, least recently used first (a thread at start;
-                                      while running the writer thread prunes again when it grows past the cap or the
-                                      free space falls under the floor (SB_CACHE_FLOOR_MB)) */
+/* the limit of the cache folder. FIXED: value is MB; AUTO: 10% of the room there is; CUSTOM: value is 20, 30, 40 or 50%
+   of it; OFF: nothing is kept on disk */
+enum { CACHE_LIMIT_FIXED, CACHE_LIMIT_AUTO, CACHE_LIMIT_CUSTOM, CACHE_LIMIT_OFF };
+int cache_persistent_enabled(void); /* 0: Off */
+void cache_prune_start(int mode, int value); /* the cache folder kept under its limit, least recently used first (a
+                                      thread at start; while running the writer thread prunes again when it grows past
+                                      the cap or the free space falls under the floor (SB_CACHE_FLOOR_MB)) */
+void cache_prune_configure(int mode, int value); /* a limit changed while running: applied on the writer thread */
 int cache_room_start(
     long needBytes); /* 1: there is room now; 0: the cache is being emptied (a thread), poll cache_room_done */
 int cache_room_done(void);
-long cache_cap_bytes(void); /* the cap given to cache_prune_start (0 before) */
-long cache_kept_bytes(
+long long cache_cap_bytes(void); /* the cap in force (0 before cache_prune_start) */
+long long cache_kept_bytes(
     void); /* the cache folder's size: after the prune at start, then kept up as files are written and pruned (-1 until
                 the first prune ran); kept under the cap and above the free-space floor while running */
 void cache_write(const char *key, const unsigned char *data, size_t len);

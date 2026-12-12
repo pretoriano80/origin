@@ -59,10 +59,10 @@ const char *store_get(const char *k, const char *d) {
 const char *store_data_dir(void) {
   return "/nonexistent";
 }
-long cache_cap_bytes(void) {
+long long cache_cap_bytes(void) {
   return 0;
 }
-long cache_kept_bytes(void) {
+long long cache_kept_bytes(void) {
   return 0;
 }
 int plat_mem_total_mb(void) {
