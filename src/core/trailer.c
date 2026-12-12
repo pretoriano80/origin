@@ -168,6 +168,7 @@ static int is_yt_host(const char *url) {
 typedef struct Job {
   unsigned tok;
   int lq, cancelled, sent, refs;
+  int hlsPref; /* 0=MP4 first, 1=HLS preferred (manual trailer setting) */
   char imdb[24], key[200];
   char yt[8][20];
   int nyt;
@@ -216,12 +217,20 @@ static void deliver(Job *j) {
   }
   Trailer *t = calloc(1, sizeof *t);
   const char *hls = js_str(o, "hls", "");
-  /* HLS when IMDb has it: its MP4s mark too few keyframes for the TV to seek; the background trailer keeps the 480p MP4
-   */
+  /* Prefer best MP4 (full=1080p → hi=720p) over HLS.
+     HLS is kept as fallback (t->alt) for seeking: IMDb MP4s have few keyframes.
+     Background trailers (lowQuality=1) get lo directly and don't need fallback.
+     Manual trailers with HLS preferred (hlsPref=1): HLS primary, MP4 fallback. */
   if (*hls && !j->lq) {
-    cpy(t->url, sizeof t->url, hls);
-    cpy(t->alt, sizeof t->alt, url);
-    cpy(t->mime, sizeof t->mime, "application/x-mpegurl");
+    if (j->hlsPref) {
+      cpy(t->url, sizeof t->url, hls);       // HLS as primary (user chose High)
+      cpy(t->alt, sizeof t->alt, url);       // best MP4 as fallback
+      cpy(t->mime, sizeof t->mime, "application/x-mpegurl");
+    } else {
+      cpy(t->url, sizeof t->url, url);       // best MP4 as primary (Auto)
+      cpy(t->alt, sizeof t->alt, hls);       // HLS as fallback for seeking
+      cpy(t->mime, sizeof t->mime, "video/mp4");
+    }
   } else {
     cpy(t->url, sizeof t->url, url);
     cpy(t->mime, sizeof t->mime, "video/mp4");
@@ -806,7 +815,7 @@ static void yt_captioned(Job *j) {
 /* ---- the answer ------------------------------------------------------------------------------------ */
 static void imdb_reply(Job *j, const cJSON *v, const cJSON *subs) {
   const char *lo = js_str(v, "lo", ""), *hi = js_str(v, "hi", ""), *full = js_str(v, "full", "");
-  const char *u = j->lq ? (*lo ? lo : *hi ? hi : full) : (*full ? full : *hi ? hi : lo);
+  const char *u = j->lq ? (*lo ? lo : *hi ? hi : full) : (*full ? full : *hi ? hi : "");
   cJSON *o = cJSON_CreateObject();
   cJSON_AddStringToObject(o, "url", u);
   cJSON_AddStringToObject(o, "hls", js_str(v, "hls", ""));
@@ -1244,17 +1253,18 @@ static void cl_pump(void) {
 }
 
 /* ---- the API ----------------------------------------------------------------------------------------- */
-unsigned trailer_find(const char *imdbId, const char *ytIds, int lowQuality, TrailerCb cb, void *ud) {
+unsigned trailer_find(const char *imdbId, const char *ytIds, int lowQuality, int hlsPref, TrailerCb cb, void *ud) {
   Job *j = calloc(1, sizeof *j);
   j->tok = nextTok++;
   j->lq = !!lowQuality;
+  j->hlsPref = !!hlsPref;
   j->cb = cb;
   j->ud = ud;
   j->refs = 1;
   j->next = jobs;
   jobs = j;
   cpy(j->imdb, sizeof j->imdb, imdbId);
-  snprintf(j->key, sizeof j->key, "%s|%s|%d", j->imdb, ytIds ? ytIds : "", j->lq);
+  snprintf(j->key, sizeof j->key, "%s|%s|%d|%d", j->imdb, ytIds ? ytIds : "", j->lq, j->hlsPref);
   j->deadline =
       now_s() + 20; /* the TV can be busy (app start): slow beats failed, but never a hang on a dead upstream */
   const cJSON *tc = memo_get(trCache, j->key, 1800);
@@ -1278,7 +1288,7 @@ unsigned trailer_find(const char *imdbId, const char *ytIds, int lowQuality, Tra
   job_unref(j); /* the start's own ref */
   return tok;
 }
-unsigned trailer_find_meta(const cJSON *meta, const char *id, int lowQuality, TrailerCb cb, void *ud) {
+unsigned trailer_find_meta(const cJSON *meta, const char *id, int lowQuality, int hlsPref, TrailerCb cb, void *ud) {
   /* an addon's trailer given as a plain video address (a stream with a url, not a YouTube id): played as it is */
   {
     const cJSON *ts = js_arr(meta, "trailerStreams"), *t;
@@ -1324,7 +1334,7 @@ unsigned trailer_find_meta(const cJSON *meta, const char *id, int lowQuality, Tr
     jobs = j;
     return j->tok;
   }
-  return trailer_find(imdb, yt, lowQuality, cb, ud);
+  return trailer_find(imdb, yt, lowQuality, hlsPref, cb, ud);
 }
 void trailer_cancel(unsigned tok) {
   for (Job *j = jobs; j; j = j->next)

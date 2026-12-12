@@ -604,10 +604,12 @@ static void pl_buffer(void) {
 }
 static void pl_load(const char *u) {
   pl_buffer();
+  P.isHls = (strstr(u, ".m3u8") != NULL || strstr(u, "m3u8?") != NULL);
   video_load(u);
 }
 static void pl_load_timed(const char *u, double d) {
   pl_buffer();
+  P.isHls = (strstr(u, ".m3u8") != NULL || strstr(u, "m3u8?") != NULL);
   video_load_timed(u, d);
 }
 /* a phone's gestures that outlive a touch event: what waits, is held or still shows (the touch code is with TP, near
@@ -6593,7 +6595,7 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
     P.resolving = 1;
     set_status("");
     p2pTok++;
-    P.ytTok = trailer_find(NULL, P.url + 5, 0, on_yt, (void *)(uintptr_t)p2pTok);
+    P.ytTok = trailer_find(NULL, P.url + 5, 0, 0, on_yt, (void *)(uintptr_t)p2pTok);
     return;
   }
   if (!strncmp(P.url, "p2p://",
@@ -7593,6 +7595,23 @@ void player_tick(float dt) {
     fprintf(stderr, "[player] stream error after the P2P stream storage moved: again at %.0f s\n", P.startAt);
     pl_load(P.url);
     vs = video_state();
+  }
+  /* HLS stall timeout: if HLS hasn't reached PLAYING in 15s and we have an MP4 fallback, use it */
+  if (P.isHls && P.alt[0] && !P.altTried && !P.failed && P.started && vs != VID_PLAYING &&
+      now_() - P.openedAt > 15.0) {
+    P.altTried = 1;
+    fprintf(stderr, "[player] HLS stall timeout (15s), falling back to MP4\n");
+    double at = P.loadAt > 0 ? P.loadAt : P.lastPos;
+    P.loadAt = 0;
+    if (at > 0) {
+      P.startAt = at;
+      P.didResume = 0;
+      P.live = 0;
+      P.liveT0 = 0;
+    } else
+      resumeMsg[0] = 0;
+    pl_load(P.alt);
+    return;
   }
   if ((vs == VID_ERROR || P.r81.release) && !P.failed && P.started) {
     if (P.alt[0] && !P.altTried) {

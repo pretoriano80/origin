@@ -343,6 +343,7 @@ static struct {
   unsigned tok;
   char type[16], id[64];
   int busy;
+  double startedAt; /* when trailer load started (for timeout) */
 } TR;
 static void on_trailer(const Trailer *t, const char *err, void *ud) {
   (void)err;
@@ -366,7 +367,8 @@ static void on_trailer(const Trailer *t, const char *err, void *ud) {
   app_play(&s, "other", TR.id, TR.id, 0);
 }
 static void trailer_go(const cJSON *m) {
-  TR.tok = trailer_find_meta(m, TR.id, 0, on_trailer, NULL);
+  int hlsPref = strcmp(store_get("trailerQuality", "mp4"), "hls") == 0;
+  TR.tok = trailer_find_meta(m, TR.id, 0, hlsPref, on_trailer, NULL);
 }
 static void on_trailer_meta(cJSON *m, void *ud) {
   if ((unsigned)(uintptr_t)ud != TR.tok + 1 || !TR.busy)
@@ -381,6 +383,7 @@ void detail_trailer(const char *type, const char *id, const char *name) {
   snprintf(TR.id, sizeof TR.id, "%s", id);
   TR.busy = 1;
   TR.tok = 0;
+  TR.startedAt = app_now();
   player_prepare("other", id, id, T("Trailer")); /* the title's art at once, the trailer found behind it */
   cJSON *m = sb_meta_cached(type, id);
   if (m)
@@ -1994,6 +1997,17 @@ static void tick(float dt) {
   timer_tick(&D.faceIn, dt);
   timer_tick(&D.posterIn, dt);
   timer_tick(&D.logoIn, dt);
+  /* Trailer load timeout: if loading for >20s, show a banner */
+  if (TR.busy && TR.startedAt > 0 && app_now() - TR.startedAt > 20.0) {
+    TR.busy = 0;
+    TR.startedAt = 0;
+    if (TR.tok) {
+      trailer_cancel(TR.tok);
+      TR.tok = 0;
+    }
+    player_close();
+    toast(T("Trailer took too long to load"), 3000, NULL);
+  }
   if (D.moreWait && app_now() >= D.moreUntil)
     show_more();
   /* the buttons: round, the focused one opens into a pill with its name and the others slide aside */

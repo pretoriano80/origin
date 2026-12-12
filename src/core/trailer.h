@@ -27,9 +27,9 @@ typedef void (*TrailerCb)(const Trailer *t, const char *err, void *ud);
 
 /* imdbId: "tt…" or NULL; ytIds: YouTube ids, comma separated, or NULL (then Cinemeta is asked for them).
    lowQuality: the background trailer (480p MP4, no caption matching). Returns a token for trailer_cancel. */
-unsigned trailer_find(const char *imdbId, const char *ytIds, int lowQuality, TrailerCb cb, void *ud);
+unsigned trailer_find(const char *imdbId, const char *ytIds, int lowQuality, int hlsPref, TrailerCb cb, void *ud);
 /* the same from a title's metadata (meta may be NULL: then the id alone) */
-unsigned trailer_find_meta(const cJSON *meta, const char *id, int lowQuality, TrailerCb cb, void *ud);
+unsigned trailer_find_meta(const cJSON *meta, const char *id, int lowQuality, int hlsPref, TrailerCb cb, void *ud);
 void trailer_cancel(unsigned tok); /* its callback never runs */
 /* previews: these titles' clips looked up ahead, many at a time (imdb: "tt..."; asking again costs nothing) */
 void trailer_clips_want(const char *imdb);

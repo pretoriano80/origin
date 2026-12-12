@@ -209,6 +209,7 @@ static int prepare_language_picker(const Setting *o, int all) {
   return 1;
 }
 static const Opt SEEK[] = { { "5", "5s" }, { "10", "10s" }, { "15", "15s" }, { "20", "20s" }, { "30", "30s" } };
+static const Opt TR_QUAL[] = { { "mp4", "Auto (MP4 first)" }, { "hls", "High (HLS preferred)" } };
 static const Opt DTSM[] = {
   { "auto", "Auto" }, { "convert", "Convert" }, { "off", "Off" }
 }; /* DTS sound: found out by playing, always converted, or left to the TV */
@@ -1030,8 +1031,9 @@ int on = strcmp(store_get("bgTrailer", "true"), "false") != 0, n = 0;
       playS[n++] = playBase[9]; /* buffer ahead: a desktop's player (the TVs' players keep their own) */
 #endif
   }
+  playS[n++] = playBase[4]; /* trailerQuality: always visible (manual trailers are independent of bgTrailer) */
   if (on)
-    playS[n++] = playBase[6];
+    playS[n++] = playBase[6]; /* bgTrailerVol: only when Background trailers is on */
 const TvCaps *tc = best_caps();
   if (tc && tc->dv) {
     if (!best_dv_prefer())
@@ -1199,6 +1201,8 @@ static void build(void) {
   set_s(&playBase[2], "aspectMode", "Picture size", "Original, fill the screen or zoom", ASPECT, 3, "fit");
   set_s(&playBase[3], "bgTrailer", "Background trailers", "A trailer plays in the focused card after a few seconds", OO,
         2, "true");
+  set_s(&playBase[4], "trailerQuality", "Trailer quality", "Auto prefers MP4 (faster start). High prefers HLS (better seek)",
+        TR_QUAL, 2, "mp4");
   set_s(&autoBase[AB_ON], "autoBest", "Play automatically", "", OO, 2, "false");
   set_s(&autoBase[AB_MODE], "autoBestMode", "Pick", BEST_FIRST_DS, BESTM, 2, "best");
   autoBase[AB_MODE].sub = 1; /* (right under the best stream's switch while it is on: play_layout) */

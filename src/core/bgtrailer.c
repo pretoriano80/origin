@@ -227,7 +227,7 @@ static void on_meta(cJSON *m, void *ud) {
     AlFacts f;
     if (anilist_facts(atoi(tid + 8), &f) && f.yt[0]) {
       st = S_FIND;
-      tok = trailer_find(NULL, f.yt, 1, on_found, (void *)(uintptr_t)gen);
+      tok = trailer_find(NULL, f.yt, 1, 0, on_found, (void *)(uintptr_t)gen);
       return;
     }
   }
@@ -236,7 +236,7 @@ static void on_meta(cJSON *m, void *ud) {
     return;
   }
   st = S_FIND;
-  tok = trailer_find_meta(m, tid, 1, on_found, (void *)(uintptr_t)gen);
+  tok = trailer_find_meta(m, tid, 1, 0, on_found, (void *)(uintptr_t)gen);
 }
 /* a link's worth for a preview: -1 unusable; else higher is better (720p SDR, cached, small) */
 static int clip_score(const Stream *s) {
