@@ -1,0 +1,4 @@
+{
+ "Sync subtitles automatically": "Синхронизировать субтитры автоматически",
+ "Lines up a downloaded subtitle that is out of time with the film. Off keeps the timing it comes with, for add-ons that already sync theirs. You can still sync by hand in the player": "Подгоняет скачанные субтитры, которые не совпадают по времени с фильмом. Выключено оставляет их время как есть, для дополнений, которые уже синхронизируют свои. В плеере по-прежнему можно синхронизировать вручную"
+}

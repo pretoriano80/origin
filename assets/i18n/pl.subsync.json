@@ -1,0 +1,4 @@
+{
+ "Sync subtitles automatically": "Synchronizuj napisy automatycznie",
+ "Lines up a downloaded subtitle that is out of time with the film. Off keeps the timing it comes with, for add-ons that already sync theirs. You can still sync by hand in the player": "Dopasowuje pobrane napisy, które nie pasują czasowo do filmu. Wyłączone zachowuje czas, z jakim napisy przychodzą, dla dodatków, które już je synchronizują. W odtwarzaczu nadal możesz synchronizować ręcznie"
+}

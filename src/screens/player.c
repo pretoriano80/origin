@@ -2050,6 +2050,10 @@ static void sync_auto_arm(void) {
 static void sync_auto_tick(void) {
   if (!SY.autoWant || SY.phase)
     return;
+  if (!strcmp(store_get("subsAutoSync", "true"), "false")) { /* Settings > Subtitles: the app's own check is off */
+    SY.autoWant = 0;
+    return;
+  }
   if (SL.tok != SY.autoTok || strncmp(P.curSub, "ext:", 4) || P.isTrailer || P.subDelay != 0) {
     SY.autoWant = 0;
     return;

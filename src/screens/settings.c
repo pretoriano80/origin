@@ -294,7 +294,7 @@ enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB
 enum { AB_ON, AB_MODE, AB_NOLANG, AB_ORDER, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
-static Setting playBase[15], playS[15], subsS[11], audS[4], lookS[9], perfS[2], imgPerfS[2], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
+static Setting playBase[15], playS[15], subsS[12], audS[4], lookS[9], perfS[2], imgPerfS[2], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
     profS[4];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
@@ -1195,8 +1195,12 @@ static void build(void) {
         sizeof SUBPOS / sizeof *SUBPOS, "0");
   set_s(&subsS[9], "subsAssStyle", "Styled subtitles",
         "Signs, fonts and effects as the film\xe2\x80\x99s own ASS / SSA subtitles draw them", ASSO, 2, "styled");
+  set_s(&subsS[10], "subsAutoSync", "Sync subtitles automatically",
+        "Lines up a downloaded subtitle that is out of time with the film. Off keeps the timing it comes with, for "
+        "add-ons that already sync theirs. You can still sync by hand in the player",
+        OO, 2, "true");
 #if SB_WEBOS
-  set_s(&subsS[10], "subsHdrOpacity", "HDR subtitle opacity", "",
+  set_s(&subsS[11], "subsHdrOpacity", "HDR subtitle opacity", "",
         HDRSUBOP, sizeof HDRSUBOP / sizeof *HDRSUBOP, "sdr");
 #endif
   int naud = 0; /* (DTS: only where the app converts it; the startup sound: only where the package has one) */
@@ -1335,11 +1339,11 @@ static void build(void) {
       0 }, /* (the counts: play_layout) */
     { "Watch", "Autoplay", "g_bolt", "Plays a stream by itself", NULL, autoS, AB_N, 0 },
     { "Watch", "Playback", "set_play", "Seek step, next episode, picture size", NULL, playS, 6, 0 },
-    { "Watch", "Subtitles", "set_subs", "Size, colour, opacity, background, provider", "subs", subsS,
+{ "Watch", "Subtitles", "set_subs", "Size, colour, opacity, background, provider", "subs", subsS,
 #if SB_WEBOS
-      11,
+      12,
 #else
-      10,
+      11,
 #endif
       0 },
     { "Watch", "Audio", "set_aud", "DTS, interface sounds", NULL, audS, naud, 0 },
