@@ -54,5 +54,15 @@
  "On.": "Aan.",
  "picks on Home": "aanbevelingen op Home",
  "min ago": "min geleden",
- "h ago": "u geleden"
+ "h ago": "u geleden",
+ "Persistent Cache": "Persistente cache",
+ "Off = no persistent cache. Auto = 10% of available storage, keeping 150 MB free. Custom = your percentage of available storage.": "Uit = geen persistente cache. Auto = 10% van beschikbare opslag, 150 MB vrij houden. Aangepast = jouw percentage van beschikbare opslag.",
+ "Custom percentage": "Aangepast percentage",
+ "Percentage of available storage for persistent cache. Minimum 150 MB free is kept.": "Percentage van beschikbare opslag voor persistente cache. Minimaal 150 MB blijft vrij.",
+ "Auto (10%)": "Auto (10%)",
+ "Custom": "Aangepast",
+ "20%": "20%",
+ "30%": "30%",
+ "40%": "40%",
+ "50%": "50%"
 }

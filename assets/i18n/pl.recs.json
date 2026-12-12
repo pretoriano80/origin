@@ -54,5 +54,15 @@
  "On.": "Wł.",
  "picks on Home": "rekomendacji na Starcie",
  "min ago": "min temu",
- "h ago": "g temu"
+ "h ago": "g temu",
+ "Persistent Cache": "Cache trwały",
+ "Off = no persistent cache. Auto = 10% of available storage, keeping 150 MB free. Custom = your percentage of available storage.": "Wyłączony = brak trwałego cache. Automatyczny = 10% dostępnego miejsca, zachowując 150 MB wolnych. Własny = Twój procent dostępnego miejsca.",
+ "Custom percentage": "Własny procent",
+ "Percentage of available storage for persistent cache. Minimum 150 MB free is kept.": "Procent dostępnego miejsca na trwały cache. Minimum 150 MB wolnych jest zachowywane.",
+ "Auto (10%)": "Automatyczny (10%)",
+ "Custom": "Własny",
+ "20%": "20%",
+ "30%": "30%",
+ "40%": "40%",
+ "50%": "50%"
 }

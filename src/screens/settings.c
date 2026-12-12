@@ -1175,16 +1175,21 @@ static void persistent_cache_stats(void) {
   const char *mode = store_get("persistentCache", "auto");
   long long kept = cache_kept_bytes(), cap = cache_cap_bytes();
   char d[320];
-  if (!strcmp(mode, "off"))
-    snprintf(d, sizeof d, "%s", kept == 0 ? "Persistent cache is off. RAM image caching is unaffected."
-                                           : "Persistent cache is off. Clearing stored cache files…");
-  else if (kept < 0 || cap <= 0)
-    snprintf(d, sizeof d, "Calculating the available storage and cache limit…");
-  else
-    snprintf(d, sizeof d, "Managed cache: %lld MB of %lld MB. %s",
-             (kept + 524288) / 1048576, (cap + 524288) / 1048576,
-             !strcmp(mode, "custom") ? "Custom percentage of available storage, keeping at least 150 MB free."
-                                      : "Auto uses 10% of available storage, keeping at least 150 MB free.");
+  if (!strcmp(mode, "off")) {
+    if (kept == 0)
+      snprintf(d, sizeof d, "Persistent cache management is disabled.\nExisting cached files are not retained by the cache manager.");
+    else
+      snprintf(d, sizeof d, "Persistent cache management is disabled.\nClearing stored cache files…");
+  } else if (kept < 0 || cap <= 0) {
+    snprintf(d, sizeof d, "Calculating available storage and cache limit…");
+  } else if (!strcmp(mode, "custom")) {
+    int pct = atoi(store_get("persistentCachePct", "30"));
+    snprintf(d, sizeof d, "Managed cache: %lld MB of %lld MB.\nCustom limit: %d%% of available storage, keeping at least 150 MB free.",
+             (kept + 524288) / 1048576, (cap + 524288) / 1048576, pct);
+  } else { /* auto */
+    snprintf(d, sizeof d, "Managed cache: %lld MB of %lld MB.\nAuto uses 10%% of available storage, keeping at least 150 MB free.",
+             (kept + 524288) / 1048576, (cap + 524288) / 1048576);
+  }
   if (strcmp(perfS[2].ds, d)) {
     snprintf(perfS[2].ds, sizeof perfS[2].ds, "%s", d);
     S.dirty = 1;
@@ -1921,7 +1926,7 @@ static int keep_ds(const Setting *o) {
          !strcmp(o->k, "prefRes") || !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") ||
          !strcmp(o->k, "browseLayout") || !strcmp(o->k, "browseFilters") ||
          !strcmp(o->k, "bgPreview") || !strcmp(o->k, "__tmdbKey") ||
-         !strncmp(o->k, "__tmdb", 6);
+         !strncmp(o->k, "__tmdb", 6) || !strcmp(o->k, "persistentCache") || !strcmp(o->k, "persistentCachePct");
 } /* (bgPreview: its warning about rate limits has to be read; the TMDB key: how to add it) */
 static int ds_lines(const Setting *o) {
   if (!o->ds[0] || !keep_ds(o))

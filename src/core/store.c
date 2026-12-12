@@ -783,9 +783,14 @@ static long long eff_cap_with_free(long long kept, long long fr) {
     long long cap = (long long)value * 1024 * 1024;
     return room < cap ? room : cap;
   }
-  int pct = mode == CACHE_LIMIT_AUTO ? 10 : value;
-  if (pct < 20 || pct > 50 || pct % 10)
-    pct = 30;
+  int pct;
+  if (mode == CACHE_LIMIT_CUSTOM) {
+    pct = value;
+    if (pct < 20 || pct > 50 || pct % 10)
+      pct = 30;
+  } else { /* CACHE_LIMIT_AUTO */
+    pct = 10;
+  }
   return room * pct / 100;
 }
 static long long eff_cap(long long kept) {

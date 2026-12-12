@@ -54,5 +54,15 @@
  "On.": "An.",
  "picks on Home": "Empfehlungen auf der Startseite",
  "min ago": "Min. vorher",
- "h ago": "Std. vorher"
+ "h ago": "Std. vorher",
+ "Persistent Cache": "Persistenter Cache",
+ "Off = no persistent cache. Auto = 10% of available storage, keeping 150 MB free. Custom = your percentage of available storage.": "Aus = kein persistenter Cache. Auto = 10% des verfügbaren Speichers, mindestens 150 MB frei. Benutzerdefiniert = dein Prozentsatz des verfügbaren Speichers.",
+ "Custom percentage": "Benutzerdefinierter Prozentsatz",
+ "Percentage of available storage for persistent cache. Minimum 150 MB free is kept.": "Prozentsatz des verfügbaren Speichers für persistenten Cache. Mindestens 150 MB bleiben frei.",
+ "Auto (10%)": "Auto (10%)",
+ "Custom": "Benutzerdefiniert",
+ "20%": "20%",
+ "30%": "30%",
+ "40%": "40%",
+ "50%": "50%"
 }

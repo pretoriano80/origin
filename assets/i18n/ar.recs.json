@@ -54,5 +54,15 @@
  "On.": "تشغيل.",
  "picks on Home": "اختيارات على الشاشة الرئيسية",
  "min ago": "دقيقة مضت",
- "h ago": "ساعة مضت"
+ "h ago": "ساعة مضت",
+ "Persistent Cache": "ذاكرة تخزين مؤقت مستمرة",
+ "Off = no persistent cache. Auto = 10% of available storage, keeping 150 MB free. Custom = your percentage of available storage.": "معطل = لا يوجد تخزين مؤقت مستمر. تلقائي = 10% من مساحة التخزين المتاحة، مع الحفاظ على 150 ميجابايت فارغة. مخصص = النسبة المئوية لمساحة التخزين المتاحة لديك.",
+ "Custom percentage": "نسبة مخصصة",
+ "Percentage of available storage for persistent cache. Minimum 150 MB free is kept.": "نسبة مساحة التخزين المتاحة للذاكرة المؤقتة المستمرة. يتم الاحتفاظ بحد أدنى 150 ميجابايت فارغة.",
+ "Auto (10%)": "تلقائي (10%)",
+ "Custom": "مخصص",
+ "20%": "20%",
+ "30%": "30%",
+ "40%": "40%",
+ "50%": "50%"
 }

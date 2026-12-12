@@ -54,5 +54,15 @@
  "On.": "Вкл.",
  "picks on Home": "рекомендаций на главной",
  "min ago": "мин назад",
- "h ago": "ч назад"
+ "h ago": "ч назад",
+ "Persistent Cache": "Постоянный кэш",
+ "Off = no persistent cache. Auto = 10% of available storage, keeping 150 MB free. Custom = your percentage of available storage.": "Выкл. = нет постоянного кэша. Авто = 10% доступного хранилища, оставляя 150 МБ свободными. Настраиваемый = ваш процент доступного хранилища.",
+ "Custom percentage": "Настраиваемый процент",
+ "Percentage of available storage for persistent cache. Minimum 150 MB free is kept.": "Процент доступного хранилища для постоянного кэша. Минимум 150 МБ остается свободными.",
+ "Auto (10%)": "Авто (10%)",
+ "Custom": "Настраиваемый",
+ "20%": "20%",
+ "30%": "30%",
+ "40%": "40%",
+ "50%": "50%"
 }

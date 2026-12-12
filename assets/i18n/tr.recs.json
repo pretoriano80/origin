@@ -54,5 +54,15 @@
  "On.": "Açık.",
  "picks on Home": "Ana Sayfa'da seçimler",
  "min ago": "dk önce",
- "h ago": "sa önce"
+ "h ago": "sa önce",
+ "Persistent Cache": "Kalıcı Önbellek",
+ "Off = no persistent cache. Auto = 10% of available storage, keeping 150 MB free. Custom = your percentage of available storage.": "Kapalı = kalıcı önbellek yok. Otomatik = mevcut depolamanın %10'su, 150 MB boş tutulur. Özel = mevcut depolamanızın yüzdesi.",
+ "Custom percentage": "Özel yüzde",
+ "Percentage of available storage for persistent cache. Minimum 150 MB free is kept.": "Kalıcı önbellek için mevcut depolama yüzdesi. Minimum 150 MB boş bırakılır.",
+ "Auto (10%)": "Otomatik (10%)",
+ "Custom": "Özel",
+ "20%": "20%",
+ "30%": "30%",
+ "40%": "40%",
+ "50%": "50%"
 }

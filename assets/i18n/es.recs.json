@@ -54,5 +54,15 @@
  "On.": "Activado.",
  "picks on Home": "recomendaciones en Inicio",
  "min ago": "min atrás",
- "h ago": "h atrás"
+ "h ago": "h atrás",
+ "Persistent Cache": "Caché persistente",
+ "Off = no persistent cache. Auto = 10% of available storage, keeping 150 MB free. Custom = your percentage of available storage.": "Desactivado = sin caché persistente. Automático = 10% del almacenamiento disponible, manteniendo 150 MB libres. Personalizado = tu porcentaje de almacenamiento disponible.",
+ "Custom percentage": "Porcentaje personalizado",
+ "Percentage of available storage for persistent cache. Minimum 150 MB free is kept.": "Porcentaje del almacenamiento disponible para la caché persistente. Se mantiene un mínimo de 150 MB libres.",
+ "Auto (10%)": "Automático (10%)",
+ "Custom": "Personalizado",
+ "20%": "20%",
+ "30%": "30%",
+ "40%": "40%",
+ "50%": "50%"
 }
