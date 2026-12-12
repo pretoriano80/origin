@@ -480,7 +480,7 @@ static void lang_choices(Setting *s, const char *first, const char *skip) {
   int k = 0;
   snprintf(s->dynS[k], 64, "%s", "");
   s->dyn[k].v = s->dynS[k];
-  s->dyn[k].lb = first;
+  s->dyn[k].lb = T(first);
   k++;
   for (int i = 0; i < recs_lang_count() && k < 40; i++) {
     const char *c = recs_lang_code(i);
@@ -498,38 +498,38 @@ static int recs_opts(void) {
   int n = 0;
   char st[200];
   recs_status(st, sizeof st);
-  set_s(&recsS[n++], "recsOn", "Recommendations", st, OO, 2, "true");
+  set_s(&recsS[n++], "recsOn", T("Recommendations"), st, OO, 2, "true");
   recsS[0].raw = 1;
   if (!tmdb_builtin()) { /* the key the picks need: pasted on a computer, from the phone on a TV, or from the Nuvio
                             account by itself */
     int ck = tmdb_key_check_state() == TK_CHECKING, has = tmdb_has_key(), nv = tmdb_key_from_nuvio();
 #if SB_WINDOWED
     const char *d =
-        ck ? "Checking the key with TMDB\xe2\x80\xa6"
+        ck ? T("Checking the key with TMDB\xe2\x80\xa6")
         : nv
-            ? "Using the key from your Nuvio account. OK to use your own instead (Settings \xe2\x80\xba Keys can remove it)"
-        : has ? "Using your own key. OK to change it"
-              : "Needed for picks. OK to add your key";
+            ? T("Using the key from your Nuvio account. OK to use your own instead (Settings \xe2\x80\xba Keys can remove it)")
+        : has ? T("Using your own key. OK to change it")
+              : T("Needed for picks. OK to add your key");
 #else
-    const char *d = ck    ? "Checking the key with TMDB\xe2\x80\xa6"
-                    : nv  ? "In use, from your Nuvio account. Nothing to do. OK to use a different key from your phone"
-                    : has ? "In use. OK to use a different key from your phone"
-                          : "Needed for picks. OK to add it from your phone";
+    const char *d = ck    ? T("Checking the key with TMDB\xe2\x80\xa6")
+                    : nv  ? T("In use, from your Nuvio account. Nothing to do. OK to use a different key from your phone")
+                    : has ? T("In use. OK to use a different key from your phone")
+                          : T("Needed for picks. OK to add it from your phone");
 #endif
-    set_act(&recsS[n++], "__tmdbKey", "TMDB key", d);
+    set_act(&recsS[n++], "__tmdbKey", T("TMDB key"), d);
   }
-  set_s(&recsS[n++], "homeLayout", "Home layout", "Cinematic: a billboard and cards that open, as on Netflix", HLAY, 2,
+  set_s(&recsS[n++], "homeLayout", T("Home layout"), T("Cinematic: a billboard and cards that open, as on Netflix"), HLAY, 2,
         "cinematic");
   if (strcmp(store_get("homeLayout", "cinematic"), "classic"))
-    set_s(&recsS[n++], "cardDelay", "Card opens after", "How long a card waits once you stop on it", CDLY,
+    set_s(&recsS[n++], "cardDelay", T("Card opens after"), T("How long a card waits once you stop on it"), CDLY,
           (int)(sizeof CDLY / sizeof CDLY[0]), "250");
   {
     Setting *s = &recsS[n++];
-    set_s(s, "recsRegion", "Region", "Top 10 rows and where titles stream", NULL, 0, "");
+    set_s(s, "recsRegion", T("Region"), T("Top 10 rows and where titles stream"), NULL, 0, "");
     int k = 0;
     snprintf(s->dynS[k], 64, "%s", "");
     s->dyn[k].v = s->dynS[k];
-    s->dyn[k].lb = "Automatic";
+    s->dyn[k].lb = T("Automatic");
     k++;
     for (int i = 0; i < recs_region_count() && k < 40; i++) {
       snprintf(s->dynS[k], 64, "%s", recs_region_code(i));
@@ -542,14 +542,14 @@ static int recs_opts(void) {
   }
   {
     Setting *s = &recsS[n++];
-    set_s(s, "recsLang1", "Main language",
-          "Most of your picks lean toward it. Automatic: your region's languages and what you watch most", NULL, 0, "");
-    lang_choices(s, "Automatic", NULL);
+    set_s(s, "recsLang1", T("Main language"),
+          T("Most of your picks lean toward it. Automatic: your region's languages and what you watch most"), NULL, 0, "");
+    lang_choices(s, T("Automatic"), NULL);
   }
   {
     Setting *s = &recsS[n++];
-    set_s(s, "recsLang2", "Second language", "Shown too, a little less often than the main one", NULL, 0, "");
-    lang_choices(s, "None", store_get("recsLang1", ""));
+    set_s(s, "recsLang2", T("Second language"), T("Shown too, a little less often than the main one"), NULL, 0, "");
+    lang_choices(s, T("None"), store_get("recsLang1", ""));
   }
   /* more languages (a main one chosen and a second one too): one row each, in order, then one empty row to add the
      next. Each gets a few rows of its own (new films and series, the best rated, a genre), mixed into Home, Shows and
@@ -560,23 +560,23 @@ static int recs_opts(void) {
       recs_lang_key(i, keys[i], sizeof keys[i]);
       int has = store_get(keys[i], "")[0] != 0;
       Setting *s = &recsS[n++];
-      set_s(s, keys[i], has ? "More languages" : "Add a language",
-            has ? "A few rows of its own, mixed in below the first two. None removes it"
-                : "Hindi, Tamil, Telugu, Malayalam...: each gets a few rows of its own",
+      set_s(s, keys[i], has ? T("More languages") : T("Add a language"),
+            has ? T("A few rows of its own, mixed in below the first two. None removes it")
+                : T("Hindi, Tamil, Telugu, Malayalam...: each gets a few rows of its own"),
             NULL, 0, "");
-      lang_choices(s, "None", NULL);
+      lang_choices(s, T("None"), NULL);
       if (!has)
         break;
     }
   }
   set_s(
-      &recsS[n++], "bgPreview", "Preview on focus",
-      "Short clips and trailers come from IMDb and work with any addons. The title itself needs a self-hosted AIOStreams or another provider with no rate limit",
+      &recsS[n++], "bgPreview", T("Preview on focus"),
+      T("Short clips and trailers come from IMDb and work with any addons. The title itself needs a self-hosted AIOStreams or another provider with no rate limit"),
       PREV, 4, strcmp(store_get("bgTrailer", "true"), "false") ? "imdb" : "off");
-  set_s(&recsS[n++], "recsHideCinema", "Hide films still in cinemas", "Leaves out films out less than 30 days ago", OO,
+  set_s(&recsS[n++], "recsHideCinema", T("Hide films still in cinemas"), T("Leaves out films out less than 30 days ago"), OO,
         2, "false");
-  set_s(&recsS[n++], "recsPaused", "Pause history", "What you watch from now on is not used for picks", OO, 2, "false");
-  set_act(&recsS[n++], "__recsNow", "Refresh picks now", "Ask TMDB again with your latest watching");
+  set_s(&recsS[n++], "recsPaused", T("Pause history"), T("What you watch from now on is not used for picks"), OO, 2, "false");
+  set_act(&recsS[n++], "__recsNow", T("Refresh picks now"), T("Ask TMDB again with your latest watching"));
   return n;
 }
 static void recs_rows_again(void);
