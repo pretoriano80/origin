@@ -44,8 +44,8 @@ static CastHooks H;
 static int udp = -1, lis = -1, on;
 static Client C[MAXC];
 static char tvId[40], mac[24], code[8];
-static int codeFor = -1, wrong;
-static double codeAt, lockUntil;
+static int codeFor = -1, wrong, lockouts; /* wrong: misses since the last lock or pairing; lockouts: locks in a row */
+static double codeAt, lockUntil, lockAt;
 
 static double mono(void) {
   struct timespec t;
@@ -316,36 +316,57 @@ static void on_msg(Client *c, const char *s) {
   const char *t = js(j, "t");
   double now = mono();
   if (!strcmp(t, "pair")) {
+    /* A code is one phone's (the one that asked), for two minutes or until it goes. Asking again shows the same code;
+       another phone cannot replace it. Only that phone's guesses count, and the misses are kept across new codes and
+       reconnections (a fresh code no longer wipes them): the third locks pairing for 1, 2, 4, 8, then 15 minutes, back
+       to 1 an hour after the last lock. Before, asking for a new code every two guesses never reached the lock. */
     const char *cd = js(j, "code");
+    int me = (int)(c - C);
+    if (codeFor >= 0 && now - codeAt > 120)
+      pairing_end(); /* (gone before this message counts: the tick's own check runs after the phones are read) */
+    if (lockouts && now - lockAt > 3600)
+      lockouts = 0;
     if (now < lockUntil)
       send_err(c, "locked");
     else if (!*cd) {
-      unsigned char b[2];
-      rnd(b, 2);
-      snprintf(code, sizeof code, "%04d", ((b[0] << 8) | b[1]) % 10000);
-      codeFor = (int)(c - C);
-      codeAt = now;
-      wrong = 0;
-      fprintf(stderr, "[cast] pairing asked%s%s\n", getenv("SB_CAST_DEBUG") ? ", code " : "",
-              getenv("SB_CAST_DEBUG") ? code : ""); /* (the code itself only in development) */
-      if (H.pairing)
-        H.pairing(code);
-    } else if (codeFor == (int)(c - C) && !strcmp(cd, code)) {
+      if (codeFor >= 0 && codeFor != me)
+        send_err(c, "locked"); /* another phone's code is up (two minutes at most) */
+      else {
+        if (codeFor != me) {
+          unsigned char b[2];
+          rnd(b, 2);
+          snprintf(code, sizeof code, "%04d", ((b[0] << 8) | b[1]) % 10000);
+          codeFor = me;
+          codeAt = now;
+        }
+        fprintf(stderr, "[cast] pairing asked%s%s\n", getenv("SB_CAST_DEBUG") ? ", code " : "",
+                getenv("SB_CAST_DEBUG") ? code : ""); /* (the code itself only in development) */
+        if (H.pairing)
+          H.pairing(code);
+      }
+    } else if (codeFor == me && !strcmp(cd, code)) {
       char tok[33];
       token_new(tok);
       pairing_end();
       wrong = 0;
+      lockouts = 0;
       cJSON *r = cJSON_CreateObject();
       cJSON_AddStringToObject(r, "t", "paired");
       cJSON_AddStringToObject(r, "token", tok);
       send_json(c, r);
       fprintf(stderr, "[cast] paired\n");
-    } else {
+    } else if (codeFor != me)
+      send_err(c, "wrong code"); /* no code of its own to guess: not counted against the phone that has one */
+    else {
       if (++wrong >= 3) {
-        lockUntil = now + 60;
+        lockouts++;
+        lockAt = now;
+        double secs = 60.0 * (1 << (lockouts < 5 ? lockouts - 1 : 4));
+        lockUntil = now + (secs < 900 ? secs : 900);
         pairing_end();
         wrong = 0;
         send_err(c, "locked");
+        fprintf(stderr, "[cast] pairing locked for %.0f s\n", secs < 900 ? secs : 900);
       } else
         send_err(c, "wrong code");
     }

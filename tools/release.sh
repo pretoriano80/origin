@@ -27,6 +27,7 @@ SLUG="${REPO_SLUG:-betterstremio/origin}"
 AUTHOR="${RELEASE_AUTHOR:-Better Stremio <better-stremio@users.noreply.github.com>}"
 D="$ROOT/dist/$V"
 die() { echo "STOPPED: $*"; exit 1; }
+unset SB_DEV_LAUNCH   # a release never takes launch-parameter switches (tools/build.sh), even from a shell that set it for a test
 [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: tools/release.sh build|mac|verify|list|publish X.Y.Z [NOTES.md]"
 g() {   # git for this checkout, also from WSL when the worktree's link is a Windows path
   if git -C "$ROOT" rev-parse >/dev/null 2>&1; then git -C "$ROOT" "$@"

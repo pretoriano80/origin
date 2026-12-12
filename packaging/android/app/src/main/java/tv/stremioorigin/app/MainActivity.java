@@ -294,9 +294,14 @@ public class MainActivity extends SDLActivity {
         if (e.getActionMasked() == android.view.MotionEvent.ACTION_CANCEL) nativeTouchCancel();
         return super.dispatchTouchEvent(e);
     }
+    /* only web pages and stremio:// links (an add-on's hand-off to the Stremio app); the scheme is normalised first,
+       because Android matches intents on it case by case */
     public static boolean uiOpenUrl(String url) {
-        final MainActivity a = self; if (a == null) return false;
-        try { Intent i = new Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)); i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); a.startActivity(i); return true; }
+        final MainActivity a = self; if (a == null || url == null) return false;
+        final android.net.Uri u = android.net.Uri.parse(url).normalizeScheme();
+        final String sc = u.getScheme();
+        if (!"https".equals(sc) && !"http".equals(sc) && !"stremio".equals(sc)) { Log.w(TAG, "open: scheme refused"); return false; }
+        try { Intent i = new Intent(Intent.ACTION_VIEW, u); i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); a.startActivity(i); return true; }
         catch (Exception e) { Log.w(TAG, "open " + url, e); return false; }
     }
     /* SDL's onDestroy waits for the C main() to return (its store is saved by then) but leaves the process alive, and

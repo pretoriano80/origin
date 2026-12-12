@@ -2010,6 +2010,8 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
   RangeCtx r;
   memset(&r, 0, sizeof r);
   r.buf = malloc(len);
+  if (!r.buf)
+    return NR_NET; /* (no memory for the answer: the transfer would write into nothing) */
   r.len = len;
   r.total = -1;
   r.crStart = r.crEnd = -1;

@@ -422,7 +422,7 @@ static void draw(void) {
       gfx_rrect(SB_W / 2 - dw / 2 + i * (DS + DG), y0 - 66 * K, DS, DS, DS / 2, WHITE_A(P.busy ? 110 : 240));
     if (P.err[0] || (P.busy && n)) {
       float st = (float)(app_now() - P.shakeAt), sx = st < 0.3f ? 14 * sinf(st * 63) * (1 - st / 0.3f) : 0;
-      text_draw(P.err[0] ? P.err : T("Checkingâ¦"), SB_W / 2 + sx, y0 - (30 + 36) * K + (P.err[0] ? 0 : 44 * K),
+      text_draw(P.err[0] ? P.err : T("Checking…"), SB_W / 2 + sx, y0 - (30 + 36) * K + (P.err[0] ? 0 : 44 * K),
                 (int)(26 * K), 500, P.err[0] ? RGB(0xff, 0x9a, 0x9a) : WHITE_A(170), 0, SB_W - 32, ALIGN_CENTER);
     } /* a wrong PIN shakes once (3 swings, 0.3 s); while it is checked, the dots dim and say so */
     for (int i = 0; i < 12; i++) {

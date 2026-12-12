@@ -3,6 +3,7 @@
 #include <jni.h>
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 static jclass upd;
 static jmethodID mStart, mPoll;
@@ -149,6 +150,8 @@ void plat_safe_area(int *top, int *bottom, int *left, int *right) {
     (*e)->DeleteLocalRef(e, js);
 }
 int plat_open_url(const char *url) {
+  if (!url || (strncasecmp(url, "https://", 8) && strncasecmp(url, "http://", 7) && strncasecmp(url, "stremio://", 10)))
+    return 0; /* a web page, or a stremio:// link an add-on hands to the Stremio app; never intent:, content:, file:... */
   JNIEnv *e = env();
   if (!act_ready(e))
     return 0;

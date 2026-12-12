@@ -209,11 +209,18 @@ static int build_input(const char *s) {
 #define setenv(k, v, o) _putenv_s(k, v)
 #endif
 /* webOS passes the launch parameters as argv[1], a JSON text. {"sbenv":{"SB_SCROLL":"T150","SB_SCROLL_N":"8"},"sbNoIntro":1}:
-   only keys that start with SB_ are taken (setenv), and sbNoIntro silences the start-up sound (SB_NOINTRO). Development only. */
+   only keys that start with SB_ are taken (setenv), and sbNoIntro silences the start-up sound (SB_NOINTRO).
+   A developer build only (SB_DEV_LAUNCH=1 tools/build.sh ...): anything that can start the app with parameters could
+   otherwise set any SB_ switch (another update manifest, scripted keys, files written), so a release build takes none. */
 void scrollin_launch_params(int argc, char **argv) {
   if (argc < 2 || !argv[1])
     return;
   const char *j = argv[1];
+#if !SB_LAUNCH_ENV
+  if (strstr(j, "\"sbenv\""))
+    fprintf(stderr, "[scroll] launch params ignored: a developer build (SB_DEV_LAUNCH=1) takes them\n");
+  return;
+#endif
   if (strstr(j, "\"sbNoIntro\"") && !strstr(j, "\"sbNoIntro\":0"))
     setenv("SB_NOINTRO", "1", 1);
   const char *e = strstr(j, "\"sbenv\"");

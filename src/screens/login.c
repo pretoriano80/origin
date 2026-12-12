@@ -693,6 +693,22 @@ static void draw_phone(void) {
   if (L.err[0])
     text_draw_wrapped(L.err, SB_W / 2, y, W, 3, PH_TX_SMALL + 1, 600, RGB(0xff, 0x8a, 0x8a), 0, ALIGN_CENTER, 18);
 }
+
+/* the width of what is shown (the words, or one bullet for each character of a password) before byte `at` of the
+   field's text */
+#define PW_BULLETS 120 /* a password shows at most this many dots (3 bytes each) */
+static float shown_width(const char *shown, const char *line, int at, int secret) {
+  char t[3 * PW_BULLETS + 1];
+  int n = at;
+  if (secret) {
+    n = 0;
+    for (int i = 0; i < at; i++)
+      n += (line[i] & 0xc0) != 0x80;
+    n *= 3;
+  }
+  snprintf(t, sizeof t, "%.*s", n, shown);
+  return text_width(t, 28, 500, 0);
+}
 static void draw(void) {
   if (form_touch()) {
     draw_phone();
@@ -808,18 +824,18 @@ static void draw(void) {
     for (int f = 0; f < 2; f++) {
       int foc = L.zone == f;
       const char *v = f ? L.pass : L.email;
-      char shown[256];
+      char shown[3 * PW_BULLETS + 1]; /* (was 256: a password of 86 characters or more wrote past it) */
       if (f) {
         size_t n = 0;
         for (const char *p = v; *p; p++)
           if ((*p & 0xc0) != 0x80)
             n++;
-        for (size_t i = 0; i < n && i < 120; i++) {
+        for (size_t i = 0; i < n && i < PW_BULLETS; i++) {
           shown[i * 3] = (char)0xe2;
           shown[i * 3 + 1] = (char)0x80;
           shown[i * 3 + 2] = (char)0xa2;
         }
-        shown[(n < 120 ? n : 120) * 3] = 0;
+        shown[(n < PW_BULLETS ? n : PW_BULLETS) * 3] = 0;
       } else
         snprintf(shown, sizeof shown, "%s", v);
       float nx = foc ? nudge_x(&L.nudge) : 0, ny = foc ? nudge_y(&L.nudge) : 0;

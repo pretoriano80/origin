@@ -15,6 +15,7 @@
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <limits.h>
 #include <string.h>
 #include <ctype.h>
 #include <dirent.h>
@@ -712,8 +713,10 @@ void p2p_resolve(const char *url, P2pCb cb, void *ud) {
   R.want = -1;
   if (*p == '/') {
     p++;
-    if (isdigit((unsigned char)*p))
-      R.want = atoi(p);
+    if (isdigit((unsigned char)*p)) {
+      long long w = strtoll(p, NULL, 10);
+      R.want = w > INT_MAX ? INT_MAX : (int)w; /* (a number past an int's range: no file, never another one) */
+    }
   }
   int m = snprintf(R.magnet, sizeof R.magnet, "magnet:?xt=urn:btih:%s", R.ih);
   const char *q = strchr(url, '?');

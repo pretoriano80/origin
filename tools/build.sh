@@ -16,6 +16,7 @@ source "$(dirname "${BASH_SOURCE[0]}")/paths.sh"
 TARGET="${1:-desktop}"; shift || true
 [ "$TARGET" = mac ] && TARGET=desktop
 RUN=0; CLEAN=0; CLEAN_TP=0; ABIS=()
+DEVLAUNCH=0; [ "${SB_DEV_LAUNCH:-0}" = 1 ] && DEVLAUNCH=1   # only SB_DEV_LAUNCH=1 makes a developer build (0, empty or unset: a release one)
 for a in "$@"; do case "$a" in --run) RUN=1;; --clean) CLEAN=1;; --clean-tp) CLEAN_TP=1;; -*) echo "unknown option $a"; exit 1;; *) ABIS+=("$a");; esac; done
 
 run_cmds() {   # a file of shell commands, one per line, run in parallel
@@ -59,6 +60,7 @@ app() {
   local c="$B/obj/cmds" newh o fl f
   OBJS=()
   if [ "$(cat "$B/obj/.appid" 2>/dev/null)" != "$APPID" ]; then rm -f "$B"/obj/*.o; echo "$APPID" > "$B/obj/.appid"; fi
+  if [ "$(cat "$B/obj/.devlaunch" 2>/dev/null)" != "$DEVLAUNCH" ]; then rm -f "$B"/obj/*.o; echo "$DEVLAUNCH" > "$B/obj/.devlaunch"; fi   # (a developer build's objects never end up in a release, nor the other way)
   newh="$(find "$ROOT/src" -name '*.h' -newer "$B/obj/.stamp" 2>/dev/null | head -1 || true)"; [ -f "$B/obj/.stamp" ] || newh=1
   : > "$c"
   for f in "$TP"/crypto/*.c "$ROOT"/src/core/*.c "$ROOT"/src/ui/*.c "$ROOT"/src/screens/*.c "$ROOT"/src/platform/$PLAT/*.c "$ROOT"/src/main.c; do
@@ -82,7 +84,8 @@ build_one() {   # one target, or one CPU type of Android
   OPT="-O2 -fno-strict-aliasing -ffunction-sections -fdata-sections"
   [ -n "${SB_FP:-}" ] && OPT="$OPT -fno-omit-frame-pointer -marm"   # SB_FP=1: frame pointers for the profiler
   [ -n "${SB_ASAN:-}" ] && OPT="-O1 -g -fsanitize=address -fno-omit-frame-pointer"
-  DEP_INC=""; BSUF=""; [ -n "${SB_ASAN:-}" ] && BSUF=-asan; MODULES_OFF=""
+  [ "$DEVLAUNCH" = 1 ] && OPT="$OPT -DSB_LAUNCH_ENV=1"   # SB_DEV_LAUNCH=1: webOS launch params may set SB_ switches (core/scrollin.c); never in a release
+  DEP_INC=""; BSUF=""; [ -n "${SB_ASAN:-}" ] && BSUF=-asan; MODULES_OFF=""; PLAT_SHARED=""   # PLAT_SHARED: a second source folder under src/platform that this target also compiles (Apple: apple)
   unset -f prepare_target 2>/dev/null || true
   source "$ROOT/tools/targets/$1.sh"
   [ $CLEAN = 1 ] && rm -rf "$B"
