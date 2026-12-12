@@ -309,7 +309,7 @@ static Setting playBase[16], playS[16];
 static Setting subsS[12];
 static Setting audS[4];
 static Setting lookS[9];
-static Setting perfS[2], imgPerfS[2];
+static Setting perfS[4];
 static Setting langS[2];
 static Setting keyS[5];
 static Setting addonS[MAX_ADDON_ROWS];
@@ -1049,6 +1049,13 @@ const TvCaps *tc = best_caps();
   int lw = rank_lang_wanted(), np = 0, na = 0;
   prefS[np++] = prefBase[PB_AUTO];
   prefS[np++] = prefBase[PB_LANG];
+  /* Second audio language - shown as sub-row under Preferred Audio Language */
+  static Setting prefSecAudioLang;
+  set_s(&prefSecAudioLang, "defaultAudioTrack2", "Secondary Audio Language",
+        "Used when no matching audio is available in Preferred Audio Language or the original language",
+        COMMON_LANGUAGES + 1, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES - 1, "");
+  prefSecAudioLang.sub = 1;
+  prefS[np++] = prefSecAudioLang;
   if (lw && !rank_custom())
     prefS[np++] = prefBase[PB_BEST]; /* (Custom has its own order: the Advanced ranking row says so) */
   for (int i = PB_ORIG; i < PB_N; i++) {
@@ -1150,8 +1157,8 @@ static void persistent_cache_changed(void) {
   int pct = atoi(store_get("persistentCachePct", "30"));
   cache_prune_configure(m, pct);
   int off = m != CACHE_LIMIT_CUSTOM;
-  if (perfS[1].off != off) {
-    perfS[1].off = off;
+  if (perfS[3].off != off) {
+    perfS[3].off = off;
     S.dirty = 1;
   }
 }
@@ -1174,8 +1181,8 @@ static void persistent_cache_stats(void) {
              (kept + 524288) / 1048576, (cap + 524288) / 1048576,
              !strcmp(mode, "custom") ? "Custom percentage of available storage, keeping at least 150 MB free."
                                       : "Auto uses 10% of available storage, keeping at least 150 MB free.");
-  if (strcmp(perfS[0].ds, d)) {
-    snprintf(perfS[0].ds, sizeof perfS[0].ds, "%s", d);
+  if (strcmp(perfS[2].ds, d)) {
+    snprintf(perfS[2].ds, sizeof perfS[2].ds, "%s", d);
     S.dirty = 1;
   }
 }
@@ -1247,12 +1254,9 @@ set_s(&playBase[15], "dvPrefer", "Dolby Vision",
   set_s(&audS[naud++], "uiSound", "Interface sounds", "A soft click as you move between titles", OO, 2, "false");
   set_s(&audS[naud++], "uiSoundVol", "Interface sound level",
         SB_PRECISE_POINTER_NAV ? "Relative to system volume" : "Of the TV\xe2\x80\x99s volume", SVOL, 10, "30");
-  set_s(&audS[naud++], "defaultAudioTrack2", "Second audio language",
-        "Used when no matching audio is available in Default audio language or the original language",
-        COMMON_LANGUAGES + 1, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES - 1, "");
   set_s(&prefBase[PB_AUTO], "enableDefaultAudioTrack", "Auto audio track",
         "Pick the audio language below when a film has several", OO, 2, "true");
-  set_s(&prefBase[PB_LANG], "defaultAudioTrack", "Audio language", "Preferred language for audio tracks",
+  set_s(&prefBase[PB_LANG], "defaultAudioTrack", "Preferred Audio Language", "Preferred language for audio tracks",
         COMMON_LANGUAGES + 1, sizeof COMMON_LANGUAGES / sizeof *COMMON_LANGUAGES - 1, "eng");
   set_s(&prefBase[PB_BEST], "__bestLang", "Prefer audio", "Over a higher resolution", OO, 2,
         "false"); /* (no stored key: it is autoBestRank lang / picture) */
@@ -1301,14 +1305,23 @@ set_s(&playBase[15], "dvPrefer", "Dolby Vision",
 #if SB_WINDOWED
   set_s(&lookS[nlook++], "uiScale", "Interface size", "Smaller fits more on the screen", UISC, 4, "100");
 #endif
-  set_s(&imgPerfS[0], "imgDecode", "Image decoder concurrency",
+  /* Performance settings (webOS: unified under Account and system → Performance) */
+  set_s(&perfS[0], "imgDecode", "Image decoder concurrency",
         "Automatic keeps the device safeguards. Balanced limits decoding to two images. "
         "Faster uses the normal CPU-based limit. Restart Origin to apply.",
         IMG_DECODE, 3, "auto");
-  set_s(&imgPerfS[1], "imgMemoryGuard", "Decoded image memory guard",
+  set_s(&perfS[1], "imgMemoryGuard", "Decoded image memory guard",
         "Keeps speculative decoded images waiting for upload near a 96 MiB target. "
         "Restart Origin to apply.",
         OO, 2, "true");
+  set_s(&perfS[2], "persistentCache", "Persistent Cache",
+        "Off = no persistent cache. Auto = 10% of available storage, keeping 150 MB free. "
+        "Custom = your percentage of available storage.",
+        PCACHE_MODE, 3, "auto");
+  set_s(&perfS[3], "persistentCachePct", "Custom percentage",
+        "Percentage of available storage for persistent cache. Minimum 150 MB free is kept.",
+        PCACHE_PCT, 4, "30");
+  perfS[3].off = strcmp(store_get("persistentCache", "auto"), "custom") != 0;
   /* language names are shown in their own language, never translated */
   set_s(&langS[0], "uiLang", "Language", "The app restarts in the new language", NULL, 0, "auto");
   {
@@ -1359,15 +1372,6 @@ set_s(&playBase[15], "dvPrefer", "Dolby Vision",
           "Off: straight into the last profile", OO, 2, "true");
   }
   int nab = about_opts();
-#if SB_WEBOS
-  set_s(&perfS[0], "persistentCache", "Persistent Cache",
-        "Auto uses 10% of available storage. Custom lets you choose 20–50%. Off disables persistent caching.",
-        PCACHE_MODE, 3, "auto");
-  set_s(&perfS[1], "persistentCachePct", "Custom percentage",
-        "Percentage of available storage reserved for the persistent cache. Only used in Custom mode.",
-        PCACHE_PCT, 4, "30");
-  perfS[1].off = strcmp(store_get("persistentCache", "auto"), "custom") != 0;
-#endif
   /* grouped by task: what you watch, what the screens look like, account and system; Log out on its own, last */
   Cat c[NCAT] = {
     { "Watch", "Preferences", "g_heart", "Audio, subtitles, resolution, source quality", NULL, prefS, PB_N,
@@ -1384,12 +1388,11 @@ set_s(&playBase[15], "dvPrefer", "Dolby Vision",
     { "Watch", "Audio", "set_aud", "DTS, interface sounds", NULL, audS, naud, 0 },
     { "Watch", "For You", "g_spark", "Recommendations on Home, region, languages", NULL, recsS, nr, 0 },
     { "Screens", "Appearance", "set_look", "Accent colour, filter panel and appearance", "look", lookS, nlook, 0 },
-    { "Screens", "Performance", "g_speed", "Image loading and memory use", NULL, imgPerfS, 2, 0 },
     { "Screens", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
     { "Account and system", "Account", "set_acct", "Stremio or Nuvio, and your profiles", NULL, profS, nprof, 0 },
     { "Account and system", "Addons", "set_addon", "", NULL, addonS, na, 0 },
 #if SB_WEBOS
-    { "Account and system", "Performance", "p_speed", "Persistent cache and memory use", NULL, perfS, 2, 0 },
+    { "Account and system", "Performance", "p_speed", "Image decoding, memory guard, persistent cache", NULL, perfS, 4, 0 },
 #endif
     { "Account and system", "Keys", "set_keys", "Titles in your language, ratings and reviews", "keys", keyS, nk, 0 },
     { "Account and system", "About", "info", "Version, updates, logs and support", "about", supS, nab, 0 },
