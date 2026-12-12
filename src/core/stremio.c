@@ -218,6 +218,7 @@ void sb_forget_local(void) {
   store_remove("recsDismissed"); /* (the account's "Not interested", as the Nuvio sign-out and the swap treat it) */
   store_remove("recsDismissedTT");
   store_remove("streams");
+  store_forget_copies(); /* (the old copies of state.json keep the sign-in key) */
   store_flush();
   lib_invalidate();
 }

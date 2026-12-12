@@ -297,6 +297,7 @@ void nv_logout(void) {
       store_remove(SCOPED[i]); /* (the languages in use stay: a preference of the TV's too, not the account's data) */
   syncGen++;
   store_scope_forget("nv-");
+  store_forget_copies(); /* (the old copies of state.json keep the session) */
   store_flush();
   lost = 0;
   lib_invalidate();
