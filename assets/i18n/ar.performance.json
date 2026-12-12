@@ -1,0 +1,11 @@
+{
+  "Performance": "الأداء",
+  "Image loading and memory use": "تحميل الصور واستخدام الذاكرة",
+  "Image decoder concurrency": "عدد عمليات فك ترميز الصور المتزامنة",
+  "Decoded image memory guard": "حماية ذاكرة الصور المفكوكة",
+  "Automatic keeps the device safeguards. Balanced limits decoding to two images. Faster uses the normal CPU-based limit. Restart Origin to apply.": "يحافظ الوضع التلقائي على وسائل حماية الجهاز. يحد الوضع المتوازن فك الترميز إلى صورتين. يستخدم الوضع الأسرع الحد المعتاد المعتمد على المعالج. أعد تشغيل Origin للتطبيق.",
+  "Keeps speculative decoded images waiting for upload near a 96 MiB target. Restart Origin to apply.": "يحافظ على الصور المفكوكة مسبقًا والمنتظرة للرفع ضمن حد مستهدف يقارب 96 ميبيبايت. أعد تشغيل Origin للتطبيق.",
+  "Automatic": "تلقائي",
+  "Balanced (2 at a time)": "متوازن (صورتان في كل مرة)",
+  "Faster (CPU-based limit)": "أسرع (حد يعتمد على المعالج)"
+}

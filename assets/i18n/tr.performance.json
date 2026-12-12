@@ -1,0 +1,11 @@
+{
+  "Performance": "Performans",
+  "Image loading and memory use": "Görsel yükleme ve bellek kullanımı",
+  "Image decoder concurrency": "Eşzamanlı görsel kod çözme",
+  "Decoded image memory guard": "Kod çözülmüş görseller için bellek sınırı",
+  "Automatic keeps the device safeguards. Balanced limits decoding to two images. Faster uses the normal CPU-based limit. Restart Origin to apply.": "Otomatik, cihazın koruma sınırlarını kullanır. Dengeli, kod çözmeyi aynı anda iki görselle sınırlar. Daha hızlı, normal CPU tabanlı sınırı kullanır. Uygulamak için Origin’i yeniden başlatın.",
+  "Keeps speculative decoded images waiting for upload near a 96 MiB target. Restart Origin to apply.": "Yüklenmeyi bekleyen önceden kodu çözülmüş görselleri yaklaşık 96 MiB hedefinde tutar. Uygulamak için Origin’i yeniden başlatın.",
+  "Automatic": "Otomatik",
+  "Balanced (2 at a time)": "Dengeli (aynı anda 2)",
+  "Faster (CPU-based limit)": "Daha hızlı (CPU tabanlı sınır)"
+}

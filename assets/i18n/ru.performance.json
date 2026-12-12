@@ -1,0 +1,11 @@
+{
+  "Performance": "Производительность",
+  "Image loading and memory use": "Загрузка изображений и использование памяти",
+  "Image decoder concurrency": "Параллельное декодирование изображений",
+  "Decoded image memory guard": "Ограничение памяти декодированных изображений",
+  "Automatic keeps the device safeguards. Balanced limits decoding to two images. Faster uses the normal CPU-based limit. Restart Origin to apply.": "Автоматический режим сохраняет ограничения устройства. Сбалансированный ограничивает декодирование двумя изображениями. Быстрый использует обычный лимит, зависящий от процессора. Перезапустите Origin для применения.",
+  "Keeps speculative decoded images waiting for upload near a 96 MiB target. Restart Origin to apply.": "Ограничивает объём заранее декодированных изображений, ожидающих загрузки, целевым значением около 96 МиБ. Перезапустите Origin для применения.",
+  "Automatic": "Автоматически",
+  "Balanced (2 at a time)": "Сбалансированный (2 одновременно)",
+  "Faster (CPU-based limit)": "Быстрый (лимит по процессору)"
+}

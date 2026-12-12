@@ -1,0 +1,11 @@
+{
+  "Performance": "Prestaties",
+  "Image loading and memory use": "Afbeeldingen laden en geheugengebruik",
+  "Image decoder concurrency": "Gelijktijdige afbeeldingsdecodering",
+  "Decoded image memory guard": "Geheugenlimiet voor gedecodeerde afbeeldingen",
+  "Automatic keeps the device safeguards. Balanced limits decoding to two images. Faster uses the normal CPU-based limit. Restart Origin to apply.": "Automatisch behoudt de beveiligingen van het apparaat. Gebalanceerd beperkt het decoderen tot twee afbeeldingen. Sneller gebruikt de normale CPU-gebaseerde limiet. Herstart Origin om toe te passen.",
+  "Keeps speculative decoded images waiting for upload near a 96 MiB target. Restart Origin to apply.": "Houdt vooraf gedecodeerde afbeeldingen die op upload wachten rond een doel van 96 MiB. Herstart Origin om toe te passen.",
+  "Automatic": "Automatisch",
+  "Balanced (2 at a time)": "Gebalanceerd (2 tegelijk)",
+  "Faster (CPU-based limit)": "Sneller (CPU-gebaseerde limiet)"
+}

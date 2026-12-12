@@ -925,19 +925,31 @@ static void *worker(void *a) {
 int img_init(const char *dir) {
   snprintf(cacheDir, sizeof cacheDir, "%s", dir);
   /* 4 cores say little on their own (a 1 GB Firestick has them too): every core but the drawing's only with the memory
-   * of a better device */
+   * of a better device. The user can keep the automatic 2 GB safeguard, cap at two, or use this CPU-based limit. */
   int mb = plat_mem_total_mb();
   long nc = sysconf(_SC_NPROCESSORS_ONLN);
   if (nc >= 4 && (mb <= 0 || mb >= 1500))
     decMax = nc > 5 ? 4 : (int)nc - 1;
-  if (mb > 0 && mb <= 2048 && decMax > 2)
-    decMax = 2; /* 3 decoders on a quad-core 2 GB stick compete with the drawing thread: two at most */
 #if SB_WINDOWED
   if (nc > 6)
     decMax = nc - 2 > 8 ? 8 : (int)nc - 2; /* a desktop CPU: every core but the drawing's and the system's, up to 8 */
 #endif
+  const char *decodeMode = store_get("imgDecode", "auto");
+  if (!strcmp(decodeMode, "balanced")) {
+    if (decMax > 2)
+      decMax = 2;
+  } else if (strcmp(decodeMode, "faster")) { /* automatic: retain the existing 2 GB safeguard */
+#if SB_WINDOWED
+    if (nc <= 6 && mb > 0 && mb <= 2048 && decMax > 2)
+#else
+    if (mb > 0 && mb <= 2048 && decMax > 2)
+#endif
+      decMax = 2; /* 3 decoders on a quad-core 2 GB stick compete with the drawing thread: two at most */
+  } /* faster deliberately bypasses only the 2 GB concurrency cap, not the CPU-based limit */
+  doneGuard = strcmp(store_get("imgMemoryGuard", "true"), "false") != 0;
   int n = mb > 0 && mb < 1200 ? 6 : WORKERS_MAX;
-  fprintf(stderr, "[img] %d workers, %d decoding at once\n", n, decMax);
+  fprintf(stderr, "[img] %d workers, %d decoding at once, decoded queue guard %s\n", n, decMax,
+          doneGuard ? "on (96 MiB target)" : "off");
   for (int i = 0; i < n; i++) {
     pthread_t t;
     pthread_create(&t, NULL, worker, (void *)(intptr_t)i);

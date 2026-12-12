@@ -254,6 +254,8 @@ static const Opt SS_OPTS[] = {
 };
 /* Continue Watching's next-episode retention, in days (0 = Off; 36500 = Always). */
 static const Opt CWN[] = { { "0", "Off" }, { "90", "3 months" }, { "365", "1 year" }, { "36500", "Always" } };
+static const Opt IMG_DECODE[] = { { "auto", "Automatic" }, { "balanced", "Balanced (2 at a time)" },
+                                  { "faster", "Faster (CPU-based limit)" } };
 static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "adaptive", "From the artwork" },
                                    { "purple", "Purple" },
@@ -275,9 +277,9 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "indigo", "Indigo" },
                                    { "graphite", "Graphite" } };
 #if SB_WEBOS
-#define NCAT 14
+#define NCAT 15
 #else
-#define NCAT 13
+#define NCAT 14
 #endif
 #define MAXROWS 48
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
@@ -285,11 +287,8 @@ enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB
 enum { AB_ON, AB_MODE, AB_NOLANG, AB_ORDER, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
-static Setting playBase[15], playS[15], subsS[10], audS[4], lookS[9], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
+static Setting playBase[15], playS[15], subsS[10], audS[4], lookS[9], perfS[2], imgPerfS[2], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
     profS[4];
-#if SB_WEBOS
-static Setting perfS[2];
-#endif
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
 static Cat cats[NCAT];
@@ -1252,6 +1251,14 @@ static void build(void) {
 #if SB_WINDOWED
   set_s(&lookS[nlook++], "uiScale", "Interface size", "Smaller fits more on the screen", UISC, 4, "100");
 #endif
+  set_s(&imgPerfS[0], "imgDecode", "Image decoder concurrency",
+        "Automatic keeps the device safeguards. Balanced limits decoding to two images. "
+        "Faster uses the normal CPU-based limit. Restart Origin to apply.",
+        IMG_DECODE, 3, "auto");
+  set_s(&imgPerfS[1], "imgMemoryGuard", "Decoded image memory guard",
+        "Keeps speculative decoded images waiting for upload near a 96 MiB target. "
+        "Restart Origin to apply.",
+        OO, 2, "true");
   /* language names are shown in their own language, never translated */
   set_s(&langS[0], "uiLang", "Language", "The app restarts in the new language", NULL, 0, "auto");
   {
@@ -1321,6 +1328,7 @@ static void build(void) {
     { "Watch", "Audio", "set_aud", "DTS, interface sounds", NULL, audS, naud, 0 },
     { "Watch", "For You", "g_spark", "Recommendations on Home, region, languages", NULL, recsS, nr, 0 },
     { "Screens", "Appearance", "set_look", "Accent colour, filter panel and appearance", "look", lookS, nlook, 0 },
+    { "Screens", "Performance", "g_speed", "Image loading and memory use", NULL, imgPerfS, 2, 0 },
     { "Screens", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
     { "Account and system", "Account", "set_acct", "Stremio or Nuvio, and your profiles", NULL, profS, nprof, 0 },
     { "Account and system", "Addons", "set_addon", "", NULL, addonS, na, 0 },

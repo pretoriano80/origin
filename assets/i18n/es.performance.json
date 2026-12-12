@@ -1,0 +1,11 @@
+{
+  "Performance": "Rendimiento",
+  "Image loading and memory use": "Carga de imágenes y uso de memoria",
+  "Image decoder concurrency": "Decodificación simultánea de imágenes",
+  "Decoded image memory guard": "Límite de memoria de imágenes decodificadas",
+  "Automatic keeps the device safeguards. Balanced limits decoding to two images. Faster uses the normal CPU-based limit. Restart Origin to apply.": "Automático mantiene las protecciones del dispositivo. Equilibrado limita la decodificación a dos imágenes. Rápido usa el límite habitual basado en la CPU. Reinicia Origin para aplicar los cambios.",
+  "Keeps speculative decoded images waiting for upload near a 96 MiB target. Restart Origin to apply.": "Mantiene cerca de un objetivo de 96 MiB las imágenes decodificadas por adelantado que esperan a cargarse. Reinicia Origin para aplicar los cambios.",
+  "Automatic": "Automático",
+  "Balanced (2 at a time)": "Equilibrado (2 a la vez)",
+  "Faster (CPU-based limit)": "Rápido (límite basado en CPU)"
+}
