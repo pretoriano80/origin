@@ -212,6 +212,9 @@ static const Opt SEEK[] = { { "5", "5s" }, { "10", "10s" }, { "15", "15s" }, { "
 static const Opt DTSM[] = {
   { "auto", "Auto" }, { "convert", "Convert" }, { "off", "Off" }
 }; /* DTS sound: found out by playing, always converted, or left to the TV */
+static const Opt DVPM[] = {
+  { "auto", "Auto" }, { "hdr10", "Prefer HDR10" }
+}; /* Dolby Vision: its streams first on a TV that has it, or the HDR10 ones */
 static const Opt BESTM[] = {
   { "best", "My preferences" }, { "first", "First in the addon's list" }
 }; /* Pick: the app's own ranking by the preferences, or the first stream of the first addon (the addons sort and filter) */
@@ -288,14 +291,31 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
 #else
 #define NCAT 14
 #endif
-#define MAXROWS 48
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
 enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB_N };
 enum { AB_ON, AB_MODE, AB_NOLANG, AB_ORDER, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
 static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
-static Setting playBase[15], playS[15], subsS[12], audS[4], lookS[9], perfS[2], imgPerfS[2], langS[2], keyS[5], addonS[40], acctS[1], supS[7],
-    profS[4];
+/* the addons' switches, and the "Sync addons now" row before them. It was 40, so an account with more than 39 addons
+   had the rest left out of this list (they still ran); a Setting is about 4 KB, so these rows are half a megabyte of
+   static memory: the sync row and a switch for each of the ADDONS_MAX addons an account can hold */
+#define MAX_ADDON_ROWS (ADDONS_MAX + 1)
+/* the rows the panel lays out, animates and scrolls (its position, height, animation and measure arrays): the longest
+   list is the addons', so no other category can reach the cap */
+#define MAXROWS MAX_ADDON_ROWS
+/* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
+   different category do not conflict here */
+static Setting playBase[16], playS[16];
+static Setting subsS[12];
+static Setting audS[4];
+static Setting lookS[9];
+static Setting perfS[2], imgPerfS[2];
+static Setting langS[2];
+static Setting keyS[5];
+static Setting addonS[MAX_ADDON_ROWS];
+static Setting acctS[1];
+static Setting supS[7];
+static Setting profS[4];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
 static Cat cats[NCAT];
@@ -996,7 +1016,10 @@ static int rank_refresh(void) {
 }
 /* the rows of Playback, Preferences and Autoplay as shown (they come and go with the settings they depend on) */
 static void play_layout(void) {
-  int on = strcmp(store_get("bgTrailer", "true"), "false") != 0, n = 0;
+int on = strcmp(store_get("bgTrailer", "true"), "false") != 0, n = 0;
+  char held[sizeof playS[0].k] = ""; /* (the row the focus is on, kept when a row above it goes or comes back) */
+  if (ncat > 0 && S.cat >= 0 && S.cat < ncat && cats[S.cat].opts == playS && S.idx >= 0 && S.idx < cats[S.cat].n)
+    snprintf(held, sizeof held, "%s", playS[S.idx].k);
   rank_refresh();
   for (int i = 0; i < 4; i++) {
     playS[n++] = playBase[i];
@@ -1009,10 +1032,12 @@ static void play_layout(void) {
   }
   if (on)
     playS[n++] = playBase[6];
-  const TvCaps *tc = best_caps();
+const TvCaps *tc = best_caps();
   if (tc && tc->dv) {
-    playS[n++] = playBase[7];
+    if (!best_dv_prefer())
+      playS[n++] = playBase[7]; /* (Prefer HDR10 leaves Blu-ray copies as they are: the switch would do nothing) */
     playS[n++] = playBase[11];
+    playS[n++] = playBase[15];
   }
 #if SB_HAS_USB
   iUsb = n;
@@ -1051,6 +1076,12 @@ static void play_layout(void) {
     int *cnt = cats[i].opts == playS ? &n : cats[i].opts == prefS ? &np : cats[i].opts == autoS ? &na : NULL;
     if (cnt) {
       cats[i].n = *cnt;
+      if (S.cat == i && cats[i].opts == playS && *held)
+        for (int j = 0; j < *cnt; j++)
+          if (!strcmp(playS[j].k, held)) {
+            S.idx = j;
+            break;
+          }
       if (S.cat == i && S.idx >= *cnt)
         S.idx = *cnt - 1;
     }
@@ -1174,6 +1205,10 @@ static void build(void) {
         "Their picture is converted on this TV so it shows in Dolby Vision, not HDR10", OO, 2, "true");
   set_s(&playBase[11], "dv5Convert", "Dolby Vision for profile 5", "Try remuxing when the TV does not report HDR", OO,
         2, "false");
+set_s(&playBase[15], "dvPrefer", "Dolby Vision",
+        "Auto ranks Dolby Vision streams first. Prefer HDR10 ranks HDR10 ones first and leaves Blu-ray copies as "
+        "they are",
+        DVPM, 2, "auto");
   set_s(&playBase[6], "bgTrailerVol", "Volume", "The sound comes up softly to this level", SVOL, 10, "70");
   playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
   usb_row();
@@ -1638,7 +1673,7 @@ int settings_apply_pref(const char *k, const char *v) {
   if (!strcmp(k, "bgTrailer") || !strcmp(k, "autoBestMode") || !strcmp(k, "autoBestRank") ||
       !strcmp(k, "autoBestNoLang") || !strcmp(k, "autoBestOrder") || !strcmp(k, "defaultAudioTrack") ||
       !strcmp(k, "forceOrigAudio") || !strcmp(k, "enableDefaultAudioTrack") || !strcmp(k, "prefRes") ||
-      !strcmp(k, "prefQuality") || !strcmp(k, "prefStreamType"))
+      !strcmp(k, "prefQuality") || !strcmp(k, "prefStreamType") || !strcmp(k, "dvPrefer"))
     play_layout();
   if (!strcmp(k, "accent"))
     accent_apply();
@@ -1849,6 +1884,8 @@ static void set_val(Setting *o, const char *v, int dir) {
     r->vAt = app_now();
     r->vDir = dir;
   }
+  if (!strcmp(o->k, "dvPrefer"))
+    play_layout(); /* last, the rows move: the Blu-ray copies switch goes with Prefer HDR10 and comes back with Auto */
 }
 
 /* ---- layout ---- */

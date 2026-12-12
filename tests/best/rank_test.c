@@ -22,6 +22,9 @@ double best_net_mbps(void) {
 
 static int fails;
 static const TvCaps TV4K = { 2160, 1, 1, 1, 1, 1, 0, 0 };
+static const TvCaps TVNODV = { 2160, 1, 0, 1, 1, 1, 0, 0 };
+static const TvCaps TVDVONLY = { 2160, 0, 1, 1, 1, 1, 0, 0 }; /* Dolby Vision but no HDR10 reported (Android reads
+                                                                   them apart) */
 static const TvCaps TVNOAV1 = { 2160, 1, 1, 0, 1, 1, 0, 0 };
 static const TvCaps *tvc = &TV4K; /* the TV and the line the next picks are made on */
 static double lineMbps = 500;
@@ -138,6 +141,50 @@ int main(void) {
   want("30 Mbps, lang: Portuguese that fits beats Portuguese that does not", pick("lang", "", "pob", pt, 3), 1);
   Stream pe[2] = { pt[0], pt[2] };
   want("30 Mbps, lang: ...and without it the heavy Portuguese, not the English", pick("lang", "", "pob", pe, 2), 0);
+  /* ---- Dolby Vision: Auto ranks its streams first on a TV that has it, Prefer HDR10 the HDR10 ones ---- */
+  {
+    lineMbps = 500;
+    durMin = 100;
+    Stream dh[3] = { mk("A", "Movie 2160p WEB-DL DV EAC3 5.1", 20, 0),
+                     mk("B", "Movie 2160p WEB-DL HDR10 EAC3 5.1", 20, 0),
+                     mk("C", "Movie 2160p WEB-DL EAC3 5.1", 20, 0) };
+    want("Dolby Vision TV, Auto: the Dolby Vision stream", pick("picture", "", NULL, dh, 3), 0);
+    best_set_dv_prefer(1);
+    want("Dolby Vision TV, Prefer HDR10: the HDR10 stream", pick("picture", "", NULL, dh, 3), 1);
+    Stream dv2[2] = { dh[0], dh[2] };
+    want("Dolby Vision TV, Prefer HDR10: Dolby Vision still beats a plain picture", pick("picture", "", NULL, dv2, 2),
+         0);
+    tvc = &TVNODV;
+    want("TV without Dolby Vision: the HDR10 stream either way", pick("picture", "", NULL, dh, 3), 1);
+    best_set_dv_prefer(0);
+    want("TV without Dolby Vision, Auto: the HDR10 stream", pick("picture", "", NULL, dh, 3), 1);
+    tvc = &TVDVONLY;
+    want("Dolby Vision without HDR10 reported, Auto: the Dolby Vision stream", pick("picture", "", NULL, dh, 3), 0);
+    best_set_dv_prefer(1);
+    want("Dolby Vision without HDR10 reported, Prefer HDR10: the same ranking as Auto",
+         pick("picture", "", NULL, dh, 3), 0);
+    want("Dolby Vision without HDR10 reported, Prefer HDR10: Dolby Vision beats a plain picture",
+         pick("picture", "", NULL, dv2, 2), 0);
+    best_set_dv_prefer(0);
+    tvc = &TV4K;
+    /* the profile tags: a hybrid named HDR.DVP8 is Dolby Vision, so Prefer HDR10 does not take it for HDR10 */
+    Stream hy[2] = { mk("A", "Movie 2160p WEB-DL HDR.DVP8 EAC3 5.1", 20, 0),
+                     mk("B", "Movie 2160p WEB-DL HDR10 EAC3 5.1", 20, 0) };
+    want("Dolby Vision TV, Auto: HDR.DVP8 is Dolby Vision, it comes first", pick("picture", "", NULL, hy, 2), 0);
+    best_set_dv_prefer(1);
+    want("Dolby Vision TV, Prefer HDR10: HDR.DVP8 is not HDR10, the HDR10 stream wins",
+         pick("picture", "", NULL, hy, 2), 1);
+    best_set_dv_prefer(0);
+    char hl[32];
+    best_hdr_of("Movie 2160p HDR.DVP8", hl, sizeof hl);
+    want("dvp8 reads as DV", !strcmp(hl, "DV"), 1);
+    best_hdr_of("Movie 2160p DVP7 HDR10", hl, sizeof hl);
+    want("dvp7 with HDR10 reads as DV and HDR10", !strcmp(hl, "DV \xc2\xb7 HDR10"), 1);
+    best_hdr_of("Movie 2160p DVP5", hl, sizeof hl);
+    want("dvp5 reads as DV", !strcmp(hl, "DV"), 1);
+    best_hdr_of("Movie 2160p HDR10 dvpn8 xdvp8 dvp80 dvp", hl, sizeof hl);
+    want("dvp inside other words is not Dolby Vision", !strcmp(hl, "HDR10"), 1);
+  }
   /* ---- the headroom: a sized direct file needs 2.5 times its average bitrate (P2P and unsized streams 1.3) ---- */
   {
     /* the report: 80-100 Mbps wifi buffered 50-60 GB films. A 150 min film on 90 Mbps, Hindi wanted: the 58 GB remux

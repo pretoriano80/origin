@@ -29,6 +29,8 @@ const TvCaps *best_caps(void); /* the kept answer, or NULL when never asked */
  */
 int best_learned(const char *what);
 void best_learn(const char *what, int yes);
+int best_dv_prefer(void); /* Settings > Playback > Dolby Vision: 1 prefer HDR10 over Dolby Vision, 0 auto */
+void best_set_dv_prefer(int on); /* (the pure test build: what best_dv_prefer says) */
 int best_dts_mode(void); /* Settings > Audio > DTS sound: 0 auto, 1 convert, 2 off (the TV plays it) */
 /* asks once (two luna calls on a worker, then kept); cb on the main thread, at once when already known */
 void best_caps_probe(void (*cb)(const TvCaps *c, void *ud), void *ud);

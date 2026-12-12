@@ -2583,8 +2583,8 @@ static int dv7_wanted(void) {
   int el = 0, p = mkv_dovi(mkv, &el);
   if (p != 7 && !(p == 5 && !el))
     return 0;
-  if (p == 7 && !strcmp(store_get("dv7Convert", "true"), "false"))
-    return 0;
+  if (p == 7 && (!strcmp(store_get("dv7Convert", "true"), "false") || best_dv_prefer()))
+    return 0; /* (a profile 7 picture stays as it is: HDR10 on the TV) */
   if (p == 5) {
     /* (a profile 5 picture that already shows as Dolby Vision stays as it is; when the TV doesn't say, only
        "dv5Convert" sends it through the local stream) */
@@ -2609,7 +2609,7 @@ static int dv7_defer_wanted(void) {
   if (P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available())
     return 0;
   /* (the profile isn't known yet: waiting pays when either profile could start converted) */
-  int p7 = strcmp(store_get("dv7Convert", "true"), "false") && best_learned("dv81Hls") != 0;
+  int p7 = strcmp(store_get("dv7Convert", "true"), "false") && !best_dv_prefer() && best_learned("dv81Hls") != 0;
   int p5 = !strcmp(store_get("dv5Convert", "false"), "true") && best_learned("dv5Hls") != 0;
   if (best_learned("hlsHevcOk") == 0 || (!p7 && !p5))
     return 0;
