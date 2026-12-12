@@ -217,9 +217,15 @@ static void deliver(Job *j) {
   }
   Trailer *t = calloc(1, sizeof *t);
   const char *hls = js_str(o, "hls", "");
-  /* HLS when IMDb has it: its MP4s mark too few keyframes for the TV to seek; the background trailer keeps the 480p MP4
-   */
-  if (*hls && !j->lq) {
+  /* Trailer quality: Auto starts with the 1080p or 720p MP4 (it plays where the HLS is refused), the HLS kept for when it
+     fails; High starts with the HLS, which the TV can seek (the MP4s mark too few keyframes). The background trailer
+     keeps the 480p MP4 */
+  int mp4First = js_num(o, "good", 0) > 0 && strcmp(store_get("trailerQuality", "mp4"), "hls");
+  if (*hls && !j->lq && mp4First) {
+    cpy(t->url, sizeof t->url, url);
+    cpy(t->alt, sizeof t->alt, hls);
+    cpy(t->mime, sizeof t->mime, "video/mp4");
+  } else if (*hls && !j->lq) {
     cpy(t->url, sizeof t->url, hls);
     cpy(t->alt, sizeof t->alt, url);
     cpy(t->mime, sizeof t->mime, "application/x-mpegurl");
@@ -810,6 +816,7 @@ static void imdb_reply(Job *j, const cJSON *v, const cJSON *subs) {
   const char *u = j->lq ? (*lo ? lo : *hi ? hi : full) : (*full ? full : *hi ? hi : lo);
   cJSON *o = cJSON_CreateObject();
   cJSON_AddStringToObject(o, "url", u);
+  cJSON_AddNumberToObject(o, "good", *full || *hi); /* an MP4 of 720p or more */
   cJSON_AddStringToObject(o, "hls", js_str(v, "hls", ""));
   cJSON_AddStringToObject(o, "name", js_str(v, "name", "Trailer"));
   cJSON_AddNumberToObject(o, "runtime", js_num(v, "run", 0));

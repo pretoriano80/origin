@@ -405,6 +405,8 @@ static const Opt TRAILL[] = { { "auto", "Same as audio language" },
                               { "chi", "Chinese" } }; /* Trailer language: TMDB's trailers in these (trailer.c) */
 static Setting trailBase; /* its row: not in playBase, whose size another row changes too */
 static Setting pipBase; /* Picture in Picture's: the same */
+static Setting trailQual; /* Trailer quality, under it */
+static const Opt TR_QUAL[] = { { "mp4", "Auto (MP4 first)" }, { "hls", "High (HLS preferred)" } };
 static const Opt RESO[] = { { "auto", "Best this TV can show" }, { "2160", "4K" }, { "1080", "1080p" }, { "720", "720p" } };
 #if SB_PIP
 static Setting pipAutoBase; /* Picture in picture (iPhone, iPad) */
@@ -518,7 +520,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 #define MAXROWS MAX_ADDON_ROWS
 /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
    different category do not conflict here */
-static Setting playBase[22], playS[26]; /* (and the Trailer row, and the USB drive's Debrid cache) */
+static Setting playBase[22], playS[27]; /* (and the two Trailer rows, and the USB drive's Debrid cache) */
 static Setting usbBase[3];
 static Setting subsS[16];
 static Setting audS[5];
@@ -1841,6 +1843,7 @@ static void play_layout(void) {
     playS[n++] = playBase[6];
   playS[n++] = trailBase; /* the manual Trailer button too, so it stays when the previews are off */
 #if SB_DISCORD
+  playS[n++] = trailQual;
   if (discord_available())
     playS[n++] = playBase[20]; /* the Discord status: a computer's, with the Discord app beside it */
 #endif
@@ -2212,6 +2215,8 @@ static void build(void) {
         sizeof TRAILL / sizeof *TRAILL, "auto");
   playBase[6].sub = 1; /* (shown right under the trailers while they are on: play_layout; drawn as theirs, set in) */
   usb_row();
+  set_s(&trailQual, "trailerQuality", "Trailer quality",
+        "Auto prefers MP4 (faster start). High prefers HLS (better seek)", TR_QUAL, 2, "mp4");
   set_s(&subsS[0], "subsProvider", "Preferred subtitle add-on",
         "A matching track from this add-on takes priority over subtitles in the file", subProviderOpts, 1, "");
   subs_provider_opts();

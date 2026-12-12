@@ -381,6 +381,7 @@ static struct {
   unsigned tok, gen; /* gen: the trailer asked for last; an older one's metadata, answering late, is dropped */
   char type[16], id[64];
   int busy;
+  double at; /* when it was asked for */
 } TR;
 static void on_trailer(const Trailer *t, const char *err, void *ud) {
   (void)err;
@@ -399,7 +400,7 @@ static void on_trailer(const Trailer *t, const char *err, void *ud) {
   snprintf(s.url, sizeof s.url, "%s", t->url);
   snprintf(s.name, sizeof s.name, "%s", T(t->name[0] ? t->name : "Trailer"));
   if (t->alt[0])
-    player_fallback(t->alt); /* HLS first (IMDb's MP4s mark too few keyframes to seek), the MP4 when it fails */
+    player_fallback(t->alt); /* the HLS or the MP4 first (Trailer quality), the other when it fails */
   player_trailer_subs(t->subs, t->nsubs);
   app_play(&s, "other", TR.id, TR.id, 0);
 }
@@ -419,6 +420,7 @@ void detail_trailer(const char *type, const char *id, const char *name) {
   snprintf(TR.id, sizeof TR.id, "%s", id);
   TR.busy = 1;
   TR.tok = 0;
+  TR.at = app_now();
   TR.gen++;
   player_prepare("other", id, id, T("Trailer")); /* the title's art at once, the trailer found behind it */
   cJSON *m = sb_meta_cached(type, id);
@@ -1870,7 +1872,21 @@ static int key_in(int k) {
   paint();
   return 1;
 }
+static void trailer_timeout(void) { /* a title's page or a trailer's search that never answers: said after 20 s */
+  if (!TR.busy || app_now() - TR.at < 20)
+    return;
+  TR.busy = 0;
+  TR.gen++;
+  if (TR.tok)
+    trailer_cancel(TR.tok);
+  TR.tok = 0;
+  if (!player_waiting())
+    return;
+  player_close();
+  toast(T("Trailer took too long to load"), 3000, NULL);
+}
 static void tick(float dt) {
+  trailer_timeout();
   if (live_page()) {
     Item it;
     if (!player_open() && board_live_moved(ID(), &it)) { /* back from Channel + / -: the page of the channel left on */

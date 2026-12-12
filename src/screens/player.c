@@ -9623,11 +9623,14 @@ void player_tick(float dt) {
     P.nlGaveUp = 0;
   }
 #endif
-  if ((vs == VID_ERROR || P.r81.release) && !P.failed && P.started) {
+  /* a trailer's HLS that never starts (no error either): its MP4 after 15 s */
+  int stalled = P.isTrailer && P.alt[0] && !P.altTried && P.started && !P.live && !P.pictured && vs != VID_PLAYING &&
+                strstr(P.url, ".m3u8") && now_() - P.openedAt > 15;
+  if ((vs == VID_ERROR || P.r81.release || stalled) && !P.failed && P.started) {
     if (P.alt[0] && !P.altTried) {
       P.altTried = 1;
       P.r81.release = 0;
-      fprintf(stderr, "[player] error, the fallback URL\n");
+      fprintf(stderr, "[player] %s, the fallback URL\n", stalled ? "the trailer does not start" : "error");
       /* the place asked and not yet reached, else the last one reached */
       double at = P.loadAt > 0 ? P.loadAt : P.lastPos;
       P.loadAt = 0;
