@@ -294,9 +294,11 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
 #endif
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
 enum { PB_AUTO, PB_LANG, PB_BEST, PB_ORIG, PB_SUBS, PB_RES, PB_QUAL, PB_TYPE, PB_N };
+/* prefS needs extra space for sub-rows (Secondary Audio Language, Second Subtitle Language) */
+#define PREF_S_MAX (PB_N + 2)
 enum { AB_ON, AB_MODE, AB_NOLANG, AB_ORDER, AB_N };
 static Setting recsS[12 + RECS_MAX_LANGS];
-static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
+static Setting prefBase[PB_N], prefS[PREF_S_MAX], autoBase[AB_N], autoS[AB_N];
 /* the addons' switches, and the "Sync addons now" row before them. It was 40, so an account with more than 39 addons
    had the rest left out of this list (they still ran); a Setting is about 4 KB, so these rows are half a megabyte of
    static memory: the sync row and a switch for each of the ADDONS_MAX addons an account can hold */
@@ -1378,8 +1380,8 @@ set_s(&playBase[15], "dvPrefer", "Dolby Vision",
   int nab = about_opts();
   /* grouped by task: what you watch, what the screens look like, account and system; Log out on its own, last */
   Cat c[NCAT] = {
-    { "Watch", "Preferences", "g_heart", "Audio, subtitles, resolution, source quality", NULL, prefS, PB_N,
-      0 }, /* (the counts: play_layout) */
+    { "Watch", "Preferences", "g_heart", "Audio, subtitles, resolution, source quality", NULL, prefS, 0,
+      0 }, /* (count set in play_layout) */
     { "Watch", "Autoplay", "g_bolt", "Plays a stream by itself", NULL, autoS, AB_N, 0 },
     { "Watch", "Playback", "set_play", "Seek step, next episode, picture size", NULL, playS, 6, 0 },
 { "Watch", "Subtitles", "set_subs", "Size, colour, opacity, background, provider", "subs", subsS,
