@@ -2091,7 +2091,7 @@ void settings_cache_limit(void (*apply)(int mode, int value)) {
 }
 static void perf_cache_opts(void) {
   set_s(&perfS[PERF_CACHE], "persistentCache", T("Persistent Cache"),
-        T("Auto uses 10% of the available storage, Custom your own share. Off keeps nothing on the TV"), PCACHE_MODE, 3,
+        T("Auto uses a tenth of the available storage, Custom your own share. Off keeps nothing on the TV"), PCACHE_MODE, 3,
         "auto");
   perfS[PERF_CACHE].raw = 1; /* (perf_tick writes its words with numbers in them) */
   set_s(&perfS[PERF_CACHE_PCT], "persistentCachePct", "Custom percentage",
@@ -2126,7 +2126,7 @@ static void perf_tick(void) { /* the row's words: how much is kept, of how much 
     size_t n = (size_t)snprintf(d, sizeof d, "%s\n", T2("Managed cache: {a} MB of {b} MB.", "a", a, "b", b));
     if (n < sizeof d)
       snprintf(d + n, sizeof d - n, "%s",
-               T1("{n}% of the available storage, keeping at least 150 MB free.", "n",
+               T1("Share of the available storage: {n}%. At least 150 MB stays free.", "n",
                   !strcmp(mode, "custom") ? store_get("persistentCachePct", "30") : "10"));
   }
   if (strcmp(perfS[PERF_CACHE].ds, d)) {
