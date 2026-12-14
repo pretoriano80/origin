@@ -1521,9 +1521,13 @@ void gfx_image(GLuint tex, float x, float y, float w, float h, float r, uint32_t
    layout units in front, drawn as a fine grid of quads so it keeps its perspective */
 void gfx_alpha_tex_uv(GLuint tex, float x, float y, float w, float h, uint32_t c, float u0, float v0, float u1,
                       float v1) {
+  gfx_alpha_tex_uv_r(tex, x, y, w, h, c, u0, v0, u1, v1, 0);
+}
+void gfx_alpha_tex_uv_r(GLuint tex, float x, float y, float w, float h, uint32_t c, float u0, float v0, float u1,
+                        float v1, float r) {
   if (!tex || invisible(c) || clipped_out(x, y, w, h))
     return;
-  quad(P_ALPHA, tex, x, y, w, h, 0, 0, 0, 0, c, c, c, c, u0, v0, u1, v1);
+  quad(P_ALPHA, tex, x, y, w, h, r, 0, 0, 0, c, c, c, c, u0, v0, u1, v1);
 }
 void gfx_tex_update(GLuint t, const unsigned char *px, int x, int y, int w, int h, int ch) {
   gfx_flush(); /* what is queued draws first (each flush binds its own texture again) */
@@ -1533,9 +1537,12 @@ void gfx_tex_update(GLuint t, const unsigned char *px, int x, int y, int w, int 
   glTexSubImage2D(GL_TEXTURE_2D, 0, x, y, w, h, f, GL_UNSIGNED_BYTE, px);
 }
 void gfx_alpha_tex(GLuint tex, float x, float y, float w, float h, uint32_t c) {
+  gfx_alpha_tex_r(tex, x, y, w, h, c, 0);
+}
+void gfx_alpha_tex_r(GLuint tex, float x, float y, float w, float h, uint32_t c, float r) {
   if (!tex || invisible(c) || clipped_out(x, y, w, h))
     return;
-  quad(P_ALPHA, tex, x, y, w, h, 0, 0, 0, 0, c, c, c, c, 0, 0, 1, 1);
+  quad(P_ALPHA, tex, x, y, w, h, r, 0, 0, 0, c, c, c, c, 0, 0, 1, 1);
 }
 
 /* ---- offscreen pictures ------------------------------------------------------------------- */

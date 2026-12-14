@@ -2463,12 +2463,14 @@ static void bill_draw(Board *b) {
     if (va > 0.001f)
       gfx_hole(X, Y, W, H, 28, va);
   }
-  gfx_ring(X, Y, W, H, 28, 2, WHITE_A(70));
+  /* shading gradients: horizontal first (partial width, no radius), then vertical (full width, rounded to match
+   * billboard) */
   if (rtl)
     gfx_alpha_tex_uv(grad_tex(0), X + W * 0.35f, Y, W * 0.65f, H, RGB(10, 10, 11), 1, 0, 0, 1);
   else
     gfx_alpha_tex(grad_tex(0), X, Y, W * 0.65f, H, RGB(10, 10, 11));
-  gfx_alpha_tex(grad_tex(1), X, Y, W, H, RGB(10, 10, 11));
+  gfx_alpha_tex_r(grad_tex(1), X, Y, W, H, RGB(10, 10, 11), 28);
+  gfx_ring(X, Y, W, H, 28, 2, WHITE_A(70));
   /* the words: logo (or name), facts, Play / More info; they fade between titles with the hero */
   float ha = b->heroA.v, x = rtl ? X + W - 60 : X + 60, by = Y + H - 56 - 66;
   int align = rtl ? ALIGN_RIGHT : ALIGN_LEFT;

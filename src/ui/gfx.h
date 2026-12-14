@@ -152,8 +152,11 @@ void gfx_image(GLuint tex, float x, float y, float w, float h, float radius, uin
 void gfx_alpha_tex_rot(GLuint tex, float x, float y, float w, float h, float deg, uint32_t c, float u0, float v0,
                        float u1, float v1); /* turned about its centre */
 void gfx_alpha_tex(GLuint tex, float x, float y, float w, float h, uint32_t color);
+void gfx_alpha_tex_r(GLuint tex, float x, float y, float w, float h, uint32_t color, float r);
 void gfx_alpha_tex_uv(GLuint tex, float x, float y, float w, float h, uint32_t color, float u0, float v0, float u1,
                       float v1);
+void gfx_alpha_tex_uv_r(GLuint tex, float x, float y, float w, float h, uint32_t color, float u0, float v0, float u1,
+                        float v1, float r);
 void gfx_tex_update(GLuint tex, const unsigned char *px, int x, int y, int w, int h,
                     int channels); /* replaces a part of a texture */
 
