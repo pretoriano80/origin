@@ -137,7 +137,7 @@ const char *update_current(void) {
   return U.cur;
 }
 const char *update_avail(void) {
-  return U.has ? U.avail.ver : NULL;
+  return SB_UPDATES && U.has ? U.avail.ver : NULL;
 }
 int update_note_count(void) {
   return U.has ? U.avail.nnotes : 0;
@@ -318,7 +318,7 @@ static void done(const Rel *best, int manual) {
 }
 /* Settings > About "Check for updates automatically" (updAuto; on Windows the setup's box too) */
 static int auto_on(void) {
-  return strcmp(store_get("updAuto", "true"), "false") != 0;
+  return SB_UPDATES && strcmp(store_get("updAuto", "true"), "false") != 0;
 }
 static void on_releases(int st, const unsigned char *body, size_t len, void *ud);
 static int is_hex64(const char *s);

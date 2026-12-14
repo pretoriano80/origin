@@ -7,6 +7,7 @@
 
 enum { UPD_IDLE = 0, UPD_CHECKING, UPD_AVAIL, UPD_NONE, UPD_ERROR, UPD_INSTALLING };
 void update_tick(float dt); /* every frame (the start check, the install's replies, the notice) */
+#define SB_UPDATES 0 /* this fork has no release feed of its own: upstream's is neither asked nor offered */
 void update_check(int manual); /* manual: now, with a toast for "latest" / "could not check" */
 void update_install(void);
 const char *update_current(void); /* the running version (appinfo.json) */
