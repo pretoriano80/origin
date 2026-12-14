@@ -1,0 +1,879 @@
+/* The library's side of WeTrakr (core/wetrakr.c): what is changed here noted for it (LibHooks), and what it knows
+   applied to the library: watched films and episodes, places in what is being watched, a title's status. Two marks are
+   kept on an item: "_wetrakrPlanningPending" (saved here, not yet in WeTrakr's Planning; never sent to an account) and
+   its state's "wetrakrOwnership" (which plays came from WeTrakr and which were made here, so neither is counted
+   twice). Main thread only */
+#include "core/stremio.h"
+#include "core/debuglog.h"
+#include "core/json.h"
+#include "core/nuvio.h"
+#include "core/store.h"
+#include "core/upnext.h"
+#include "core/wetrakr.h"
+#include "core/wetrakr_history_ownership.h"
+#include "core/wetrakr_history_reconcile.h"
+#include "core/wetrakr_history_resolver.h"
+#include "core/wetrakr_progress.h"
+#include "core/wetrakr_sync_state.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+#include <time.h>
+
+#define PENDING "_wetrakrPlanningPending"
+
+static void now_iso(char *out, size_t cap) {
+  time_t t = time(NULL);
+  struct tm tm;
+  gmtime_r(&t, &tm);
+  strftime(out, cap, "%Y-%m-%dT%H:%M:%S.000Z", &tm);
+}
+static int ep_encode(cJSON *s, const cJSON *videos, const int *flags) {
+  char *bits = sb_watched_bits(videos, flags);
+  if (!bits)
+    return 0;
+  cJSON_DeleteItemFromObjectCaseSensitive(s, "watched");
+  cJSON_AddStringToObject(s, "watched", bits);
+  cJSON_DeleteItemFromObjectCaseSensitive(s, "watchedEpisodes");
+  free(bits);
+  return 1;
+}
+static const char *meta_imdb_id(const cJSON *meta) {
+  const char *id = js_str(meta, "id", "");
+  if (!sb_is_imdb(id))
+    id = js_str(meta, "imdb_id", "");
+  return sb_is_imdb(id) ? id : NULL;
+}
+
+/* ---- whose plays they are ---- */
+static int history_ownership_set(cJSON *root, const char *key, cJSON *entry) {
+  if (!cJSON_IsObject(root) || !key || !*key || !entry) { cJSON_Delete(entry); return 0; }
+  cJSON *old = cJSON_GetObjectItemCaseSensitive(root, key);
+  if (old) {
+    entry->string = strdup(key);
+    if (!entry->string || !cJSON_ReplaceItemViaPointer(root, old, entry)) {
+      cJSON_Delete(entry);
+      return 0;
+    }
+    return 1;
+  }
+  if (!cJSON_AddItemToObject(root, key, entry)) { cJSON_Delete(entry); return 0; }
+  return 1;
+}
+
+static cJSON *history_ownership_root(cJSON *state) {
+  const cJSON *old = cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership");
+  return cJSON_IsObject(old) ? cJSON_Duplicate(old, 1) : cJSON_CreateObject();
+}
+
+/* the plays made here, noted under a film's or an episode's key: once WeTrakr knows the title, or can come to */
+static void ownership_note(cJSON *state, const char *key, int count, int episode) {
+  cJSON *root = history_ownership_root(state);
+  const cJSON *old = cJSON_GetObjectItemCaseSensitive(root, key);
+  if (!old && !wetrakr_connected()) {
+    cJSON_Delete(root);
+    return;
+  }
+  cJSON *none = cJSON_CreateObject();
+  cJSON_AddArrayToObject(none, "play_ids");
+  const cJSON *from = old ? old : none;
+  cJSON *entry = episode ? wetrakr_history_ownership_episode_local(from, count)
+                         : wetrakr_history_ownership_movie_local(from, count);
+  int ok = root && entry && history_ownership_set(root, key, entry);
+  cJSON_Delete(none);
+  if (ok) {
+    cJSON_DeleteItemFromObjectCaseSensitive(state, "wetrakrOwnership");
+    ok = cJSON_AddItemToObject(state, "wetrakrOwnership", root);
+  } else if (!root)
+    cJSON_Delete(entry);
+  if (!ok) {
+    cJSON_Delete(root);
+    SB_DEBUG_LOG("[wetrakr-history] could not note a play made here\n");
+  }
+}
+/* Tracking status lives at the wetrakrOwnership root (one status per title,
+ * separate from per-movie/per-episode play ownership entries). Values:
+ * "planning", "watching", "watched", "dropped", "paused", or NULL/absent. */
+static void history_ownership_root_status(cJSON *root, const char *status) {
+  cJSON *old = cJSON_GetObjectItemCaseSensitive(root, "tracking_status");
+  if (old) {
+    if (!status || !*status) cJSON_DeleteItemFromObjectCaseSensitive(root, "tracking_status");
+    else cJSON_SetValuestring(old, status);
+  } else if (status && *status) {
+    cJSON_AddStringToObject(root, "tracking_status", status);
+  }
+}
+static void history_ownership_set_tracking_status(cJSON *state, const char *status) {
+  if (!state) return;
+  cJSON *root = cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership");
+  if (!root) {
+    if (!status || !*status) return; /* nothing to clear */
+    root = cJSON_CreateObject();
+    if (!root || !cJSON_AddItemToObjectCS(state, "wetrakrOwnership", root)) {
+      cJSON_Delete(root);
+      return;
+    }
+  }
+  history_ownership_root_status(root, status);
+}
+
+static const char *history_ownership_get_tracking_status(const cJSON *state) {
+  if (!state) return NULL;
+  const cJSON *root = cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership");
+  if (!root || !cJSON_IsObject(root)) return NULL;
+  const cJSON *v = cJSON_GetObjectItemCaseSensitive(root, "tracking_status");
+  if (!cJSON_IsString(v) || !v->valuestring || !*v->valuestring) return NULL;
+  return v->valuestring;
+}
+
+
+/* ---- the ids a title goes by ---- */
+static const char *id_alias_get(const char *type, const char *id) {
+  char key[96];
+  snprintf(key, sizeof key, "%s_%s", type, id);
+  const char *a = js_str(store_node("idAliases"), key, "");
+  return sb_is_imdb(id) ? id : *a ? a : NULL;
+}
+static void history_add_id_string(cJSON *ids, const cJSON *meta, const char *target, const char *source) {
+  const char *value = js_str(meta, source, "");
+  if (value[0] && strlen(value) < 128) cJSON_AddStringToObject(ids, target, value);
+}
+static void history_add_id_number(cJSON *ids, const cJSON *meta, const char *target, const char *source) {
+  double value = js_num(meta, source, 0);
+  if (value > 0 && value <= 2147483647.0 && value == (double)(long long)value)
+    cJSON_AddNumberToObject(ids, target, value);
+}
+static cJSON *history_wetrakr_ids(const char *type, const char *id) {
+  const cJSON *meta = sb_meta_cached(type, id);
+  const cJSON *nested = cJSON_GetObjectItemCaseSensitive((cJSON *)meta, "ids");
+  cJSON *ids = cJSON_CreateObject();
+  if (!ids) return NULL;
+  const char *imdb = meta_imdb_id(meta);
+  if (!imdb) {
+    const char *nested_imdb = js_str(nested, "imdb", "");
+    if (sb_is_imdb(nested_imdb)) imdb = nested_imdb;
+  }
+  if (!imdb && sb_is_imdb(id)) imdb = id;
+  if (imdb) cJSON_AddStringToObject(ids, "imdb", imdb);
+#define ADD_STR(dst, src) do { history_add_id_string(ids, meta, dst, src); if (!cJSON_GetObjectItemCaseSensitive(ids, dst)) history_add_id_string(ids, nested, dst, dst); } while (0)
+#define ADD_NUM(dst, src) do { history_add_id_number(ids, meta, dst, src); if (!cJSON_GetObjectItemCaseSensitive(ids, dst)) history_add_id_number(ids, nested, dst, dst); } while (0)
+  ADD_NUM("tmdb", "tmdb_id"); ADD_NUM("tvdb", "tvdb_id"); ADD_NUM("trakt", "trakt_id");
+  ADD_NUM("simkl", "simkl_id"); ADD_NUM("myanimelist", "myanimelist_id");
+  ADD_NUM("anilist", "anilist_id"); ADD_NUM("kitsu", "kitsu_id");
+  ADD_NUM("anidb", "anidb_id"); ADD_NUM("tvrage", "tvrage_id");
+  ADD_STR("letterboxd", "letterboxd_id");
+#undef ADD_STR
+#undef ADD_NUM
+  if (!cJSON_GetArraySize(ids) && id && !strncmp(id, "tmdb:", 5)) {
+    char *end = NULL; long v = strtol(id + 5, &end, 10);
+    if (end && !*end && v > 0) cJSON_AddNumberToObject(ids, "tmdb", v);
+  }
+  if (!cJSON_GetArraySize(ids)) { cJSON_Delete(ids); return NULL; }
+  return ids;
+}
+
+/* ---- what changes here ---- */
+static void pending_set(cJSON *l, int on) {
+  cJSON_DeleteItemFromObjectCaseSensitive(l, PENDING);
+  if (on)
+    cJSON_AddBoolToObject(l, PENDING, 1);
+}
+static void on_added(const Item *it, cJSON *l) { /* saved by the viewer, not by an import */
+  if (strcmp(it->type, "movie") && strcmp(it->type, "series"))
+    return;
+  pending_set(l, 1);
+  wetrakr_library_changed();
+}
+/* Removing an unwatched title takes it out of WeTrakr's Planning too. One watched, dropped or being watched keeps its
+   place there */
+static void on_removed(const Item *it, cJSON *l) {
+  pending_set(l, 0);
+  if (!wetrakr_connected() || lib_item_watched(it))
+    return;
+  cJSON *ids = history_wetrakr_ids(it->type, js_str(l, "_id", ""));
+  if (!ids)
+    return;
+  if (!strcmp(it->type, "movie"))
+    wetrakr_local_remove_planning_movie(ids);
+  else
+    wetrakr_local_remove_planning_show(ids);
+  cJSON_Delete(ids);
+}
+/* A film marked watched or not. Connected, "not watched" takes back the last play and leaves the older ones, as
+   WeTrakr's own does */
+static void on_movie(cJSON *l, int on, int plays, int flagged) {
+  cJSON *s = cJSON_GetObjectItemCaseSensitive(l, "state");
+  if (!on && wetrakr_connected() && plays > 1) {
+    cJSON_DeleteItemFromObjectCaseSensitive(s, "timesWatched");
+    cJSON_AddNumberToObject(s, "timesWatched", plays - 1);
+    if (flagged) {
+      cJSON_DeleteItemFromObjectCaseSensitive(s, "flaggedWatched");
+      cJSON_AddNumberToObject(s, "flaggedWatched", flagged);
+    }
+  }
+  ownership_note(s, "movie", (int)js_num(s, "timesWatched", 0), 0);
+  pending_set(l, !on);
+  if (!wetrakr_connected() || (!on && plays <= 0 && !flagged))
+    return;
+  cJSON *ids = history_wetrakr_ids("movie", js_str(l, "_id", ""));
+  if (!ids || !wetrakr_local_watch_movie(ids, on, on ? js_str(s, "lastWatched", NULL) : NULL))
+    SB_DEBUG_LOG("[wetrakr-history] a film's change was not queued (%s)\n", ids ? "outbox" : "no ids known");
+  cJSON_Delete(ids);
+}
+/* Episodes marked watched or not: before and after, a flag per video. Only the ones that changed are sent */
+static void on_episodes(cJSON *l, const cJSON *videos, const int *before, const int *after, int on) {
+  cJSON *s = cJSON_GetObjectItemCaseSensitive(l, "state"), *changed = cJSON_CreateArray();
+  const cJSON *v;
+  int k = 0, all = 1;
+  cJSON_ArrayForEach(v, videos) {
+    int se = (int)js_num(v, "season", -1), ep = (int)js_num(v, "episode", js_num(v, "number", 0));
+    if (!after[k])
+      all = 0;
+    if (before[k] != after[k] && se >= 0 && ep > 0) {
+      char key[48];
+      snprintf(key, sizeof key, "episode:%d:%d", se, ep);
+      ownership_note(s, key, on, 1);
+      cJSON *at = cJSON_CreateObject();
+      cJSON_AddNumberToObject(at, "season", se);
+      cJSON_AddNumberToObject(at, "episode", ep);
+      if (!cJSON_AddItemToArray(changed, at))
+        cJSON_Delete(at);
+    }
+    k++;
+  }
+  pending_set(l, !all);
+  if (wetrakr_connected() && cJSON_GetArraySize(changed)) {
+    cJSON *ids = history_wetrakr_ids("series", js_str(l, "_id", ""));
+    if (!ids || !wetrakr_local_watch_episodes(ids, changed, on, on ? js_str(s, "lastWatched", NULL) : NULL))
+      SB_DEBUG_LOG("[wetrakr-history] an episode's change was not queued (%s)\n", ids ? "outbox" : "no ids known");
+    cJSON_Delete(ids);
+  }
+  cJSON_Delete(changed);
+}
+static void on_sending(cJSON *copy) { /* what goes to the account */
+  pending_set(copy, 0);
+}
+static void on_pulled(const cJSON *was, cJSON *now) { /* a newer copy of a title from the account */
+  if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(was, PENDING)))
+    pending_set(now, 1);
+}
+static const LibHooks HOOKS = { on_added,   on_removed, on_movie, on_episodes, wetrakr_progress_changed,
+                                on_sending, on_pulled,  wetrakr_sync_request };
+void wetrakr_lib_init(void) {
+  if (wetrakr_configured())
+    libHooks = &HOOKS;
+}
+
+/* ---- what WeTrakr confirms and what it knows ---- */
+/* Clear explicit Planning outbox markers only after WeTrakr confirms the whole
+ * submitted batch. Prepare datastore copies first, then mutate and durably flush
+ * the local Library in one operation. */
+int lib_wetrakr_planning_pending_clear(const cJSON *entries) {
+  if (!cJSON_IsArray(entries)) return 0;
+  int n = cJSON_GetArraySize(entries);
+  if (n <= 0 || n > 128) return n == 0;
+  cJSON **items = calloc((size_t)n, sizeof *items);
+  cJSON *changed = acct_is_nuvio() ? NULL : cJSON_CreateArray();
+  if (!items || (!acct_is_nuvio() && !changed)) { free(items); cJSON_Delete(changed); return 0; }
+  int ok = 1;
+  for (int i = 0; i < n && ok; i++) {
+    const cJSON *entry = cJSON_GetArrayItem(entries, i);
+    const char *id = js_str(entry, "id", "");
+    const char *type = js_str(entry, "type", "");
+    cJSON *item = id[0] ? lib_get(id) : NULL;
+    cJSON *marker = item ? cJSON_GetObjectItemCaseSensitive(item, PENDING) : NULL;
+    if (!item || js_bool(item, "removed", 0) ||
+        (strcmp(type, "movie") && strcmp(type, "series")) ||
+        strcmp(js_str(item, "type", ""), type) || !cJSON_IsTrue(marker)) { ok = 0; break; }
+    items[i] = item;
+    if (changed) {
+      cJSON *copy = cJSON_Duplicate(item, 1);
+      cJSON *copy_marker = copy ? cJSON_GetObjectItemCaseSensitive(copy, PENDING) : NULL;
+      if (!copy || !cJSON_IsBool(copy_marker)) { cJSON_Delete(copy); ok = 0; break; }
+      cJSON_DeleteItemFromObjectCaseSensitive(copy, PENDING);
+      if (!cJSON_AddItemToArray(changed, copy)) { cJSON_Delete(copy); ok = 0; break; }
+    }
+  }
+  if (!ok) { free(items); cJSON_Delete(changed); return 0; }
+  for (int i = 0; i < n; i++)
+    cJSON_SetBoolValue(cJSON_GetObjectItemCaseSensitive(items[i], PENDING), 0);
+  lib_state_changed();
+  if (!store_set_node("lib", store_node("lib")) || !store_flush()) {
+    for (int i = 0; i < n; i++)
+      cJSON_SetBoolValue(cJSON_GetObjectItemCaseSensitive(items[i], PENDING), 1);
+    free(items); cJSON_Delete(changed); return 0;
+  }
+  if (acct_is_nuvio()) nv_push_soon();
+  else lib_push(changed);
+  free(items); cJSON_Delete(changed);
+  return n;
+}
+
+typedef struct {
+  cJSON *item;
+  cJSON *state;
+  cJSON *ownership_root;
+  int *flags;
+  const cJSON *videos;
+  int is_series;
+  double movie_count;
+  char last_watched[WETRAKR_SYNC_STAMP_CAP];
+} HistoryApplyPrepared;
+
+static WetrakrHistoryResolver *historyResolver;
+static WetrakrHistoryResolver *historyResolverBuilding;
+static const cJSON *historyResolverWalk;
+static unsigned historyResolverVersion;
+static unsigned historyResolverAccountGeneration;
+static unsigned historyResolverBuildVersion;
+static unsigned historyResolverBuildAccountGeneration;
+static unsigned historyResolverFailureVersion;
+static unsigned historyResolverFailureAccountGeneration;
+static int historyResolverBuildFailed;
+
+static int history_resolver_build_start(void) {
+  WetrakrHistoryResolver *next = wetrakr_history_resolver_new_empty(10000u);
+  if (!next) return 0;
+  wetrakr_history_resolver_free(historyResolverBuilding);
+  historyResolverBuilding = next;
+  historyResolverWalk = lib_all() ? lib_all()->child : NULL;
+  historyResolverBuildVersion = lib_identity_version();
+  historyResolverBuildAccountGeneration = sb_account_generation();
+  historyResolverBuildFailed = 0;
+  return 1;
+}
+
+/* Build the identity index incrementally: at most 32 Library records per frame.
+ * If Library identity or account scope changes during construction, discard the
+ * partial index and restart on a later tick. Metadata-cache churn is independent. */
+void lib_history_resolver_tick(void) {
+  if (!historyResolverBuilding) return;
+  /* Metadata cache churn is not an identity change: id_alias_record persists
+   * new IMDb aliases and moves lib_identity_version() when the resolver must rebuild. */
+  if (historyResolverBuildVersion != lib_identity_version() ||
+      historyResolverBuildAccountGeneration != sb_account_generation()) {
+    if (!history_resolver_build_start()) historyResolverBuildFailed = 1;
+    return;
+  }
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  unsigned long long deadline = (unsigned long long)ts.tv_sec * 1000ULL +
+                                (unsigned long long)ts.tv_nsec / 1000000ULL +
+                                WETRAKR_TICK_BUDGET_MS;
+  for (int budget = 0; budget < 32 && historyResolverWalk; budget++) {
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    unsigned long long now_ms = (unsigned long long)ts.tv_sec * 1000ULL +
+                                (unsigned long long)ts.tv_nsec / 1000000ULL;
+    if (now_ms >= deadline) return;
+    const cJSON *item = historyResolverWalk;
+    historyResolverWalk = historyResolverWalk->next;
+    const char *type = js_str(item, "type", "");
+    const char *id = item->string;
+    if (!id || (strcmp(type, "movie") && strcmp(type, "series")) ||
+        js_bool(item, "removed", 0)) continue;
+    if (!wetrakr_history_resolver_add_library_item(
+          historyResolverBuilding, id, type, cJSON_GetObjectItemCaseSensitive(item, "ids"))) {
+      historyResolverBuildFailed = 1;
+      break;
+    }
+    const char *alias = id_alias_get(type, id);
+    if (alias) {
+      cJSON *value = cJSON_CreateString(alias);
+      int added = value && wetrakr_history_resolver_add_alias(
+          historyResolverBuilding, type, "imdb", value, id);
+      cJSON_Delete(value);
+      if (!added) { historyResolverBuildFailed = 1; break; }
+    }
+    const cJSON *meta = sb_meta_cached(type, id);
+    const char *imdb = meta_imdb_id(meta);
+    if (imdb) {
+      cJSON *value = cJSON_CreateString(imdb);
+      int added = value && wetrakr_history_resolver_add_alias(
+          historyResolverBuilding, type, "imdb", value, id);
+      cJSON_Delete(value);
+      if (!added) { historyResolverBuildFailed = 1; break; }
+    }
+  }
+  if (historyResolverBuildFailed) {
+    historyResolverFailureVersion = historyResolverBuildVersion;
+    historyResolverFailureAccountGeneration = historyResolverBuildAccountGeneration;
+    wetrakr_history_resolver_free(historyResolverBuilding);
+    historyResolverBuilding = NULL;
+    historyResolverWalk = NULL;
+    return;
+  }
+  if (!historyResolverWalk) {
+    WetrakrHistoryResolver *old = historyResolver;
+    historyResolver = historyResolverBuilding;
+    historyResolverBuilding = NULL;
+    historyResolverVersion = historyResolverBuildVersion;
+    historyResolverAccountGeneration = historyResolverBuildAccountGeneration;
+    SB_DEBUG_LOG("[wetrakr-history] Library identity resolver ready items=%zu\n",
+                 wetrakr_history_resolver_items(historyResolver));
+    wetrakr_history_resolver_free(old);
+  }
+}
+
+int lib_history_resolve_id(const char *remote_type, const cJSON *remote_ids,
+                           char *origin_id, size_t origin_id_cap) {
+  if (!remote_type || !remote_ids || !origin_id || !origin_id_cap) return WETRAKR_RESOLVE_INVALID;
+  if (!historyResolver || historyResolverVersion != lib_identity_version() ||
+      historyResolverAccountGeneration != sb_account_generation()) {
+    if (!historyResolverBuilding &&
+        historyResolverFailureVersion == lib_identity_version() &&
+        historyResolverFailureAccountGeneration == sb_account_generation())
+      return WETRAKR_RESOLVE_INVALID;
+    if (!historyResolverBuilding && !history_resolver_build_start()) return WETRAKR_RESOLVE_INVALID;
+    return WETRAKR_RESOLVE_PENDING;
+  }
+  return wetrakr_history_resolver_resolve(historyResolver, remote_type, remote_ids,
+                                          origin_id, origin_id_cap);
+}
+
+int lib_history_apply_batch(const cJSON *updates) {
+  int n = cJSON_GetArraySize(updates);
+  if (!cJSON_IsArray(updates) || n <= 0 || n > 128)
+    return -1;
+  HistoryApplyPrepared *prepared = calloc((size_t)n, sizeof *prepared);
+  /* Nuvio persists through its debounced whole-library path; it does not use
+   * Stremio's changed-item datastore payload. Avoid duplicating potentially
+   * large series metadata for that provider on the TV. */
+  int nuvio = acct_is_nuvio();
+  cJSON *changed = nuvio ? NULL : cJSON_CreateArray();
+  if (!prepared || (!nuvio && !changed)) {
+    free(prepared); cJSON_Delete(changed); return -1;
+  }
+
+  /* Resolve and validate every target before mutating any Library record. */
+  int ok = 1, series_items = 0;
+  for (int i = 0; i < n && ok; i++) {
+    const cJSON *u = cJSON_GetArrayItem(updates, i);
+    if (!cJSON_IsObject(u)) { ok = 0; break; }
+    const char *id = js_str(u, "_id", "");
+    const char *type = js_str(u, "type", "");
+    if (!id[0]) { ok = 0; break; }
+    for (int j = 0; j < i; j++)
+      if (!strcmp(id, js_str(cJSON_GetArrayItem(updates, j), "_id", ""))) { ok = 0; break; }
+    if (!ok) break;
+    cJSON *item = id[0] ? lib_get(id) : NULL;
+    cJSON *state = item ? cJSON_GetObjectItemCaseSensitive(item, "state") : NULL;
+    if (!item || js_bool(item, "removed", 0) || !state ||
+        (strcmp(type, "movie") && strcmp(type, "series")) ||
+        strcmp(js_str(item, "type", ""), type)) { ok = 0; break; }
+    prepared[i].item = item;
+    prepared[i].state = state;
+    prepared[i].ownership_root = history_ownership_root(state);
+    if (!prepared[i].ownership_root) { ok = 0; break; }
+    if (cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership") &&
+        !prepared[i].ownership_root->string) {
+      prepared[i].ownership_root->string = strdup("wetrakrOwnership");
+      if (!prepared[i].ownership_root->string) { ok = 0; break; }
+    }
+    prepared[i].is_series = !strcmp(type, "series");
+    /* Reconcile remote tracking status (planning/dropped/watching/...) with local
+     * labels on the ownership root that will replace wetrakrOwnership at commit. */
+    {
+      const char *row_status = js_str(u, "status", "");
+      if (row_status[0])
+        history_ownership_root_status(prepared[i].ownership_root, row_status);
+    }
+    const char *remote_last_watched = js_str(u, "lastWatched", "");
+    const char *local_last_watched = js_str(state, "lastWatched", "");
+    int local_has_activity = js_num(state, "timesWatched", 0) > 0 ||
+                             js_num(state, "flaggedWatched", 0) > 0 ||
+                             (js_num(state, "timeOffset", 0) > 0 &&
+                              js_num(state, "duration", 0) > 0 &&
+                              js_str(state, "video_id", "")[0]);
+    if (!prepared[i].is_series) {
+      const cJSON *count = cJSON_GetObjectItemCaseSensitive(u, "timesWatched");
+      if (!cJSON_IsNumber(count) || count->valuedouble < 0 || count->valuedouble > 1000000 ||
+          count->valuedouble != (double)(int)count->valuedouble) { ok = 0; break; }
+      double local_count = js_num(state, "timesWatched", 0);
+      if (local_count > 0) local_has_activity = 1;
+      const cJSON *play_ids = cJSON_GetObjectItemCaseSensitive(u, "play_ids");
+      const cJSON *unmapped = cJSON_GetObjectItemCaseSensitive(u, "unmappedPlays");
+      if (local_count < 0 || local_count > 1000000 || local_count != (double)(int)local_count ||
+          !cJSON_IsArray(play_ids) || !cJSON_IsNumber(unmapped) || unmapped->valuedouble < 0 ||
+          unmapped->valuedouble > 1000000 || unmapped->valuedouble != (double)(int)unmapped->valuedouble) {
+        ok = 0; break;
+      }
+      const cJSON *old_ownership = cJSON_GetObjectItemCaseSensitive(prepared[i].ownership_root, "movie");
+      int merged_count = 0, ownership_known = 0;
+      cJSON *entry = wetrakr_history_ownership_movie_prepare(old_ownership, (int)local_count,
+          play_ids, (int)unmapped->valuedouble, &merged_count, &ownership_known);
+      if (!entry || !history_ownership_set(prepared[i].ownership_root, "movie", entry)) {
+        ok = 0; break;
+      }
+      prepared[i].movie_count = merged_count;
+    } else {
+      const cJSON *videos = cJSON_GetObjectItemCaseSensitive(u, "videos");
+      const cJSON *episodes = cJSON_GetObjectItemCaseSensitive(u, "episodes");
+      int vn = cJSON_GetArraySize(videos);
+      /* ep_encode() and Origin's Stremio watched bitfield are bounded to
+       * 1,024 ordered videos. Reject larger metadata sets rather than silently
+       * applying a partial episode state. */
+      if (++series_items > 1 || !cJSON_IsArray(videos) || !cJSON_IsArray(episodes) ||
+          vn <= 0 || vn > 1024 || cJSON_GetArraySize(episodes) > 256) { ok = 0; break; }
+      prepared[i].videos = videos;
+      prepared[i].flags = calloc((size_t)vn, sizeof *prepared[i].flags);
+      if (!prepared[i].flags) { ok = 0; break; }
+      lib_ep_watched_map(item, videos, prepared[i].flags);
+      for (int k = 0; k < vn; k++)
+        if (prepared[i].flags[k]) { local_has_activity = 1; break; }
+      const cJSON *ep;
+      cJSON_ArrayForEach(ep, episodes) {
+        const cJSON *sn = cJSON_GetObjectItemCaseSensitive(ep, "season");
+        const cJSON *en = cJSON_GetObjectItemCaseSensitive(ep, "episode");
+        const cJSON *watched = cJSON_GetObjectItemCaseSensitive(ep, "watched");
+        if (!cJSON_IsNumber(sn) || !cJSON_IsNumber(en) || !cJSON_IsBool(watched) ||
+            sn->valuedouble < 0 || en->valuedouble <= 0 ||
+            sn->valuedouble > 1000 || en->valuedouble > 1000 ||
+            sn->valuedouble != (double)(int)sn->valuedouble ||
+            en->valuedouble != (double)(int)en->valuedouble) { ok = 0; break; }
+        const cJSON *play_ids = cJSON_GetObjectItemCaseSensitive(ep, "play_ids");
+        const cJSON *unmapped = cJSON_GetObjectItemCaseSensitive(ep, "unmappedPlays");
+        if (!cJSON_IsArray(play_ids) || !cJSON_IsNumber(unmapped) || unmapped->valuedouble < 0 ||
+            unmapped->valuedouble > 1000000 || unmapped->valuedouble != (double)(int)unmapped->valuedouble) {
+          ok = 0; break;
+        }
+        int found = 0, k = 0;
+        const cJSON *video;
+        cJSON_ArrayForEach(video, videos) {
+          const cJSON *vs = cJSON_GetObjectItemCaseSensitive(video, "season");
+          const cJSON *ve = cJSON_GetObjectItemCaseSensitive(video, "episode");
+          if (cJSON_IsNumber(vs) && cJSON_IsNumber(ve) &&
+              (int)vs->valuedouble == (int)sn->valuedouble &&
+              (int)ve->valuedouble == (int)en->valuedouble) {
+            char ownership_key[48];
+            snprintf(ownership_key, sizeof ownership_key, "episode:%d:%d",
+                     (int)sn->valuedouble, (int)en->valuedouble);
+            const cJSON *old_ownership = cJSON_GetObjectItemCaseSensitive(
+                prepared[i].ownership_root, ownership_key);
+            int merged_watched = 0, ownership_known = 0;
+            cJSON *entry = wetrakr_history_ownership_episode_prepare(old_ownership,
+                prepared[i].flags[k], play_ids, (int)unmapped->valuedouble,
+                &merged_watched, &ownership_known);
+            if (!entry || !history_ownership_set(prepared[i].ownership_root, ownership_key, entry)) {
+              ok = 0; break;
+            }
+            prepared[i].flags[k] = merged_watched;
+            found = 1;
+          }
+          k++;
+        }
+        if (!ok || !found) { ok = 0; break; }
+      }
+    }
+    const char *effective_local_last_watched =
+        wetrakr_history_local_timestamp_is_real(local_last_watched,
+            js_str(item, "_ctime", ""), local_has_activity) ? local_last_watched : "";
+    if (wetrakr_history_merge_latest(effective_local_last_watched, remote_last_watched,
+                                     prepared[i].last_watched,
+                                     sizeof prepared[i].last_watched) < 0) { ok = 0; break; }
+  }
+  if (!ok) {
+    for (int i = 0; i < n; i++) {
+      free(prepared[i].flags);
+      cJSON_Delete(prepared[i].ownership_root);
+    }
+    free(prepared); cJSON_Delete(changed); return -1;
+  }
+
+  /* All targets are now known. Apply without touching resume position/duration/video_id. */
+  int push_copy_failed = 0;
+  for (int i = 0; i < n; i++) {
+    HistoryApplyPrepared *p = &prepared[i];
+    cJSON *old_ownership = cJSON_GetObjectItemCaseSensitive(p->state, "wetrakrOwnership");
+    if (old_ownership) {
+      if (!p->ownership_root->string || !cJSON_ReplaceItemViaPointer(p->state, old_ownership, p->ownership_root)) {
+        push_copy_failed = 1;
+        cJSON_Delete(p->ownership_root);
+        p->ownership_root = NULL;
+      } else p->ownership_root = NULL;
+    } else if (cJSON_AddItemToObjectCS(p->state, "wetrakrOwnership", p->ownership_root)) {
+      p->ownership_root = NULL;
+    } else {
+      push_copy_failed = 1;
+      cJSON_Delete(p->ownership_root);
+      p->ownership_root = NULL;
+    }
+    if (!p->is_series) {
+      cJSON_DeleteItemFromObjectCaseSensitive(p->state, "timesWatched");
+      cJSON_AddNumberToObject(p->state, "timesWatched", p->movie_count);
+      cJSON_DeleteItemFromObjectCaseSensitive(p->state, "watchedEpisodes");
+    } else {
+      ep_encode(p->state, p->videos, p->flags);
+      if (acct_is_nuvio()) {
+        cJSON *nv = cJSON_GetObjectItemCaseSensitive(p->state, "nvEps");
+        if (!cJSON_IsArray(nv)) {
+          cJSON_DeleteItemFromObjectCaseSensitive(p->state, "nvEps");
+          nv = cJSON_AddArrayToObject(p->state, "nvEps");
+        }
+        int k = 0;
+        const cJSON *video;
+        cJSON_ArrayForEach(video, p->videos) {
+          const cJSON *sn = cJSON_GetObjectItemCaseSensitive(video, "season");
+          const cJSON *en = cJSON_GetObjectItemCaseSensitive(video, "episode");
+          if (cJSON_IsNumber(sn) && cJSON_IsNumber(en) && sn->valuedouble > 0) {
+            char key[24];
+            snprintf(key, sizeof key, "%d:%d", (int)sn->valuedouble, (int)en->valuedouble);
+            int at = -1, j = 0;
+            const cJSON *mark;
+            cJSON_ArrayForEach(mark, nv) {
+              if (cJSON_IsString(mark) && !strcmp(mark->valuestring, key)) { at = j; break; }
+              j++;
+            }
+            if (p->flags[k] && at < 0) cJSON_AddItemToArray(nv, cJSON_CreateString(key));
+            else if (!p->flags[k] && at >= 0) cJSON_DeleteItemFromArray(nv, at);
+          }
+          k++;
+        }
+      }
+    }
+    if (p->last_watched[0]) {
+      cJSON_DeleteItemFromObjectCaseSensitive(p->state, "lastWatched");
+      cJSON_AddStringToObject(p->state, "lastWatched", p->last_watched);
+    }
+    char iso[40]; now_iso(iso, sizeof iso);
+    cJSON_DeleteItemFromObjectCaseSensitive(p->item, "_mtime");
+    cJSON_AddStringToObject(p->item, "_mtime", iso);
+    if (!nuvio) {
+      cJSON *copy = cJSON_Duplicate(p->item, 1);
+      if (!copy || !cJSON_AddItemToArray(changed, copy)) {
+        cJSON_Delete(copy);
+        /* Local state is still valid and persisted below. The Stremio datastore
+         * can recover through its normal synchronization path. */
+        push_copy_failed = 1;
+        SB_DEBUG_LOG("[wetrakr-history] could not stage one Stremio datastore item; local batch remains saved\n");
+      }
+    }
+    free(p->flags);
+    cJSON_Delete(p->ownership_root);
+    p->ownership_root = NULL;
+  }
+  free(prepared);
+  lib_state_changed();
+  /* Mark dirty without blocking on eMMC: store_pump() writes asynchronously
+   * after a short delay, and history_apply_tick() flushes at bounded intervals.
+   * The batch is idempotent, so a crash before durability just means replay. */
+  if (!store_set_node("lib", store_node("lib"))) {
+    cJSON_Delete(changed);
+    return -1;
+  }
+  if (nuvio) nv_push_soon();
+  else if (cJSON_GetArraySize(changed) == n) lib_push(changed);
+  else SB_DEBUG_LOG("[wetrakr-history] local Library batch saved, but Stremio push copy allocation was incomplete; retry via datastore sync\n");
+  cJSON_Delete(changed);
+  /* A caller must not acknowledge the Journal batch when the Stremio push
+   * payload could not be completely constructed. Local writes are idempotent,
+   * so the pending batch can safely be replayed and pushed again. */
+  return push_copy_failed ? -1 : n;
+}
+
+typedef struct {
+  cJSON *item;
+  cJSON *old_state;
+  cJSON *old_state_backup;
+  cJSON *new_state;
+  cJSON *old_mtime;
+  cJSON *old_mtime_backup;
+  cJSON *new_mtime;
+  cJSON *push_copy;
+} HistoryProgressPrepared;
+
+int lib_history_apply_progress_batch(const cJSON *updates) {
+  if (!cJSON_IsArray(updates)) return -1;
+  int n = cJSON_GetArraySize(updates);
+  if (n <= 0) return 0;
+  if (n > 16) return -1;
+  HistoryProgressPrepared *prepared = calloc((size_t)n, sizeof *prepared);
+  int nuvio = acct_is_nuvio();
+  cJSON *changed = nuvio ? NULL : cJSON_CreateArray();
+  if (!prepared || (!nuvio && !changed)) { free(prepared); cJSON_Delete(changed); return -1; }
+  cJSON *library = lib_all();
+  int count = 0, ok = 1, series_items = 0;
+  for (int i = 0; i < n && ok; i++) {
+    const cJSON *u = cJSON_GetArrayItem(updates, i);
+    const char *id = js_str(u, "_id", ""), *type = js_str(u, "type", "");
+    const char *video_id = js_str(u, "video_id", ""), *last = js_str(u, "lastWatched", "");
+    double pos = js_num(u, "position_ms", -1), dur = js_num(u, "duration_ms", -1);
+    if (!cJSON_IsObject(u) || !id[0] || !video_id[0] || strlen(video_id) >= WETRAKR_PROGRESS_VIDEO_CAP ||
+        (strcmp(type, "movie") && strcmp(type, "series")) || !wetrakr_sync_valid_iso8601(last) ||
+        !isfinite(pos) || !isfinite(dur) ||
+        dur < 60000.0 || dur > 86400000.0 || pos <= 0.0 || pos >= dur * 0.96) { ok = 0; break; }
+    for (int j = 0; j < i; j++)
+      if (!strcmp(id, js_str(cJSON_GetArrayItem(updates, j), "_id", ""))) { ok = 0; break; }
+    if (!ok) break;
+    int is_series = !strcmp(type, "series");
+    cJSON *item = cJSON_GetObjectItemCaseSensitive(library, id);
+    cJSON *state = cJSON_GetObjectItemCaseSensitive(item, "state");
+    if (!item || js_bool(item, "removed", 0) || strcmp(js_str(item, "type", ""), type) || !state) {
+      ok = 0; break;
+    }
+    const char *local_last = js_str(state, "lastWatched", "");
+    int local_has_activity = js_num(state, "timesWatched", 0) > 0 ||
+                             js_num(state, "flaggedWatched", 0) > 0 ||
+                             (js_num(state, "timeOffset", 0) > 0 &&
+                              js_num(state, "duration", 0) > 0 &&
+                              js_str(state, "video_id", "")[0]);
+    if (!wetrakr_history_local_timestamp_is_real(local_last, js_str(item, "_ctime", ""),
+                                                  local_has_activity))
+      local_last = "";
+    int newer = wetrakr_progress_remote_is_newer(last, local_last);
+    if (newer < 0) { ok = 0; break; }
+    if (!newer) continue;
+    if (is_series && ++series_items > 1) { ok = 0; break; }
+    HistoryProgressPrepared *p = &prepared[count];
+    p->item = item;
+    p->old_state = state;
+    p->old_state_backup = cJSON_Duplicate(state, 1);
+    p->new_state = cJSON_Duplicate(state, 1);
+    p->old_mtime = cJSON_GetObjectItemCaseSensitive(item, "_mtime");
+    p->old_mtime_backup = p->old_mtime ? cJSON_Duplicate(p->old_mtime, 1) : NULL;
+    p->new_mtime = p->old_mtime ? cJSON_CreateString("") : NULL;
+    if (p->new_mtime) p->new_mtime->string = strdup("_mtime");
+    if (!p->old_state_backup || !p->new_state || !p->old_mtime || !p->old_mtime_backup ||
+        !p->new_mtime || !p->new_mtime->string) { ok = 0; break; }
+    cJSON_DeleteItemFromObjectCaseSensitive(p->new_state, "timeOffset");
+    cJSON_DeleteItemFromObjectCaseSensitive(p->new_state, "duration");
+    cJSON_DeleteItemFromObjectCaseSensitive(p->new_state, "video_id");
+    cJSON_DeleteItemFromObjectCaseSensitive(p->new_state, "lastWatched");
+    if (!cJSON_AddNumberToObject(p->new_state, "timeOffset", pos) ||
+        !cJSON_AddNumberToObject(p->new_state, "duration", dur) ||
+        !cJSON_AddStringToObject(p->new_state, "video_id", video_id) ||
+        !cJSON_AddStringToObject(p->new_state, "lastWatched", last)) { ok = 0; break; }
+    char iso[40]; now_iso(iso, sizeof iso);
+    if (!cJSON_SetValuestring(p->new_mtime, iso)) { ok = 0; break; }
+    if (!nuvio) {
+      p->push_copy = cJSON_Duplicate(item, 1);
+      cJSON *copy_state = p->push_copy ? cJSON_Duplicate(p->new_state, 1) : NULL;
+      cJSON *copy_mtime = p->push_copy ? cJSON_Duplicate(p->new_mtime, 1) : NULL;
+      cJSON *old_copy_state = p->push_copy ? cJSON_GetObjectItemCaseSensitive(p->push_copy, "state") : NULL;
+      cJSON *old_copy_mtime = p->push_copy ? cJSON_GetObjectItemCaseSensitive(p->push_copy, "_mtime") : NULL;
+      int copy_ok = p->push_copy && copy_state && copy_mtime && old_copy_state && old_copy_mtime;
+      if (copy_ok) {
+        copy_ok = cJSON_ReplaceItemViaPointer(p->push_copy, old_copy_state, copy_state);
+        if (copy_ok) copy_state = NULL; /* replacement already deletes old_copy_state */
+      }
+      if (copy_ok) {
+        copy_ok = cJSON_ReplaceItemViaPointer(p->push_copy, old_copy_mtime, copy_mtime);
+        if (copy_ok) copy_mtime = NULL; /* replacement already deletes old_copy_mtime */
+      }
+      if (copy_ok) {
+        copy_ok = cJSON_AddItemToArray(changed, p->push_copy);
+        if (copy_ok) p->push_copy = NULL; /* now owned by changed */
+      }
+      cJSON_Delete(copy_state); cJSON_Delete(copy_mtime); cJSON_Delete(p->push_copy);
+      p->push_copy = NULL;
+      if (!copy_ok) { ok = 0; break; }
+    }
+    count++;
+  }
+  if (!ok) {
+    for (int i = 0; i < n; i++) {
+      cJSON_Delete(prepared[i].old_state_backup);
+      cJSON_Delete(prepared[i].old_mtime_backup);
+      cJSON_Delete(prepared[i].new_state);
+      cJSON_Delete(prepared[i].new_mtime);
+      cJSON_Delete(prepared[i].push_copy);
+    }
+    free(prepared); cJSON_Delete(changed); return -1;
+  }
+  if (!count) { free(prepared); cJSON_Delete(changed); return 0; }
+  /* All allocations and provider push copies are complete. These pointer swaps
+   * cannot allocate, so the batch cannot stop halfway due to memory pressure. */
+  for (int i = 0; i < count; i++) {
+    HistoryProgressPrepared *p = &prepared[i];
+    if (!cJSON_ReplaceItemViaPointer(p->item, p->old_state, p->new_state)) { ok = 0; break; }
+    p->new_state = NULL;
+    if (!cJSON_ReplaceItemViaPointer(p->item, p->old_mtime, p->new_mtime)) { ok = 0; break; }
+    p->new_mtime = NULL;
+  }
+  if (!ok) {
+    /* Pointer replacement is allocation-free, but keep the rollback path for
+     * defensive completeness if a future cJSON implementation can fail here. */
+    for (int i = count - 1; i >= 0; i--) {
+      HistoryProgressPrepared *p = &prepared[i];
+      cJSON *current_state = cJSON_GetObjectItemCaseSensitive(p->item, "state");
+      if (current_state && p->old_state_backup &&
+          cJSON_ReplaceItemViaPointer(p->item, current_state, p->old_state_backup))
+        p->old_state_backup = NULL;
+      cJSON *current_mtime = cJSON_GetObjectItemCaseSensitive(p->item, "_mtime");
+      if (current_mtime && p->old_mtime_backup &&
+          cJSON_ReplaceItemViaPointer(p->item, current_mtime, p->old_mtime_backup))
+        p->old_mtime_backup = NULL;
+    }
+    for (int i = 0; i < count; i++) {
+      cJSON_Delete(prepared[i].old_state_backup);
+      cJSON_Delete(prepared[i].old_mtime_backup);
+      cJSON_Delete(prepared[i].new_state);
+      cJSON_Delete(prepared[i].new_mtime);
+    }
+    free(prepared); cJSON_Delete(changed); return -1;
+  }
+  lib_state_changed();
+  /* Mark dirty without blocking on eMMC: store_pump() writes asynchronously
+   * after a short delay, and planning_progress_tick() flushes at bounded
+   * intervals. On failure, roll back the in-memory state so the remote row
+   * remains newer and is eligible for retry. */
+  if (!store_set_node("lib", store_node("lib"))) {
+    for (int i = count - 1; i >= 0; i--) {
+      HistoryProgressPrepared *p = &prepared[i];
+      cJSON *current_state = cJSON_GetObjectItemCaseSensitive(p->item, "state");
+      if (current_state && p->old_state_backup &&
+          cJSON_ReplaceItemViaPointer(p->item, current_state, p->old_state_backup))
+        p->old_state_backup = NULL;
+      cJSON *current_mtime = cJSON_GetObjectItemCaseSensitive(p->item, "_mtime");
+      if (current_mtime && p->old_mtime_backup &&
+          cJSON_ReplaceItemViaPointer(p->item, current_mtime, p->old_mtime_backup))
+        p->old_mtime_backup = NULL;
+    }
+    lib_state_changed();
+    (void)store_set_node("lib", store_node("lib"));
+    for (int i = 0; i < count; i++) {
+      cJSON_Delete(prepared[i].old_state_backup);
+      cJSON_Delete(prepared[i].old_mtime_backup);
+    }
+    free(prepared); cJSON_Delete(changed);
+    return -1;
+  }
+  for (int i = 0; i < count; i++) {
+    cJSON_Delete(prepared[i].old_state_backup);
+    cJSON_Delete(prepared[i].old_mtime_backup);
+  }
+  free(prepared);
+  if (nuvio) nv_push_soon();
+  else lib_push(changed);
+  cJSON_Delete(changed);
+  return count;
+}
+
+int lib_history_set_tracking_status(const char *origin_id, const char *status) {
+  if (!origin_id || !*origin_id) return 0;
+  cJSON *lit = lib_get(origin_id);
+  if (!lit) return 0;
+  cJSON *s = cJSON_GetObjectItemCaseSensitive(lit, "state");
+  if (!s) return 0;
+  history_ownership_set_tracking_status(s, status);
+  lib_state_changed();
+  if (!store_set_node("lib", store_node("lib")) || !store_flush()) {
+    lib_state_changed();
+    (void)store_set_node("lib", store_node("lib"));
+    return 0;
+  }
+  if (acct_is_nuvio()) nv_push_soon();
+  return 1;
+}
+
+const char *lib_history_get_tracking_status(const char *origin_id) {
+  if (!origin_id || !*origin_id) return NULL;
+  cJSON *lit = lib_get(origin_id);
+  if (!lit) return NULL;
+  cJSON *s = cJSON_GetObjectItemCaseSensitive(lit, "state");
+  if (!s) return NULL;
+  return history_ownership_get_tracking_status(s);
+}
+
+

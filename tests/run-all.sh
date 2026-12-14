@@ -13,6 +13,9 @@ TESTS="$TESTS livewin piptone recentq"
 TESTS="$TESTS trailerloc previews"
 TESTS="$TESTS shortcuts sleeptimer downloads"
 TESTS="$TESTS cachelimit hproxy_cache"
+TESTS="$TESTS wetrakr_history_apply_queue wetrakr_history_manifest wetrakr_history_model wetrakr_history_ownership"
+TESTS="$TESTS wetrakr_history_reconcile wetrakr_history_resolver wetrakr_history_state wetrakr_history_worker"
+TESTS="$TESTS wetrakr_journal wetrakr_lib wetrakr_outbox wetrakr_progress wetrakr_scrobble wetrakr_sync_state"
 for t in $TESTS; do
   case " ${SKIP:-} " in *" $t "*) echo "== $t: skipped"; continue;; esac
   s="tests/$t/run.sh"; case "$t" in */*.sh) s="tests/$t";; esac

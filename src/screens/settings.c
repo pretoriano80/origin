@@ -98,6 +98,7 @@ static int supWant; /* the support row: which code shows (0 the coffee, 1 GitHub
 #include "core/stprof.h"
 #include "screens/profiles.h"
 #include "core/sync.h"
+#include "core/wetrakr.h"
 #include "core/debuglog.h"
 
 typedef struct {
@@ -552,7 +553,7 @@ static Setting searchS[2]; /* where the results come from (with two sources or m
 static Setting langS[2];
 /* (collections, TMDB key, remove it, the Nuvio key, Trakt, remove it, streaming server, the Usenet provider, remove it;
    then the Live TV playlists, and the rows that add one, fetch them again) */
-static Setting keyS[9 + 2 * IPTV_MAX_LISTS + 4];
+static Setting keyS[9 + 3 + 2 * IPTV_MAX_LISTS + 4]; /* (3: WeTrakr's) */
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
 static Setting supS[9];
@@ -984,7 +985,7 @@ static int addon_opts(void) {
 }
 /* the user's own keys, added from the phone: TMDB (titles and descriptions in the app's language, its reviews) and
    Trakt (ratings, their spread, people's comments); Language points here */
-static int tmdbOn, traktOn;
+static int tmdbOn, traktOn, wetrakrOn;
 static int lang_opts(void) {
   tmdbOn = tmdb_has_key();
   if (tmdb_builtin())
@@ -1230,6 +1231,15 @@ static int keys_opts(void) {
                                        "OK to add a Trakt client id from your phone", "OK to add a Trakt client id"));
   if (traktOn && !trakt_builtin())
     set_act(&keyS[n++], "__traktOff", "Remove the Trakt id", "Ratings and comments from the other sources alone");
+  wetrakrOn = wetrakr_connected();
+  set_act(&keyS[n++], "__wetrakr", "WeTrakr",
+          wetrakrOn              ? "Connected. OK to connect another account"
+          : wetrakr_configured() ? "Connect your WeTrakr account"
+                                 : "Add WETRAKR_CLIENT_ID to your private build keys first");
+  if (wetrakrOn) {
+    set_act(&keyS[n++], "__wetrakrOff", "Disconnect WeTrakr", "Remove WeTrakr authorization from this device");
+    set_act(&keyS[n++], "__wetrakrSync", "Sync WeTrakr now", "Sync watched history and Planning lists with WeTrakr");
+  }
   const char *server = store_get("lanStream", "");
   set_act(&keyS[n++], "__lanStream", "Streaming server",
           *server ? server : "Use a Stremio server on your local network for torrents");
@@ -3177,7 +3187,7 @@ static int keep_ds(const Setting *o) {
          !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "autoBestWait") || !strcmp(o->k, "__bestLang") ||
          !strcmp(o->k, "autoBestOrder") || !strcmp(o->k, "autoAddonOrder") || !strcmp(o->k, "prefRes") ||
          !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") || !strcmp(o->k, "bgPreview") ||
-         !strcmp(o->k, "__tmdbKey") || !strncmp(o->k, "__tmdb", 6) || !strncmp(o->k, "browse", 6) ||
+         !strncmp(o->k, "__wetrakr", 9) || !strncmp(o->k, "__tmdb", 6) || !strncmp(o->k, "browse", 6) ||
          (!strcmp(o->k, "homeLayout") && !strcmp(store_get("homeLayout", "cinematic"), "combined"));
 } /* (bgPreview: its warning about rate limits has to be read; the TMDB key: how to add it; the combined Home: its name
      does not say what it does) */
@@ -4340,6 +4350,20 @@ static int key(int k) {
         qrcard_show_trakt(on_trakt_card, NULL);
         return 1;
       }
+      if (!strcmp(op->k, "__wetrakr")) {
+        wetrakr_connect();
+        return 1;
+      }
+      if (!strcmp(op->k, "__wetrakrOff")) {
+        wetrakr_disconnect();
+        relang();
+        return 1;
+      }
+      if (!strcmp(op->k, "__wetrakrSync")) {
+        wetrakr_sync_request();
+        toast(T("Syncing…"), 2000, NULL);
+        return 1;
+      }
       if (!strcmp(op->k, "__traktOff")) {
         trakt_key_clear();
         relang();
@@ -4479,6 +4503,8 @@ static void tick(float dt) {
     play_layout();
     S.dirty = 1;
   } /* a drive came or went, or its switch moved */
+  if (wetrakr_connected() != wetrakrOn)
+    relang(); /* its card signed in, or its sign-in ended: the rows for it come and go */
   if (update_serial() != aboutSeen) {
     for (int i = 0; i < ncat; i++)
       if (cats[i].opts == supS) {

@@ -28,6 +28,8 @@
 #include "core/i18n.h"
 #include "core/json.h"
 #include "core/net.h"
+#include "core/wetrakr.h"
+#include "core/anime_map.h"
 #include "core/store.h"
 #include "core/subs.h"
 #include "core/subpick.h"
@@ -726,6 +728,7 @@ static struct {
 static MkvSession *mkv; /* the subtitle reader of the stream playing (outside P: P starts over per source) */
 static unsigned p2pTok;
 static void close_player(int goNext, int goSim);
+static void wetrakr_seeked(double to);
 static void save_progress(int push);
 static int r81_place_sure(void);
 static void r81_retire(void);
@@ -4673,6 +4676,7 @@ static void commit_seek_mode(int instant) {
     video_seek_now(t, 1);
   else
     video_seek(t);
+  wetrakr_seeked(t);
   if (tlog()) {
     fprintf(stderr, "[touch] seek sent: %.1f -> %.1f\n", was, t);
     tlogTarget = t;
@@ -7279,6 +7283,7 @@ static void fill_from_meta(void) {
   fill_from_addon_meta();
   restrict_to_rated();
 }
+#include "screens/playerwt.h"
 /* the title's metadata: from memory at once, else from the disk cache (that answer can come back before the player
    is open) or the network; a series still missing its episodes or next episode asks again 20 s later */
 static unsigned metaTok;
@@ -7903,6 +7908,8 @@ static void prepare(const char *vid, double startAt, int keepSubs) {
   char v[80];
   snprintf(v, sizeof v, "%s", vid && *vid ? vid : id);
   int keepRate = form_touch() && again && !strcmp(v, P.vid) ? P.rateI : 0; /* the same title keeps its speed */
+  if (!again || strcmp(type, P.type) || strcmp(id, P.id) || strcmp(v, P.vid))
+    wetrakr_player_stop(wetrakr_progress());
   sync_stop(0);
   memset(&P, 0, sizeof P);
   P.rateI = keepRate;
@@ -8188,6 +8195,8 @@ static void open_title(const char *type, const char *id, int local) {
     snprintf(pageLogoId, sizeof pageLogoId, "%s", id);
   }
   metaTok++; /* (details still on their way for the last title are not this one's) */
+  if (P.open && (strcmp(P.id, id) || strcmp(P.type, type)))
+    wetrakr_player_stop(wetrakr_progress()); /* (while the last title is still the one P names) */
   if (P.open && strcmp(P.id, id)) {
     P.name[0] = P.poster[0] = P.bg[0] = P.logo[0] = P.epTitle[0] = P.year[0] = P.genre[0] = 0;
     P.season = P.episode = 0;
@@ -8828,6 +8837,7 @@ static double closeAt,
 static void close_player(int goNext, int goSim) {
   if (!P.open || P.closing)
     return;
+  wetrakr_player_stop(wetrakr_progress());
   best_drop();
   partyapp_stop();
   P.closing = 1;
@@ -9803,6 +9813,8 @@ void player_tick(float dt) {
     try_resume(); /* (still waiting for the clip check: tried again) */
     say_resume();
   }
+  wetrakr_player_tick(vs);
+  wetrakr_player_seek_tick(vs);
   if (P.live && !P.skipsAsked && dur() > 0)
     load_skips(); /* once the length is known: segments are checked against it */
   if (P.live) {
@@ -9891,6 +9903,7 @@ void player_tick(float dt) {
         close_player(0, 0);
         return;
       }
+      wetrakr_player_stop(100.0);
       save_progress(1);
       mark_watched(1);
       if (strcmp(store_get("bingeWatch", "true"), "false") && strcmp(store_get("enableNextVideo", "true"), "false") &&

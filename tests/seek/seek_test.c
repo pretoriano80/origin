@@ -43,6 +43,9 @@ static const char *translate(const char *text, const char *key, const char *valu
   return out;
 }
 #define T1(text, key, value) translate(text, key, value)
+static void wetrakr_seeked(double to) {
+  (void)to;
+}
 #include "player_seek.inc"
 
 static void reset(double at) {

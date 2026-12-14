@@ -4,7 +4,7 @@
 # service then needs the user's own key. The header is rewritten only when it changes, so a rebuild stays incremental.
 import hashlib, os, re, sys
 
-NAMES = ('TRAKT_CLIENT_ID', 'TMDB_API_KEY', 'NUVIO_SUPABASE_URL', 'NUVIO_SUPABASE_FALLBACK_URL', 'NUVIO_SUPABASE_ANON_KEY', 'DEVICE_LOGIN_WEB_BASE_URL')
+NAMES = ('TRAKT_CLIENT_ID', 'WETRAKR_CLIENT_ID', 'TMDB_API_KEY', 'NUVIO_SUPABASE_URL', 'NUVIO_SUPABASE_FALLBACK_URL', 'NUVIO_SUPABASE_ANON_KEY', 'DEVICE_LOGIN_WEB_BASE_URL')
 
 check = sys.argv[1] == '--check'   # --check KEYS_FILE: exit 1 when the Nuvio keys are missing or placeholders (as src/core/nuvio.c tests)
 src = sys.argv[2] if check else sys.argv[1]
@@ -25,8 +25,8 @@ def usable_url(url):
 
 
 if check:
-    has_endpoint = any(usable_url(kv.get(name, '')) for name in NAMES[2:4])
-    sys.exit(0 if has_endpoint and len(kv.get(NAMES[4], '').encode()) >= 20 else 1)
+    has_endpoint = any(usable_url(kv.get(name, '')) for name in ('NUVIO_SUPABASE_URL', 'NUVIO_SUPABASE_FALLBACK_URL'))
+    sys.exit(0 if has_endpoint and len(kv.get('NUVIO_SUPABASE_ANON_KEY', '').encode()) >= 20 else 1)
 
 def arr(name):
     v = kv.get(name, '').encode()
@@ -37,4 +37,4 @@ def arr(name):
 body = '/* made by tools/sbkeys.py from the private keys file: never commit */\n' + ''.join(arr(n) for n in NAMES)
 if not os.path.isfile(out) or open(out).read() != body:
     open(out, 'w').write(body)
-print('== keys built in: %s' % (', '.join(n for n in NAMES[:3] if kv.get(n)) or 'none (%s)' % src))
+print('== keys built in: %s' % (', '.join(n for n in NAMES[:4] if kv.get(n)) or 'none (%s)' % src))

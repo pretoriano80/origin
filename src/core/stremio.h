@@ -205,6 +205,24 @@ cJSON *lib_all(void); /* the whole library (an object keyed by id; belongs to th
 cJSON *lib_get(const char *id); /* the account's item or NULL (belongs to the store) */
 int lib_has(const char *id); /* in the Library (not removed) */
 void lib_toggle(const Item *it);
+int lib_add(const Item *it); /* saved, as lib_toggle does; 0 when it already is. Not told to LibHooks */
+/* What another watched-history service wants to know of (core/wetrakr_lib.c; NULL without one). Each change is told
+   before the item is saved, so the service can keep a note on it */
+typedef struct {
+  void (*added)(const Item *it, cJSON *l); /* the viewer saved it, or took it out of the library */
+  void (*removed)(const Item *it, cJSON *l);
+  void (*movie)(cJSON *l, int on, int plays, int flagged); /* marked watched / not; what it had before */
+  void (*episodes)(cJSON *l, const cJSON *videos, const int *before, const int *after, int on);
+  void (*progress)(void); /* the place in a title was saved for good (a pause, the close, the end) */
+  void (*sending)(cJSON *copy); /* the copy that goes to the account */
+  void (*pulled)(const cJSON *was, cJSON *now); /* the account's newer copy takes the place of this one */
+  void (*moved)(void); /* another account or profile is in use */
+} LibHooks;
+extern const LibHooks *libHooks;
+void lib_push(const cJSON *items); /* changed items (an array) to the account */
+void lib_state_changed(void); /* marks or places changed in place: the lists are made again; no title came or went */
+unsigned lib_identity_version(void); /* moves when a title comes, goes, or is found to be another's twin */
+unsigned sb_account_generation(void); /* moves when another account or profile is in use */
 /* Continue Watching kinds; LIB_CW_NO_ANIME (or-ed with SERIES, MOVIES or ALL) leaves anime out. LIB_CW_UPCOMING adds,
    after everything that can be played, the series whose next episode airs within two weeks (Settings > Appearance >
    Upcoming episodes): for a list drawn with card_ep_tag only */

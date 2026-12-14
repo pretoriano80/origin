@@ -1126,6 +1126,8 @@ void nv_profile_select(int index) {
   push_forget();
   lib_invalidate();
   recs_account_changed();
+  if (acct_is_nuvio())
+    sb_account_moved(); /* (anything still out for the old profile is dropped) */
 }
 const char *nv_user_key(void) {
   static char b[128];

@@ -306,6 +306,7 @@ static int vsyncOn
 #define GL_FREE(c) SDL_GL_DeleteContext(c)
 #endif
 #include "core/net.h"
+#include "core/wetrakr.h"
 #include "core/store.h"
 #include "core/migrate.h"
 #include "core/i18n.h"
@@ -1057,6 +1058,7 @@ int main(int argc, char **argv) {
   snprintf(p, sizeof p, "%s/cacert.pem", plat_asset_dir());
   net_address = addon_full;
   int networkReady = net_init(p) >= 0; /* (0, no libcurl: the app starts without the network, as before) */
+  wetrakr_init();
 #if SB_WEBOS
   settings_cache_limit(cache_prune_start);
 #else
@@ -1576,6 +1578,7 @@ int main(int argc, char **argv) {
 #endif
       /* No app/UI tick or GL work while away. These are the callbacks that must still make progress. */
       net_pump();
+      wetrakr_tick();
       downloads_pump();
       store_pump();
       p2p_pump();
@@ -1685,6 +1688,7 @@ int main(int argc, char **argv) {
     Uint32 tEv = SDL_GetTicks() - tEv0;
     Uint32 tP0 = SDL_GetTicks();
     net_pump();
+    wetrakr_tick();
     downloads_pump();
     Uint32 tNet = SDL_GetTicks() - tP0;
     store_pump();

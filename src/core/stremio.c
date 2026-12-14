@@ -35,6 +35,7 @@
 #include <SDL2/SDL.h>
 
 static unsigned libVer = 1;
+static unsigned libWho; /* with libIxGen: which titles the library has, and which are one another's twins */
 static Uint32 libSyncT;
 static int libSyncing;
 
@@ -2204,6 +2205,7 @@ static void id_alias_record(const char *type, const char *id, const cJSON *meta)
     cJSON_DeleteItemFromArray(aliases, 0); /* (the oldest: learned again when its details are read) */
   if (cJSON_AddStringToObject(aliases, key, imdb)) {
     store_touch_lazy();
+    libWho++;
     libVer++; /* the lists are made again, with the title once */
   }
 }
@@ -2606,20 +2608,27 @@ int lib_has(const char *id) {
 }
 void lib_invalidate(void) {
   libVer++;
+  libWho++;
+}
+void lib_state_changed(void) {
+  libVer++;
 }
 void lib_commit(void) {
   libVer++;
+  libWho++;
   store_set_node("lib", store_node("lib"));
 }
 unsigned lib_version(void) {
   return libVer;
 }
+unsigned lib_identity_version(void) {
+  return libIxGen + libWho;
+}
 unsigned sb_meta_version(void) {
   return metaVer;
 }
-static void push_item(cJSON *it) {
-  if (iptv_is_id(js_str(it, "_id", "")))
-    return; /* a channel of the viewer's own playlist: kept on this device, never sent to an account */
+const LibHooks *libHooks;
+void lib_push(const cJSON *items) {
   if (acct_is_nuvio()) {
     nv_push_soon();
     return;
@@ -2631,12 +2640,33 @@ static void push_item(cJSON *it) {
   cJSON_AddStringToObject(o, "authKey", ak);
   cJSON_AddStringToObject(o, "collection", "libraryItem");
   cJSON *ch = cJSON_CreateArray();
-  cJSON_AddItemToArray(ch, cJSON_Duplicate(it, 1));
+  const cJSON *it;
+  cJSON_ArrayForEach(it, items) {
+    if (iptv_is_id(js_str(it, "_id", "")))
+      continue; /* a channel of the viewer's own playlist: kept on this device, never sent to an account */
+    cJSON *copy = cJSON_Duplicate(it, 1);
+    if (copy && libHooks)
+      libHooks->sending(copy);
+    cJSON_AddItemToArray(ch, copy);
+  }
+  if (!cJSON_GetArraySize(ch)) {
+    cJSON_Delete(ch);
+    cJSON_Delete(o);
+    return;
+  }
   cJSON_AddItemToObject(o, "changes", ch);
   char *body = cJSON_PrintUnformatted(o);
   cJSON_Delete(o);
   net_post_json(STREMIO_API "/api/datastorePut", body, NULL, NULL);
   free(body);
+}
+static void push_item(cJSON *it) {
+  if (iptv_is_id(js_str(it, "_id", "")))
+    return;
+  cJSON *one = cJSON_CreateArray();
+  cJSON_AddItemReferenceToArray(one, it);
+  lib_push(one);
+  cJSON_Delete(one);
 }
 /* the time of a change: now, but always after the item's last one. The newest change wins between devices, so with this
    device's clock behind the one that wrote last, what was watched here would be thrown away at the next sync. (Nuvio's
@@ -2790,14 +2820,10 @@ cJSON *lib_new_item(const Item *it) {
   libIxGen++;
   return o;
 }
-void lib_toggle(const Item *it) {
+static int lib_add_as(const Item *it, int viewer) {
   cJSON *l = lib_get(it->id);
-  const cJSON *rm = cJSON_GetObjectItemCaseSensitive(l, "removed");
-  if (l && cJSON_IsFalse(rm)) {
-    set_bool(l, "removed", 1);
-    lib_save(l);
-    return;
-  } /* removing leaves temp as it was */
+  if (l && cJSON_IsFalse(cJSON_GetObjectItemCaseSensitive(l, "removed")))
+    return 0;
   if (!l)
     l = lib_new_item(it);
   char added[40]; /* played before it was saved: added now, not when it was first played ("Recently added") */
@@ -2817,6 +2843,23 @@ void lib_toggle(const Item *it) {
   set_str(l, "logo", it->logo[0] ? it->logo : js_str(l, "logo", ""));
   set_str(l, "year", yr[0] ? yr : js_str(l, "year", ""));
   lib_nuvio_details(l, it, m);
+  libWho++;
+  if (viewer && libHooks)
+    libHooks->added(it, l);
+  lib_save(l);
+  return 1;
+}
+int lib_add(const Item *it) {
+  return it && it->id[0] && lib_add_as(it, 0);
+}
+void lib_toggle(const Item *it) {
+  if (lib_add_as(it, 1))
+    return;
+  cJSON *l = lib_get(it->id);
+  if (libHooks)
+    libHooks->removed(it, l);
+  set_bool(l, "removed", 1); /* removing leaves temp as it was */
+  libWho++;
   lib_save(l);
 }
 static void item_from_lib(Item *out, const cJSON *l) {
@@ -3356,6 +3399,8 @@ void lib_set_progress(const char *id, const Item *it, const char *vid, double to
   }
   /* (the place while playing reaches the disk within a minute; at a pause, the close or the end at once) */
   lib_store(l, push, !force);
+  if (force && libHooks)
+    libHooks->progress();
 }
 
 void lib_ep_watched_map(const cJSON *lit, const cJSON *videos, int *flags) {
@@ -3377,14 +3422,16 @@ static int cmp_idp(const void *a, const void *b) {
 }
 void lib_set_eps_watched(cJSON *lit, const cJSON *videos, const char **epIds, int n, int on) {
   int nv = cJSON_GetArraySize(videos);
-  int *flags = calloc(nv ? nv : 1, sizeof *flags);
+  int *flags = calloc(nv ? nv : 1, sizeof *flags), *before = calloc(nv ? nv : 1, sizeof *before);
   const char **ids = malloc(sizeof *ids * (size_t)(n > 0 ? n : 1)); /* sorted: a whole series can be a few thousand */
-  if (!flags || !ids) {
+  if (!flags || !before || !ids) {
     free(flags);
+    free(before);
     free(ids);
     return;
   }
   lib_ep_watched_map(lit, videos, flags);
+  memcpy(before, flags, (size_t)nv * sizeof *flags);
   for (int i = 0; i < n; i++)
     ids[i] = epIds[i];
   qsort(ids, (size_t)n, sizeof *ids, cmp_idp);
@@ -3400,6 +3447,7 @@ void lib_set_eps_watched(cJSON *lit, const cJSON *videos, const char **epIds, in
   cJSON *s = cJSON_GetObjectItemCaseSensitive(lit, "state");
   if (!ep_encode(s, videos, flags)) {
     free(flags);
+    free(before);
     return;
   }
   if (acct_is_nuvio()) {
@@ -3445,13 +3493,17 @@ void lib_set_eps_watched(cJSON *lit, const cJSON *videos, const char **epIds, in
         cJSON_AddNumberToObject(s, "timeOffset", 0);
       }
   }
+  if (libHooks)
+    libHooks->episodes(lit, videos, before, flags, on != 0);
   free(flags);
+  free(before);
   lib_save(lit);
 }
 void lib_set_movie_watched(cJSON *lit, int on) {
   cJSON *s = cJSON_GetObjectItemCaseSensitive(lit, "state");
   if (!s)
     return;
+  int plays = (int)js_num(s, "timesWatched", 0), flagged = (int)js_num(s, "flaggedWatched", 0);
   if (on) {
     double tw = js_num(s, "timesWatched", 0) + 1;
     char iso[40];
@@ -3469,6 +3521,8 @@ void lib_set_movie_watched(cJSON *lit, int on) {
     cJSON_AddNumberToObject(s, "flaggedWatched", 0);
   }
   cJSON_DeleteItemFromObjectCaseSensitive(s, "watchedEpisodes");
+  if (libHooks)
+    libHooks->movie(lit, on != 0, plays, flagged);
   lib_save(lit);
 }
 int lib_movie_watched(const cJSON *l) {
@@ -4054,6 +4108,8 @@ static void on_pull_get(int st, const unsigned char *b, size_t n, void *ud) {
           !(in = cJSON_Duplicate(it, 1)))
         continue;
       if (live) {
+        if (libHooks)
+          libHooks->pulled(live, in);
         in->string = strdup(live->string);
         cJSON_ReplaceItemViaPointer(lib, live, in);
       } else
@@ -4195,7 +4251,13 @@ void sb_pull_library(void (*cb)(int, void *), void *ud) {
 }
 void sb_account_moved(void) {
   acctGen++;
+  libWho++;
   libSyncing = 0;
+  if (libHooks)
+    libHooks->moved();
+}
+unsigned sb_account_generation(void) {
+  return (unsigned)acctGen;
 }
 
 /* ---- streams ------------------------------------------------------------------------------- */

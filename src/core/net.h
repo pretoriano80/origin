@@ -32,6 +32,12 @@ unsigned net_get_bg_max(const char *url, int timeoutMs, size_t maxBody, NetCb cb
 /* the same, but an answer over maxBody bytes gives its first maxBody bytes, with its status (the rest is not read) */
 unsigned net_get_bg_start(const char *url, int timeoutMs, size_t maxBody, NetCb cb, void *ud);
 unsigned net_get_hdr(const char *url, const char *extraHeader, NetCb cb, void *ud); /* several: one per line */
+/* the same, and a POST as net_post_hdr_t's, whose callback also gets the final answer's headers (lines ending in CRLF,
+   valid until it returns; NULL when they were over 16 KB or there was no memory) */
+typedef void (*NetCbEx)(int status, const unsigned char *body, size_t len, const char *headers, void *ud);
+unsigned net_get_hdr_ex(const char *url, const char *extraHeader, NetCbEx cb, void *ud);
+unsigned net_post_hdr_ex(const char *url, const char *body, const char *contentType, const char *headers, int timeoutMs,
+                         NetCbEx cb, void *ud);
 unsigned net_post_json(const char *url, const char *json, NetCb cb, void *ud);
 /* a POST with its own headers: one "Name: value" per line ("\n" between them); a User-Agent among them
    replaces the app's. contentType NULL or "" sends none of ours. net_post_hdr_t: a timeout other than 20 s */

@@ -1,0 +1,90 @@
+/* WeTrakr account authentication. All callbacks are delivered on the main thread by net_pump(). */
+#ifndef SB_WETRAKR_H
+#define SB_WETRAKR_H
+
+#include <stdint.h>
+#include "cJSON.h"
+
+/* Main-thread slice budget: each tick stops starting new work after this many
+ * milliseconds, retained as a secondary hard bound on operation caps. */
+#define WETRAKR_TICK_BUDGET_MS 16
+
+void wetrakr_init(void); /* after store_init() and net_init() */
+void wetrakr_lib_init(void); /* core/wetrakr_lib.c: the library tells WeTrakr what changes in it (by wetrakr_init) */
+/* explicit additions WeTrakr confirmed ([{id,type}]): no longer waiting to be sent. How many; 0: none, nothing changed */
+int lib_wetrakr_planning_pending_clear(const cJSON *entries);
+/* watched films and episodes applied to titles in the library, all of them or none: how many, -1 when one is unknown or
+   not valid. Of an episode only the mark is changed, never the place in it */
+int lib_history_apply_batch(const cJSON *updates);
+/* places from WeTrakr's Playing list ({_id,type,video_id,position_ms,duration_ms,lastWatched}), only those newer than
+   the library's: how many, -1 when one is not valid or it could not be saved */
+int lib_history_apply_progress_batch(const cJSON *updates);
+/* a title's status in WeTrakr: "planning", "watching", "watched", "dropped", "paused", or NULL */
+int lib_history_set_tracking_status(const char *origin_id, const char *status);
+const char *lib_history_get_tracking_status(const char *origin_id);
+/* the library's title for WeTrakr's ids: a WETRAKR_RESOLVE_ value. Its index is made a little per tick */
+int lib_history_resolve_id(const char *remote_type, const cJSON *remote_ids, char *origin_id, size_t origin_id_cap);
+void lib_history_resolver_tick(void);
+void wetrakr_tick(void); /* main thread, after net_pump(): refreshes expiring credentials */
+int wetrakr_configured(void);
+int wetrakr_connected(void);
+void wetrakr_connect(void); /* starts the OAuth device-code flow and opens a QR card */
+void wetrakr_disconnect(void); /* clears local credentials and asks WeTrakr to revoke the refresh token */
+void wetrakr_sync_start(void); /* begins a complete, read-only Planning fetch; library application follows */
+void wetrakr_library_changed(void); /* schedules a debounced Planning sync after a local library addition */
+void wetrakr_progress_changed(void); /* schedules a debounced Playing-list reconciliation after a pause/close */
+/* Queue an explicit local watched/unwatch action for the active Origin identity.
+ * ids is a WeTrakr external-id object. Calls are main-thread only and persist
+ * the outbox before returning success. */
+int wetrakr_local_watch_movie(const cJSON *ids, int watched, const char *tracked_at);
+int wetrakr_local_watch_episode(const cJSON *show_ids, int season, int episode, int watched, const char *tracked_at);
+int wetrakr_local_watch_episodes(const cJSON *show_ids, const cJSON *episodes, int watched, const char *tracked_at);
+/* Queue an explicit local drop (mark watched as dropped) for the active Origin identity. */
+int wetrakr_local_drop_movie(const cJSON *ids);
+int wetrakr_local_drop_show(const cJSON *ids);
+int wetrakr_local_drop_episode(const cJSON *show_ids, int season, int episode);
+/* Remove from WeTrakr Planning (status: planning, endpoint /sync/tracking/remove). */
+int wetrakr_local_remove_planning_movie(const cJSON *ids);
+int wetrakr_local_remove_planning_show(const cJSON *ids);
+int wetrakr_local_remove_planning_episode(const cJSON *show_ids, int season, int episode);
+/* Remove from WeTrakr Dropped (status: dropped, endpoint /sync/tracking/remove). */
+int wetrakr_local_remove_dropped_movie(const cJSON *ids);
+int wetrakr_local_remove_dropped_show(const cJSON *ids);
+int wetrakr_local_remove_dropped_episode(const cJSON *show_ids, int season, int episode);
+/* Restore from Dropped back to Planning (status: planning, endpoint /sync/tracking). */
+int wetrakr_local_restore_to_planning_movie(const cJSON *ids);
+int wetrakr_local_restore_to_planning_show(const cJSON *ids);
+int wetrakr_local_restore_to_planning_episode(const cJSON *show_ids, int season, int episode);
+/* Queue a delete of one specific play. ids carries {play_id:"..."} from the
+ * watch history/journal. Calls are main-thread only and persist the outbox. */
+int wetrakr_local_delete_play_movie(const cJSON *ids);
+int wetrakr_local_delete_play_episode(const cJSON *ids);
+void wetrakr_sync_request(void); /* schedules Planning and watched-history work after the active Origin identity changes */
+/* Returns planning, dropped, none (confirmed absent), or NULL (status unknown). */
+const char *wetrakr_tracking_status(const char *type, const cJSON *ids);
+
+typedef enum {
+  WETRAKR_MEDIA_MOVIE = 1,
+  WETRAKR_MEDIA_EPISODE = 2,
+  WETRAKR_MEDIA_SHOW = 3
+} WetrakrMediaType;
+
+typedef struct {
+  WetrakrMediaType type;
+  const char *imdb;
+  long long tmdb, tvdb, trakt, simkl, myanimelist, anilist, kitsu, anidb;
+  const char *title;
+  int year;
+  int season, episode;
+  int anime_only; /* omit season when the episode is identified without IMDb/TMDB/TVDB */
+} WetrakrMedia;
+
+/* Phase 2A playback API. playback_id must be unique for each actual playback, and stable across
+ * pause/resume and stream reloads. START is delayed by 60 seconds for sessions begun before 80%. */
+void wetrakr_scrobble_start(const WetrakrMedia *media, double progress_percent, double duration_seconds, uint64_t playback_id);
+void wetrakr_scrobble_update_position(const WetrakrMedia *media, double progress_percent, double duration_seconds, uint64_t playback_id);
+void wetrakr_scrobble_pause(const WetrakrMedia *media, double progress_percent, uint64_t playback_id);
+void wetrakr_scrobble_seek(const WetrakrMedia *media, double progress_percent, uint64_t playback_id);
+void wetrakr_scrobble_stop(const WetrakrMedia *media, double progress_percent, uint64_t playback_id);
+
+#endif

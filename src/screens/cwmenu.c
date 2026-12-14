@@ -2,6 +2,7 @@
    accent highlight gliding under the focus. */
 #include "core/saved_collections.h"
 #include "core/form.h"
+#include "core/wetrakr.h"
 #include "platform/plat.h"
 #include "ui/osk.h"
 #include "ui/sound.h"
@@ -38,7 +39,7 @@
 #define CW 640.0f
 #define PX 36.0f
 #define IH 64.0f /* an option, and 4 between them */
-#define MENU_ACTIONS 11
+#define MENU_ACTIONS 13 /* (two of them for a title WeTrakr tracks) */
 #define COLLECTION_PAGE 6
 enum {
   A_STREAMS,
@@ -52,6 +53,9 @@ enum {
   A_LIB,
   A_REMOVE_CW,
   A_REFRESH,
+  A_WETRAKR_DROP,
+  A_WETRAKR_REMOVE,
+  A_WETRAKR_RESTORE,
   A_COLLECTIONS,
   A_WATCH,
   A_FAV,
@@ -438,6 +442,57 @@ static void collection_submit(void) {
     }
   collection_apply(start);
 }
+/* ---- the title's place in WeTrakr ---- */
+static cJSON *wetrakr_ids(const Item *it) { /* the ids WeTrakr can know it by; NULL: none */
+  const cJSON *m = sb_meta_cached(it->type, it->id);
+  const char *imdb = sb_is_imdb(it->id) ? it->id : js_str(m, "imdb_id", "");
+  double tmdb = strncmp(it->id, "tmdb:", 5) ? js_num(m, "tmdb_id", 0) : atof(it->id + 5),
+         tvdb = strncmp(it->id, "tvdb:", 5) ? js_num(m, "tvdb_id", 0) : atof(it->id + 5);
+  cJSON *ids = cJSON_CreateObject();
+  if (sb_is_imdb(imdb))
+    cJSON_AddStringToObject(ids, "imdb", imdb);
+  if (tmdb > 0)
+    cJSON_AddNumberToObject(ids, "tmdb", tmdb);
+  if (tvdb > 0)
+    cJSON_AddNumberToObject(ids, "tvdb", tvdb);
+  if (!cJSON_GetArraySize(ids)) {
+    cJSON_Delete(ids);
+    return NULL;
+  }
+  return ids;
+}
+static void add_wetrakr(const Item *it) {
+  if (strcmp(it->type, "movie") && strcmp(it->type, "series"))
+    return;
+  cJSON *ids = wetrakr_ids(it);
+  if (!ids)
+    return;
+  const char *at = wetrakr_tracking_status(it->type, ids);
+  int dropped = at && !strcmp(at, "dropped"), planned = at && !strcmp(at, "planning");
+  if (dropped)
+    add(A_WETRAKR_RESTORE, "restart", T("Move back to Planning"));
+  else
+    add(A_WETRAKR_DROP, "eyeOff", T("Drop on WeTrakr"));
+  if (planned || dropped)
+    add(A_WETRAKR_REMOVE, "minus", T("Remove from WeTrakr"));
+  cJSON_Delete(ids);
+}
+static void act_wetrakr(const Item *it, int a) {
+  cJSON *ids = wetrakr_ids(it);
+  if (!ids)
+    return;
+  const char *at = wetrakr_tracking_status(it->type, ids);
+  int film = !strcmp(it->type, "movie"), dropped = at && !strcmp(at, "dropped"), planned = at && !strcmp(at, "planning");
+  if (a == A_WETRAKR_DROP)
+    film ? wetrakr_local_drop_movie(ids) : wetrakr_local_drop_show(ids);
+  else if (a == A_WETRAKR_RESTORE && dropped)
+    film ? wetrakr_local_restore_to_planning_movie(ids) : wetrakr_local_restore_to_planning_show(ids);
+  else if (a == A_WETRAKR_REMOVE && dropped)
+    film ? wetrakr_local_remove_dropped_movie(ids) : wetrakr_local_remove_dropped_show(ids);
+  else if (a == A_WETRAKR_REMOVE && planned)
+    film ? wetrakr_local_remove_planning_movie(ids) : wetrakr_local_remove_planning_show(ids);
+  cJSON_Delete(ids);
+}
 static void act(int a) {
   Item it = M.it;
   fpill_press(&M.pill);
@@ -572,6 +627,12 @@ static void act(int a) {
     app_refresh_boards();
     if (SCR == SCR_DETAIL)
       detail_paint_lib();
+    break;
+  case A_WETRAKR_DROP:
+  case A_WETRAKR_REMOVE:
+  case A_WETRAKR_RESTORE:
+    menu_close();
+    act_wetrakr(&it, a);
     break;
   }
 }
@@ -841,6 +902,8 @@ void cwmenu_show(const Item *it) {
         T(live_favourite(it->id) ? "Remove from favorites" : "Add to favorites"));
   else
     add(A_LIB, inL ? "minus" : "plus", T(inL ? "Remove from Library" : "Add to Library"));
+  if (!it->ep && wetrakr_connected())
+    add_wetrakr(it);
   if (!it->ep && (!strcmp(it->type, "movie") || !strcmp(it->type, "series") || it->anime))
     add(A_COLLECTIONS, "similar", T("Collections"));
   if (getenv("SB_SLOWLOG"))

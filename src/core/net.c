@@ -176,6 +176,10 @@ typedef struct Req {
   char *url, *hdr, *post, *ctype, *method;
   size_t postLen;
   NetCb cb;
+  NetCbEx cbEx; /* in its place when the answer's headers are asked for: kept in head */
+  char *head;
+  size_t headLen;
+  int headLost;
   void *ud;
   long timeoutMs;
   cJSON *json; /* the body already parsed on the worker */
@@ -316,6 +320,25 @@ static size_t on_header(char *p, size_t s, size_t n, void *ud) {
       r->total = atof(sl + 1);
   } else if (!strncasecmp(h, "content-length:", 15) && r->status == 200)
     r->total = atof(h + 15);
+  return len;
+}
+#define HEAD_MAX 16384
+static size_t on_keep_header(char *p, size_t s, size_t n, void *ud) {
+  Req *r = ud;
+  size_t len = s * n;
+  if (len >= 5 && !strncmp(p, "HTTP/", 5)) { /* (a redirect's or an interim answer's: only the last ones count) */
+    r->headLen = 0;
+    r->headLost = 0;
+  }
+  if (!r->head)
+    r->head = malloc(HEAD_MAX + 1);
+  if (!r->head || r->headLen + len > HEAD_MAX) {
+    r->headLost = 1;
+    return len;
+  }
+  memcpy(r->head + r->headLen, p, len);
+  r->headLen += len;
+  r->head[r->headLen] = 0;
   return len;
 }
 static size_t on_size_data(char *p, size_t s, size_t n, void *ud) {
@@ -814,6 +837,12 @@ static int prepare(CURL *c, Req *r, struct curl_slist **hs) {
     r->res = NULL;
   }
   fix_apply(c, r->url, &r->res, NULL);
+  if (r->cbEx) {
+    r->headLen = 0;
+    r->headLost = 0;
+    f_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_keep_header);
+    f_easy_setopt(c, CURLOPT_HEADERDATA, r);
+  }
   if (r->size) {
     f_easy_setopt(c, CURLOPT_TIMEOUT_MS, 10000L);
     f_easy_setopt(c, CURLOPT_HEADERFUNCTION, on_header);
@@ -1504,6 +1533,24 @@ unsigned net_send(const char *method, const char *url, const char *headers, cons
   }
   return submit_req(r);
 }
+unsigned net_post_hdr_ex(const char *url, const char *body, const char *contentType, const char *headers, int timeoutMs,
+                         NetCbEx cb, void *ud) {
+  Req *r = req_new();
+  if (!r)
+    return 0;
+  r->url = req_dup(r, url);
+  r->hdr = req_dup(r, headers);
+  r->post = req_dup(r, body);
+  r->postLen = body ? strlen(body) : 0;
+  r->ctype = body ? req_dup(r, contentType ? contentType : "") : NULL;
+  r->cbEx = cb;
+  r->ud = ud;
+  r->timeoutMs = timeoutMs;
+  return submit_req(r);
+}
+unsigned net_get_hdr_ex(const char *url, const char *hdr, NetCbEx cb, void *ud) {
+  return net_post_hdr_ex(url, NULL, NULL, hdr, 0, cb, ud);
+}
 /* Unlink under mu so a cancelled request can finish even when all workers are busy. */
 static int cancel_queued(unsigned id, Req **head, Req **tail) {
   Req *prev = NULL;
@@ -1648,7 +1695,10 @@ void net_pump(void) {
       if (slowLog < 0)
         slowLog = getenv("SB_SLOWLOG") != NULL;
       Uint32 tc0 = slowLog ? SDL_GetTicks() : 0;
-      if (r->cb) {
+      if (r->cbEx)
+        r->cbEx(cancelled ? -1 : r->status, cancelled ? NULL : r->body ? r->body : (const unsigned char *)"",
+                cancelled ? 0 : r->len, cancelled || r->headLost ? NULL : r->headLen ? r->head : "", r->ud);
+      else if (r->cb) {
         if (cancelled)
           r->cb(-1, NULL, 0, r->ud);
         else
@@ -1670,6 +1720,7 @@ void net_pump(void) {
     free(r->ctype);
     free(r->method);
     free(r->body);
+    free(r->head);
     req_release(r);
     delivered++;
     pthread_mutex_lock(&mu);
