@@ -125,6 +125,17 @@ static int lost;
 static int sessGen = 1; /* moves with every sign-in and sign-out: which session a request, or a renewal, belongs to */
 static void send_req(NvReq *r);
 static void refresh_then(NvReq *r);
+static void creds_forget(void);
+/* a change to the account's data, or a try at a PIN, whose answer was lost may have been made: it is not sent again to
+   the second address. (Reading, and signing in, may be) */
+static int once_only(const char *path) {
+  static const char *const fn[] = { "sync_push_", "sync_delete_", "register_current_device", "verify_profile_pin" };
+  const char *f = strstr(path, "/rpc/");
+  for (unsigned i = 0; f && i < sizeof fn / sizeof *fn; i++)
+    if (!strncmp(f + 5, fn[i], strlen(fn[i])))
+      return 1;
+  return 0;
+}
 static void finish(NvReq *r, int st, const cJSON *j) {
   if (r->bcb)
     r->bcb(st, NULL, 0, r->ud);
@@ -473,8 +484,10 @@ int nv_logout(void) {
   if (store_get("nvAccess", NULL) && !lost)
     post(NV_LOGOUT, NULL, BEAR_USER, NULL, NULL); /* (sent with the token as it is now, or after its renewal) */
   sessGen++;
-  static const char *const k[] = { "nvAccess",  "nvRefresh", "nvExp",    "nvUser",  "nvProfiles",
-                                   "nvProfile", "nvOwner",   "acctKind", "nvAvCat", "nvAvAt" };
+  creds_forget();
+  tmdb_key_clear_nuvio(); /* (the account's own key goes with it) */
+  static const char *const k[] = { "nvAccess", "nvRefresh", "nvExp",   "nvUser", "nvProfiles", "nvProfile",
+                                   "nvOwner",  "acctKind",  "nvAvCat", "nvAvAt", "nvHasTmdb" };
   for (unsigned i = 0; i < sizeof k / sizeof *k; i++)
     store_remove(k[i]);
   for (int i = 0; i < NSCOPED && !aside; i++)
@@ -1103,6 +1116,8 @@ void nv_profile_select(int index) {
   char v[16];
   snprintf(v, sizeof v, "%d", index);
   store_set("nvProfile", v);
+  creds_forget();
+  push_forget();
   lib_invalidate();
   recs_account_changed();
 }
@@ -1364,6 +1379,11 @@ static void on_addons(int st, const cJSON *j, void *ud) {
 /* the profile's saved keys (Nuvio's own apps keep them per profile): its TMDB key turns on the recommendations without
    anyone typing one. Only a few names come back: the rows hold other services' keys too, which are left alone */
 static int credsAsked; /* Settings > Keys asked for the account's key: say when none comes */
+static double credsAt;
+static void creds_forget(void) { /* another profile, or none: its keys are asked for at the next sync, not in 10 minutes */
+  credsAt = 0;
+  credsAsked = 0;
+}
 static void on_creds(int st, const cJSON *j, void *ud) {
   (void)ud;
   int asked = credsAsked;
@@ -1383,6 +1403,8 @@ static void on_creds(int st, const cJSON *j, void *ud) {
   }
   if (strcmp(store_get("nvHasTmdb", ""), has ? "1" : "0"))
     store_set("nvHasTmdb", has ? "1" : "0"); /* (Settings > Keys offers it when another key is in use, or none) */
+  if (!has)
+    tmdb_key_clear_nuvio(); /* (the one in use was another profile's, or was removed in Nuvio's app) */
   if (asked && !has)
     toast(T("Your Nuvio account has no TMDB key"), 3000, NULL);
   cJSON_ArrayForEach(r, j) {
@@ -1398,7 +1420,6 @@ static void on_creds(int st, const cJSON *j, void *ud) {
       toast(T("TMDB didn\xe2\x80\x99t accept this key."), 3000, NULL);
   }
 }
-static double credsAt;
 static void pull_creds(void) {
   double now = SDL_GetTicks() / 1000.0;
   if (credsAt && now - credsAt < 600)
@@ -1406,7 +1427,7 @@ static void pull_creds(void) {
   credsAt = now; /* (at most every 10 minutes) */
   cJSON *p = cJSON_CreateObject();
   cJSON_AddNumberToObject(p, "p_profile_id", nv_profile_current());
-  rpc("sync_pull_provider_credentials", p, on_creds, NULL);
+  rpc("sync_pull_provider_credentials", p, on_creds, (void *)(intptr_t)syncGen);
 }
 int nv_has_tmdb_key(void) {
   return nv_signed_in() && !strcmp(store_get("nvHasTmdb", ""), "1");

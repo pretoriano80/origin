@@ -135,6 +135,7 @@ static char phoneKey[420];
 static unsigned phoneKeyGen, seenKeyGen; /* a key saved from the phone (server thread) */
 static char srcPath[1200], keySrc[8],
     newSrc[8]; /* where the key came from: "" the user (phone or paste), "nuvio" the Nuvio account */
+static unsigned offerGen; /* invalidates an account key that finishes checking after its profile changed */
 static volatile int checkSt; /* the last pasted or offered key: TK_* (tmdb.h) */
 static int key_ok(const char *k) {
   size_t n = strlen(k);
@@ -197,8 +198,9 @@ static cJSON *tmdb_get(const char *path, const char *k, int *st) {
   return j; /* a worker thread: parsed here */
 }
 /* a key checked against TMDB before it is kept (a worker or the server thread: it waits on the network); src "" the
-   user's own, "nuvio" from the account. TK_KEPT, TK_BAD (TMDB refused it, or not a key at all) TK_NET or TK_SAVE */
-static int key_try(const char *raw, const char *src) {
+   user's own, "nuvio" from the account, asked for as "generation" of offerGen. TK_KEPT, TK_BAD (TMDB refused it, or not
+   a key at all), TK_NET, TK_SAVE, or TK_NONE when the account's key is no longer wanted */
+static int key_try(const char *raw, const char *src, unsigned generation) {
   char k[420];
   strip_ws(raw, k, sizeof k);
   if (!key_ok(k))
@@ -210,13 +212,21 @@ static int key_try(const char *raw, const char *src) {
     return TK_BAD;
   if (st != 200)
     return TK_NET;
-  if (!write_file(keyPath, k, strlen(k)))
+  pthread_mutex_lock(&mu);
+  if (src[0] && generation != offerGen) {
+    pthread_mutex_unlock(&mu);
+    return TK_NONE; /* the profile changed while TMDB was checking this account key */
+  }
+  if (!src[0])
+    offerGen++; /* a key supplied by the user takes precedence over a pending account offer */
+  if (!write_file(keyPath, k, strlen(k))) {
+    pthread_mutex_unlock(&mu);
     return TK_SAVE;
+  }
   if (src[0])
     write_file(srcPath, src, strlen(src));
   else
     remove(srcPath);
-  pthread_mutex_lock(&mu);
   snprintf(phoneKey, sizeof phoneKey, "%s", k);
   snprintf(newSrc, sizeof newSrc, "%s", src);
   phoneKeyGen++;
@@ -226,21 +236,23 @@ static int key_try(const char *raw, const char *src) {
 /* the key page's Save (server thread) */
 /* the phone page's answer: 1 kept, 0 refused by TMDB, -2 local write failed, -1 TMDB did not answer (a network or an ISP block, not the key) */
 static int key_from_phone(const char *raw) {
-  int r = key_try(raw, "");
+  int r = key_try(raw, "", 0);
   return r == TK_KEPT ? 1 : r == TK_SAVE ? -2 : r == TK_NET ? -1 : 0;
 }
 typedef struct {
   char k[420], src[8];
+  unsigned generation;
 } Offer;
 static void *offer_thread(void *a) {
   Offer *o = a;
   plat_thread_background(5);
-  checkSt = key_try(o->k, o->src);
+  checkSt = key_try(o->k, o->src, o->generation);
   fprintf(stderr, "[tmdb] %s key: %s\n", o->src[0] ? o->src : "pasted",
           checkSt == TK_KEPT  ? "kept"
           : checkSt == TK_SAVE ? "could not save the key"
           : checkSt == TK_BAD ? "refused by TMDB"
-                              : "TMDB did not answer");
+          : checkSt == TK_NONE ? "discarded (profile changed)"
+                               : "TMDB did not answer");
   free(o);
   return NULL;
 }
@@ -874,10 +886,36 @@ void tmdb_key_clear(void) {
     tmdb_init();
   store_set("tmdbNoNuvio", "1"); /* (removed on purpose, the account's key or the user's own: the account's does not
                                     come in by itself; Settings > Keys can ask for it) */
+  pthread_mutex_lock(&mu);
+  offerGen++;
   remove(keyPath);
   remove(srcPath);
-  keySrc[0] = 0;
+  keySrc[0] = newSrc[0] = 0;
   snprintf(key, sizeof key, "%s", builtin);
+  snprintf(phoneKey, sizeof phoneKey, "%s", builtin);
+  phoneKeyGen++;
+  pthread_mutex_unlock(&mu);
+  resetReq = 1;
+}
+void tmdb_key_clear_nuvio(void) {
+  if (!inited)
+    tmdb_init();
+  pthread_mutex_lock(&mu);
+  offerGen++; /* any account offer still checking belongs to the old profile */
+  /* A server-thread key save may be waiting for drain(). In that case its source
+     is newer than keySrc, so don't mistake the previous Nuvio key for the new one. */
+  const char *activeSrc = phoneKeyGen != seenKeyGen ? newSrc : keySrc;
+  if (strcmp(activeSrc, "nuvio")) {
+    pthread_mutex_unlock(&mu);
+    return; /* never remove a key supplied by the user */
+  }
+  remove(keyPath);
+  remove(srcPath);
+  keySrc[0] = newSrc[0] = 0;
+  snprintf(key, sizeof key, "%s", builtin);
+  snprintf(phoneKey, sizeof phoneKey, "%s", builtin);
+  phoneKeyGen++;
+  pthread_mutex_unlock(&mu);
   resetReq = 1;
 }
 int tmdb_key_offer(const char *k, int fromNuvio) {
@@ -901,6 +939,12 @@ int tmdb_key_offer(const char *k, int fromNuvio) {
     return 0;
   snprintf(o->k, sizeof o->k, "%s", c);
   snprintf(o->src, sizeof o->src, "%s", fromNuvio ? "nuvio" : "");
+  pthread_mutex_lock(&mu);
+  if (fromNuvio)
+    o->generation = ++offerGen;
+  else
+    offerGen++; /* a manual offer supersedes any account offer still in flight */
+  pthread_mutex_unlock(&mu);
   checkSt = TK_CHECKING;
   pthread_t t;
   if (pthread_create(&t, NULL, offer_thread, o)) {
