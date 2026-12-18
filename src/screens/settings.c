@@ -482,6 +482,8 @@ static int prepare_font_picker(const Setting *o) {
   return 1;
 }
 static const Opt ASSO[] = { { "styled", "Styled" }, { "plain", "Plain" } };
+/* how long a series' next episode stays in Continue Watching, in days (0: off, 36500: always) */
+static const Opt CWN[] = { { "0", "Off" }, { "90", "3 months" }, { "365", "1 year" }, { "36500", "Always" } };
 static const Opt SS_OPTS[] = {
   { "0", "Off" }, { "1", "1 min" }, { "2", "2 min" }, { "5", "5 min" }, { "10", "10 min" }
 };
@@ -526,7 +528,7 @@ static Setting usbBase[3];
 static Setting subsS[17];
 static Setting audS[5];
 static Setting
-    lookS[13]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher row: 13) */
+    lookS[14]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher row: 13, and the next episodes' time) */
 enum {
 #if SB_WEBOS
   PERF_CACHE,
@@ -2324,6 +2326,9 @@ static void build(void) {
   set_s(&lookS[nlook++], "cwCards", "Continue Watching cards",
         "Wide pictures, or vertical posters as in the other rows. The episode that plays shows on both", CWC, 2,
         "wide");
+  set_s(&lookS[nlook++], "cwNext", "Next episodes in Continue Watching",
+        "Series you started stay in Continue Watching with their next episode, for as long as you choose", CWN, 4,
+        "365");
   set_s(&upcomingBase, "cwUpcoming", "Upcoming episodes",
         "A series you are up to date with stays in Continue Watching, counting down to its next episode", OO, 2,
         "true");
@@ -2843,7 +2848,7 @@ int settings_apply_pref(const char *k, const char *v) {
 #if SB_WEBOS
   perf_changed(k);
 #endif
-  if (!strcmp(k, "cwCards") || !strcmp(k, "cwUpcoming"))
+  if (!strcmp(k, "cwCards") || !strcmp(k, "cwUpcoming") || !strcmp(k, "cwNext"))
     board_cw_stale(); /* the row's cards take the new shape */
   if (!strcmp(k, "homeMyList"))
     board_invalidate(); /* Home's rows again, with My List or without it */
@@ -3054,7 +3059,7 @@ static void set_val(Setting *o, const char *v, int dir) {
 #if SB_WEBOS
   perf_changed(o->k);
 #endif
-  if (!strcmp(o->k, "cwCards") || !strcmp(o->k, "cwUpcoming"))
+  if (!strcmp(o->k, "cwCards") || !strcmp(o->k, "cwUpcoming") || !strcmp(o->k, "cwNext"))
     board_cw_stale();
   if (!strcmp(o->k, "homeMyList"))
     board_invalidate();

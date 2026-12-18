@@ -16,6 +16,12 @@ cJSON *store_branch(const char *key, int create) {
   }
   return NULL;
 }
+unsigned SDL_GetTicks(void) {
+  return 0;
+}
+double app_now(void) {
+  return 0;
+}
 cJSON *store_node(const char *key) {
   return !strcmp(key, "lib") ? lib : NULL;
 }

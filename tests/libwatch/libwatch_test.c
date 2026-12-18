@@ -12,9 +12,11 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <sys/wait.h>
 
-static cJSON *lib, *dismissed;
-static const char *cwUpcoming;
+static cJSON *lib, *dismissed, *kept, *aliases, *addons;
+static const char *cwUpcoming, *cwNext;
+static unsigned ticks;
 static int cwStale;
 static unsigned serial = 1;
 static int libReads;
@@ -26,16 +28,32 @@ cJSON *store_branch(const char *key, int create) {
     libReads++;
     return lib;
   }
+  if (!strcmp(key, "idAliases"))
+    return aliases;
   return !strcmp(key, "cwDismissed") ? dismissed : NULL;
 }
 cJSON *store_node(const char *key) {
-  return !strcmp(key, "lib") ? lib : !strcmp(key, "cwDismissed") ? dismissed : NULL;
+  return !strcmp(key, "lib")           ? lib
+         : !strcmp(key, "cwDismissed") ? dismissed
+         : !strcmp(key, "seriesKept")  ? kept
+         : !strcmp(key, "idAliases")   ? aliases
+         : !strcmp(key, "addons")      ? addons
+                                       : NULL;
 }
 int store_set_node(const char *key, cJSON *n) {
-  (void)key;
-  (void)n;
+  if (!strcmp(key, "seriesKept")) {
+    cJSON_Delete(kept);
+    kept = n;
+  }
   serial++;
   return 1;
+}
+unsigned SDL_GetTicks(void) {
+  return ticks;
+}
+void store_remove(const char *key) {
+  (void)key;
+  serial++;
 }
 void store_touch_lazy(void) {
   serial++;
@@ -52,6 +70,8 @@ unsigned net_post_json(const char *url, const char *json, NetCb cb, void *ud) {
   return 0;
 }
 const char *store_get(const char *key, const char *fallback) {
+  if (!strcmp(key, "cwNext") && cwNext)
+    return cwNext;
   return !strcmp(key, "cwUpcoming") && cwUpcoming ? cwUpcoming : fallback;
 }
 void app_cw_stale(void) {
@@ -131,6 +151,10 @@ unsigned net_get(const char *url, NetCb cb, void *ud) {
   pendCb = cb;
   pendUd = ud;
   return 1;
+}
+unsigned net_get_timeout(const char *url, int timeoutMs, NetCb cb, void *ud) {
+  (void)url, (void)timeoutMs, (void)cb, (void)ud;
+  return 0;
 }
 unsigned net_get_bg_max(const char *url, int timeoutMs, size_t maxBody, NetCb cb, void *ud) {
   (void)timeoutMs;
@@ -274,11 +298,110 @@ static void upcoming(void) {
   cw_series("tta", 100, now + 9 * 86400);
   assert(lib_cw_remove("tta"));
   assert(!strcmp(cw_row(LIB_CW_ALL | LIB_CW_UPCOMING), "ttb ttc "));
+  pendCb(0, NULL, 0, pendUd); /* (ttd's list, asked for again) */
   cJSON_Delete(lib);
   cJSON_Delete(dismissed);
   lib = dismissed = NULL;
 }
+/* the setting's time: a finished episode's next one stays for that long after it was watched */
+static void next_kept_for(void) {
+  time_t now = time(NULL);
+  lib = cJSON_CreateObject();
+  dismissed = cJSON_CreateObject();
+  cw_series("ttn1", 10 * 86400, now - 86400);
+  cw_series("ttn2", 200 * 86400L, now - 86400);
+  cw_series("ttn3", 3000 * 86400L, now - 86400);
+  lib_invalidate();
+  assert(!strcmp(cw_row(LIB_CW_ALL), "ttn1 ttn2 ")); /* a year, unless chosen */
+  cwNext = "90";
+  assert(!strcmp(cw_row(LIB_CW_ALL), "ttn1 "));
+  cwNext = "36500";
+  assert(!strcmp(cw_row(LIB_CW_ALL), "ttn1 ttn2 ttn3 "));
+  cwNext = "0";
+  assert(!strcmp(cw_row(LIB_CW_ALL), ""));
+  cwNext = NULL;
+  const cJSON *l = cJSON_GetObjectItem(lib, "ttn1");
+  assert(!lib_cw_dismissed(l));
+  assert(lib_cw_remove("ttn1") && lib_cw_dismissed(l));
+  cJSON_Delete(lib);
+  cJSON_Delete(dismissed);
+  lib = dismissed = NULL;
+}
+/* one title under two catalogues' ids is one, once its details said so; the seasons of an anime stay apart */
+static void one_title(void) {
+  lib = cJSON_Parse("{\"tmdb:7\":{\"_id\":\"tmdb:7\"},\"tt0000077\":{\"_id\":\"tt0000077\"},"
+                    "\"kitsu:1\":{\"_id\":\"kitsu:1\"},\"kitsu:2\":{\"_id\":\"kitsu:2\"}}");
+  aliases = cJSON_CreateObject();
+  addons = cJSON_Parse("[{\"transportUrl\":\"https://a.test/manifest.json\",\"manifest\":{\"id\":\"a\","
+                       "\"types\":[\"series\"],\"resources\":[\"meta\"]}}]");
+  lib_invalidate();
+  LibGroups *g = lib_groups_new(4);
+  assert(lib_group(g, "series", "tmdb:7") != lib_group(g, "series", "tt0000077"));
+  lib_groups_free(g);
+  const char *ids[] = { "tmdb:7", "kitsu:1", "kitsu:2" };
+  for (int i = 0; i < 3; i++) {
+    char body[200];
+    snprintf(body, sizeof body, "{\"meta\":{\"id\":\"%s\",\"type\":\"series\",\"imdb_id\":\"tt0000077\"}}", ids[i]);
+    pendCb = NULL;
+    sb_meta("series", ids[i], meta_cb, NULL);
+    assert(pendCb);
+    pendCb(200, (const unsigned char *)body, strlen(body), pendUd);
+  }
+  g = lib_groups_new(4);
+  int a = lib_group(g, "series", "tmdb:7");
+  assert(a >= 0 && lib_group(g, "series", "tt0000077") == a && lib_group(g, "series", "tmdb:7") == a);
+  assert(lib_group(g, "movie", "tmdb:7") != a);
+  assert(lib_group(g, "series", "kitsu:1") != a);
+  assert(lib_group(g, "series", "kitsu:1") != lib_group(g, "series", "kitsu:2"));
+  assert(lib_group(g, "series", "") == -1 && lib_group(NULL, "series", "tt1") == -1);
+  lib_groups_free(g);
+  cJSON_Delete(lib);
+  cJSON_Delete(aliases);
+  cJSON_Delete(addons);
+  lib = aliases = addons = NULL;
+}
+#define KEPT_LIB                                                                                                       \
+  "{\"tt0000001\":{\"_id\":\"tt0000001\",\"type\":\"series\",\"_mtime\":\"2026-01-01T00:00:00Z\","                       \
+  "\"state\":{\"watchedEpisodes\":[\"tt0000001:1:1\"]}}}"
+/* the answer kept over a restart: another process reads the episodes and writes what it found, this one only gets that */
+static void restart(void) {
+  char path[] = "/tmp/libwatch-XXXXXX";
+  int fd = mkstemp(path);
+  assert(fd >= 0);
+  lib = cJSON_Parse(KEPT_LIB);
+  pid_t child = fork();
+  if (!child) {
+    load_meta("tt0000001", "{\"id\":\"tt0000001:1:1\",\"season\":1,\"episode\":1,"
+                           "\"released\":\"2020-01-01T00:00:00.000Z\"}");
+    if (caught() != 1 || !lib_series_fresh("tt0000001"))
+      _exit(1);
+    lib_anime_tick();
+    if (kept)
+      _exit(2); /* (not at once: the others' lists are on their way) */
+    ticks = 31000;
+    lib_anime_tick();
+    char *t = cJSON_PrintUnformatted(kept);
+    _exit(t && write(fd, t, strlen(t)) == (ssize_t)strlen(t) ? 0 : 3);
+  }
+  int st = -1;
+  assert(waitpid(child, &st, 0) == child && WIFEXITED(st) && !WEXITSTATUS(st));
+  char b[512] = "";
+  assert(pread(fd, b, sizeof b - 1, 0) > 0);
+  close(fd);
+  unlink(path);
+  kept = cJSON_Parse(b);
+  assert(kept && caught() == 1 && lib_series_fresh("tt0000001"));
+  /* another episode marked meanwhile: the list is wanted again */
+  cJSON *e = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(lib, "tt0000001"), "state"), "watchedEpisodes");
+  cJSON_AddItemToArray(e, cJSON_CreateString("tt0000001:1:2"));
+  serial++;
+  assert(!lib_series_fresh("tt0000001"));
+  lib_forget_kept();
+  cJSON_Delete(lib);
+  lib = NULL;
+}
 int main(void) {
+  restart();
   lib = cJSON_Parse("{\"tt0000001\":{\"_id\":\"tt0000001\",\"type\":\"series\",\"_mtime\":\"2026-01-01T00:00:00Z\","
                     "\"state\":{\"watchedEpisodes\":[\"tt0000001:1:1\",\"tt0000001:1:2\"]}}}");
   assert(lib);
@@ -329,6 +452,8 @@ int main(void) {
   lib = NULL;
   long_series();
   upcoming();
+  next_kept_for();
+  one_title();
   puts("library watched badge passed");
   return 0;
 }

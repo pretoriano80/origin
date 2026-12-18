@@ -220,6 +220,7 @@ int lib_watch_again_items(ItemList *out, int noAnime, int max);
 int lib_cw_items(ItemList *out); /* Continue Watching, newest first (all kinds): what can be played now */
 void lib_cw_tick(void); /* a countdown changed, or its episode aired: the rows are built again */
 int lib_cw_remove(const char *id); /* dismiss the row's card, keeping its playback progress */
+int lib_cw_dismissed(const cJSON *lit); /* dismissed from Continue Watching, and nothing of it played since */
 typedef struct {
   char vid[80];
   float pct, leftMin;
@@ -233,6 +234,14 @@ int lib_node_watched(const cJSON *l, const Item *it, int *caught); /* lib_item_w
 /* seen: a film watched (lib_movie_watched, as its badge), a series begun (an episode watched or part of one played).
    Saved to My List alone is not seen. For You and Similar leave these titles out */
 int lib_seen(const cJSON *lit);
+int lib_series_fresh(const char *id); /* its watched answer is kept and recent: its episode list need not be read */
+void lib_forget_kept(void); /* signing out: those answers and the ids known to be one title */
+/* one title saved from two catalogues (tmdb:123 and the tt id it stands for): a number for each different title, the
+   same one for both; -1 when it can't be said (no memory), which stands for a title of its own */
+typedef struct LibGroups LibGroups;
+LibGroups *lib_groups_new(int titles); /* NULL: no memory (lib_group then says -1) */
+int lib_group(LibGroups *g, const char *type, const char *id);
+void lib_groups_free(LibGroups *g);
 void sb_meta_warm(const char *type, const char *id); /* the title's metadata into memory, nothing called back */
 unsigned sb_meta_version(void); /* bumps when a title's metadata comes into (or leaves) memory */
 int sb_series_ended(const cJSON *meta); /* 1 ended, 0 still going, -1 can't tell */

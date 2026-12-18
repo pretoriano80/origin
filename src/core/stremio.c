@@ -254,6 +254,7 @@ int sb_forget_local(void) {
   store_remove("addons");
   store_remove("lib");
   store_remove("cwDismissed");
+  lib_forget_kept();
   store_remove("recsDismissed"); /* (the account's "Not interested", as the Nuvio sign-out and the swap treat it) */
   store_remove("recsDismissedTT");
   store_remove("streams");
@@ -2151,6 +2152,86 @@ static double meta_age(const char *type, const char *id) {
   return i >= 0 ? app_now() - metaMem[i].at : 0;
 }
 static void lib_meta_enrich(const char *type, const char *id, const cJSON *m);
+/* ---- one title under two catalogues' ids ----
+   A film saved from a TMDB catalogue (tmdb:123) and from an IMDb one (tt123) is one title to the viewer. Which IMDb title
+   a saved title's own id stands for is kept ("idAliases") as its details arrive: used to list it once on this device,
+   the library itself keeps every id as it is. Not for the anime catalogues' ids: they have one per season, and all the
+   seasons name the same IMDb title. */
+#define ID_ALIAS_MAX 512
+static int imdb_id_ok(const char *id) {
+  return !strncmp(id, "tt", 2) && id[2] && strspn(id + 2, "0123456789") == strlen(id + 2);
+}
+static const char *meta_imdb_id(const cJSON *meta) {
+  const char *id = js_str(meta, "id", "");
+  if (!imdb_id_ok(id))
+    id = js_str(meta, "imdb_id", "");
+  return imdb_id_ok(id) ? id : NULL;
+}
+static int id_per_season(const char *id) {
+  return !strncmp(id, "kitsu:", 6) || !strncmp(id, "mal:", 4) || !strncmp(id, "anilist:", 8) ||
+         !strncmp(id, "anidb:", 6);
+}
+static void id_alias_record(const char *type, const char *id, const cJSON *meta) {
+  if (!id[0] || imdb_id_ok(id) || id_per_season(id))
+    return;
+  const char *imdb = meta_imdb_id(meta);
+  if (!imdb || !lib_get(id))
+    return;
+  char key[96];
+  snprintf(key, sizeof key, "%s_%s", type, id);
+  cJSON *aliases = store_branch("idAliases", 0);
+  if (!aliases || !strcmp(js_str(aliases, key, ""), imdb))
+    return;
+  cJSON_DeleteItemFromObjectCaseSensitive(aliases, key);
+  while (cJSON_GetArraySize(aliases) >= ID_ALIAS_MAX)
+    cJSON_DeleteItemFromArray(aliases, 0); /* (the oldest: learned again when its details are read) */
+  if (cJSON_AddStringToObject(aliases, key, imdb)) {
+    store_touch_lazy();
+    libVer++; /* the lists are made again, with the title once */
+  }
+}
+struct LibGroups {
+  int cap, n;
+  struct {
+    char *key;
+    int group;
+  } at[];
+};
+LibGroups *lib_groups_new(int titles) {
+  int cap = 16;
+  while (cap < titles * 2)
+    cap *= 2;
+  LibGroups *g = calloc(1, sizeof *g + (size_t)cap * sizeof g->at[0]);
+  if (g)
+    g->cap = cap;
+  return g;
+}
+int lib_group(LibGroups *g, const char *type, const char *id) {
+  if (!g || !id[0] || g->n >= g->cap - 1)
+    return -1;
+  char key[96];
+  const char *imdb = NULL;
+  if (!imdb_id_ok(id) && !id_per_season(id)) {
+    snprintf(key, sizeof key, "%s_%s", type, id);
+    imdb = js_str(store_node("idAliases"), key, "");
+  }
+  snprintf(key, sizeof key, "%s_%s", type, imdb && *imdb ? imdb : id);
+  unsigned h = 2166136261u;
+  for (const char *p = key; *p; p++)
+    h = (h ^ (unsigned char)*p) * 16777619u;
+  int i = (int)(h & (unsigned)(g->cap - 1));
+  for (; g->at[i].key; i = (i + 1) & (g->cap - 1))
+    if (!strcmp(g->at[i].key, key))
+      return g->at[i].group;
+  if (!(g->at[i].key = strdup(key)))
+    return -1;
+  return g->at[i].group = g->n++;
+}
+void lib_groups_free(LibGroups *g) {
+  for (int i = 0; g && i < g->cap; i++)
+    free(g->at[i].key);
+  free(g);
+}
 static void meta_put(const char *k, cJSON *m, double age) {
   vid_tidy(m);
   metaVer++;
@@ -2182,10 +2263,13 @@ static void meta_put(const char *k, cJSON *m, double age) {
   metaMem[slot].use = ++metaUse;
   metaMem[slot].rev = metaVer;
   metaMem[slot].at = app_now() - age;
-  if (!strncmp(k, "series_", 7))
+  if (!strncmp(k, "series_", 7)) {
     lib_meta_enrich("series", k + 7, m);
-  else if (!strncmp(k, "movie_", 6))
+    id_alias_record("series", k + 7, m);
+  } else if (!strncmp(k, "movie_", 6)) {
     lib_meta_enrich("movie", k + 6, m);
+    id_alias_record("movie", k + 6, m);
+  }
 }
 /* ---- who gives a title's details ----
    The addons that describe it, in their order (as the official core picks them), and Cinemeta last for an IMDb id when
@@ -2379,6 +2463,7 @@ static void meta_ask(const char *type, const char *id, void (*cb)(cJSON *, void 
   }
   cJSON *m = sb_meta_cached(type, id);
   if (m && (!prefetch || meta_age(type, id) < META_REFRESH_S)) {
+    id_alias_record(type, id, m); /* (saved after its details had been read) */
     cb(m, ud);
     return;
   }
@@ -2807,7 +2892,9 @@ static void anime_probe_cinemeta(int status, const unsigned char *body, size_t l
   animeProbePending = 0;
   free(id);
 }
+static void skeep_tick(void);
 void lib_anime_tick(void) {
+  skeep_tick();
   if (animeProbePending)
     return;
   Uint32 now = SDL_GetTicks();
@@ -2998,10 +3085,25 @@ void lib_cw_tick(void) {
   cwDue = 0; /* (the row built again says the next one) */
   app_cw_stale();
 }
+/* taken off Continue Watching, and nothing of it played since */
+static int cw_dismissed(const cJSON *it, const cJSON *dismissed) {
+  const cJSON *mark = cJSON_GetObjectItemCaseSensitive(dismissed, js_str(it, "_id", "")), *s = js_obj(it, "state");
+  return mark && (tms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched")) <= js_num(mark, "at", 0) ||
+                  (js_num(s, "timeOffset", 0) == js_num(mark, "offset", 0) &&
+                   !strcmp(js_str(s, "video_id", ""), js_str(mark, "vid", ""))));
+}
+int lib_cw_dismissed(const cJSON *lit) {
+  return cw_dismissed(lit, store_node("cwDismissed"));
+}
+/* the finished episodes looked at for their next one, the most recent first: more than this and the answers kept
+   (nextMemo) would push each other out and be worked out again on every build */
+#define UP_MAX 200
 int lib_cw_items_k(ItemList *out, int kind) {
   const cJSON *lib = lib_arr(), *dismissed = store_node("cwDismissed");
   int base = kind & 7, noAnime = kind & LIB_CW_NO_ANIME, soon = 0;
   int upcoming = (kind & LIB_CW_UPCOMING) && strcmp(store_get("cwUpcoming", "true"), "false");
+  /* how long a finished episode's next one stays, in days ("cwNext": 0 is off, 36500 always) */
+  double upFrom = ((double)time(NULL) - atof(store_get("cwNext", "365")) * 86400) * 1000;
   CwPick *picks = NULL;
   int n = 0, cap = 0;
   const cJSON *it;
@@ -3017,15 +3119,10 @@ int lib_cw_items_k(ItemList *out, int kind) {
     if (!js_str(it, "name", "")[0])
       continue;
     double watched = tms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched"));
-    if (up && !(watched > (double)time(NULL) * 1000 - 60.0 * 24 * 60 * 60 * 1000))
-      continue; /* (watched in the last 60 days) */
-    const cJSON *mark = cJSON_GetObjectItemCaseSensitive(dismissed, js_str(it, "_id", ""));
-    if (mark) {
-      const char *vid = js_str(s, "video_id", "");
-      if (watched <= js_num(mark, "at", 0) ||
-          (to == js_num(mark, "offset", 0) && !strcmp(vid, js_str(mark, "vid", ""))))
-        continue;
-    }
+    if (up && !(watched > 0 && watched > upFrom))
+      continue;
+    if (cw_dismissed(it, dismissed))
+      continue;
     int anime = (noAnime || base == LIB_CW_ANIME) && lib_item_is_anime(it);
     int want;
     if (base == LIB_CW_SERIES)
@@ -3053,12 +3150,12 @@ int lib_cw_items_k(ItemList *out, int kind) {
     qsort(picks, n, sizeof *picks, cmp_cw);
   /* the finished episodes' next ones, newest first (two asked for and UP_WORK of list reading per build, the rest on
      the next one); those without one are left out */
-  int kept = 0;
+  int kept = 0, ups = 0;
   upBudget = 2;
   upWork = UP_WORK;
   time_t now = time(NULL);
   for (int i = 0; i < n; i++) {
-    if (picks[i].up && !next_episode(picks[i].item, &picks[i]))
+    if (picks[i].up && (++ups > UP_MAX || !next_episode(picks[i].item, &picks[i])))
       continue;
     if (picks[i].airs) { /* its next episode is not out yet */
       int days;
@@ -3492,8 +3589,16 @@ typedef struct {
   unsigned stamp; /* the library item's _mtime, hashed: a change to that title (or another profile's copy) ends it */
   unsigned char on, caught;
   long long nextAir; /* the next episode's release (0: none known): past it, the kept answer no longer holds */
+  long long at; /* when its episode list was last read */
 } SKeep;
 static SKeep sKeep[2048];
+/* The answers outlive a restart ("seriesKept"), so the badges and My List's filters are right at once and a series'
+   list is only asked for again after SKEEP_DAYS (a new season may have been announced). An answer not renewed for
+   SKEEP_DROP_DAYS is let go. */
+#define SKEEP_DAYS 3
+#define SKEEP_DROP_DAYS 90
+static int skLoaded, skDirty;
+static Uint32 skAt; /* when skDirty was set, or the last write */
 /* what the watched answer rests on, hashed: the item's _mtime and its watched marks (a Nuvio sync changes "nvEps"
    without the _mtime) */
 static unsigned stamp_str(unsigned h, const char *p) {
@@ -3518,7 +3623,7 @@ static unsigned lib_stamp(const cJSON *l) {
   h = stamp_str(h, b);
   return h ? h : 1;
 }
-static SKeep *skeep_at(const char *id) {
+static SKeep *skeep_slot(const char *id) {
   unsigned h = 2166136261u;
   for (const char *p = id; *p; p++)
     h = (h ^ (unsigned char)*p) * 16777619u;
@@ -3528,6 +3633,66 @@ static SKeep *skeep_at(const char *id) {
       return e;
   }
   return &sKeep[h & 2047];
+}
+static SKeep *skeep_at(const char *id) {
+  if (!skLoaded) {
+    skLoaded = 1;
+    const cJSON *e;
+    cJSON_ArrayForEach(e, store_node("seriesKept")) {
+      unsigned stamp;
+      int on, caught;
+      long long air, at;
+      if (!e->string || !e->string[0] || !cJSON_IsString(e) ||
+          sscanf(e->valuestring, "%u %d %d %lld %lld", &stamp, &on, &caught, &air, &at) != 5)
+        continue;
+      SKeep *k = skeep_slot(e->string);
+      copy_str(k->id, sizeof k->id, e->string);
+      k->stamp = stamp;
+      k->on = on == 1;
+      k->caught = caught == 1;
+      k->nextAir = air;
+      k->at = at;
+    }
+  }
+  return skeep_slot(id);
+}
+static void skeep_changed(void) {
+  if (!skDirty)
+    skAt = SDL_GetTicks();
+  skDirty = 1;
+}
+/* written a while after the last one, all together: a library's lists come in one after another */
+static void skeep_tick(void) {
+  if (!skDirty || SDL_GetTicks() - skAt < 30000)
+    return;
+  skDirty = 0;
+  cJSON *o = cJSON_CreateObject();
+  if (!o)
+    return;
+  long long old = (long long)time(NULL) - SKEEP_DROP_DAYS * 86400LL;
+  for (int i = 0; i < 2048; i++) {
+    const SKeep *k = &sKeep[i];
+    char v[96];
+    if (!k->id[0] || k->at < old)
+      continue;
+    snprintf(v, sizeof v, "%u %d %d %lld %lld", k->stamp, k->on, k->caught, k->nextAir, k->at);
+    cJSON_AddStringToObject(o, k->id, v);
+  }
+  store_set_node("seriesKept", o);
+}
+void lib_forget_kept(void) {
+  store_remove("idAliases");
+  memset(sKeep, 0, sizeof sKeep);
+  skDirty = 0;
+  skLoaded = 1;
+  store_remove("seriesKept");
+}
+int lib_series_fresh(const char *id) {
+  const cJSON *l = lib_get(id);
+  const SKeep *k = skeep_at(id);
+  long long now = (long long)time(NULL);
+  return l && !strcmp(k->id, id) && k->at <= now && now - k->at < SKEEP_DAYS * 86400LL &&
+         (!k->nextAir || now < k->nextAir) && k->stamp == lib_stamp(l);
 }
 static WMemo *lib_item_memo_at(const Item *it, const cJSON *node, int known) {
   int series = !strcmp(it->type, "series");
@@ -3602,11 +3767,17 @@ static WMemo *lib_item_memo_at(const Item *it, const cJSON *node, int known) {
   w->on = (unsigned char)on;
   w->caught = (unsigned char)caught;
   if (kp && slot >= 0) { /* answered from the list: kept for when it leaves memory */
+    unsigned stamp = lib_stamp(l);
+    long long at = (long long)now - (long long)meta_age("series", it->id);
+    if (strcmp(kp->id, it->id) || kp->stamp != stamp || kp->on != on || kp->caught != caught ||
+        kp->nextAir != nextAir || at - kp->at > 86400)
+      skeep_changed(); /* (the time alone is worth a write once a day) */
     copy_str(kp->id, sizeof kp->id, it->id);
-    kp->stamp = lib_stamp(l);
+    kp->stamp = stamp;
     kp->on = (unsigned char)on;
     kp->caught = (unsigned char)caught;
     kp->nextAir = nextAir;
+    kp->at = at;
   }
   w->lv = libVer;
   w->mv = metaVer;

@@ -71,6 +71,7 @@ void lib_invalidate(void) {}
 void recs_account_changed(void) {}
 void sb_account_moved(void) {}
 void tmdb_key_clear_nuvio(void) {}
+void lib_forget_kept(void) {}
 const char *sb_auth_key(void) {
   return store_get("authKey", NULL);
 }

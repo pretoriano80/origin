@@ -494,6 +494,7 @@ int nv_logout(void) {
   for (int i = 0; i < NSCOPED && !aside; i++)
     if (strncmp(SCOPED[i], "recsLang", 8))
       store_remove(SCOPED[i]); /* (the languages in use stay: a preference of the TV's too, not the account's data) */
+  lib_forget_kept();
   syncGen++;
   store_scope_forget("nv-");
   int saved = store_sign_out();
