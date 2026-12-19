@@ -1,4 +1,5 @@
 #include "core/addons.h"
+#include "core/debuglog.h"
 #include "core/fillstat.h"
 #include "core/scrollin.h"
 #include "core/form.h"
@@ -745,7 +746,7 @@ static void desktop_rate(SDL_Window *win) {
   dHz = hz;
   dK = (hz + 119) / 120;
   desktop_apply();
-  fprintf(stderr, "[pace] monitor %d Hz: the app at %d frames a second, %d when idle\n", hz, hz / dK, hz / idle_k());
+  SB_DEBUG_LOG("[pace] monitor %d Hz: the app at %d frames a second, %d when idle\n", hz, hz / dK, hz / idle_k());
 }
 static Uint32 ptrMovedAt;
 static int curHid; /* the cursor hidden over a film that has the mouse still */
@@ -906,6 +907,7 @@ int main(int argc, char **argv) {
   SDL_GL_SetAttribute(SDL_GL_STENCIL_SIZE, 0);
   migrate_run(plat_data_dir()); /* the first run of a new app id imports the old one's data; else one stat */
   store_init(plat_data_dir()); /* before the window: the drawing size is a setting */
+  debug_logs_set(store_get("debugLogs", "false"));
   boot_mark("store");
 #if SB_SETUP_PREFS
   plat_setup_prefs_load(); /* Windows: the setup's "Check for updates automatically" box, before the first request */
@@ -1584,7 +1586,7 @@ int main(int argc, char **argv) {
       static Uint32 awayLog; /* once a minute: a TV left in the back for hours must not fill the kept log */
       if (!awayLog || SDL_GetTicks() - awayLog >= 60000) {
         awayLog = SDL_GetTicks() | 1;
-        fprintf(stderr, "[life] away idle: no frames drawn; waiting for events\n");
+        SB_DEBUG_LOG("[life] away idle: no frames drawn; waiting for events\n");
       }
 #ifdef __ANDROID__
       SDL_Delay(downloads_busy() ? 75 : 250); /* (SDL's wait polls every millisecond here: a phone's battery) */
@@ -1660,7 +1662,7 @@ int main(int argc, char **argv) {
       idle |= save == 2; /* Low Power Mode or Battery saver: never above 60 frames a second */
       if (idle != dIdle || deep != dDeep) {
         if (deep != dDeep)
-          fprintf(stderr, "[pace] %s\n", deep ? "left alone: 30 frames a second" : "idle over");
+          SB_DEBUG_LOG("[pace] %s\n", deep ? "left alone: 30 frames a second" : "idle over");
         dIdle = idle;
         dDeep = deep;
         desktop_apply();
@@ -1840,7 +1842,7 @@ int main(int argc, char **argv) {
                  !w2 && (bs == BGT_OFF || bs == BGT_GONE) && !saver_on() && !board_slides_on() && !tvHzMeasuring;
       if (deep != tvDeep) {
         tvDeep = deep;
-        fprintf(stderr, "[pace] %s\n", deep ? "idle for 30 s: a frame every 33 ms" : "idle over: every frame again");
+        SB_DEBUG_LOG("[pace] %s\n", deep ? "idle for 30 s: a frame every 33 ms" : "idle over: every frame again");
       }
       Uint32 since = SDL_GetTicks() - tvDrawAt;
       if (deep && since < TV_IDLE_MS) {
@@ -2055,7 +2057,7 @@ int main(int argc, char **argv) {
               hz = R[i];
             }
           }
-          fprintf(stderr, "[pace] frames reach the screen every %.1f ms (%.1f to %.1f)\n", med, hzIv[hzN / 10],
+          SB_DEBUG_LOG("[pace] frames reach the screen every %.1f ms (%.1f to %.1f)\n", med, hzIv[hzN / 10],
                   hzIv[hzN - 1 - hzN / 10]);
           if (hz) {
             pace_set_hz(hz);
@@ -2079,9 +2081,9 @@ int main(int argc, char **argv) {
           curHz = want;
           pace_set_hz(want);
           if (want != baseHz)
-            fprintf(stderr, "[pace] a %.0f fps clip is playing: the app at %d\n", vf, want);
+            SB_DEBUG_LOG("[pace] a %.0f fps clip is playing: the app at %d\n", vf, want);
           else
-            fprintf(stderr, "[pace] back at %d\n", want);
+            SB_DEBUG_LOG("[pace] back at %d\n", want);
         }
       }
 #endif
@@ -2101,8 +2103,9 @@ int main(int argc, char **argv) {
       static int slowLog = -1;
       if (slowLog < 0)
         slowLog = getenv("SB_SLOWLOG") != NULL;
-      int nerdLog = !slowLog && nerds_on(); /* (Stats for nerds on: only the frames a viewer would see stutter) */
-      if (slowLog || nerdLog) {
+      int everySlow = slowLog || debug_logs_on();
+      int nerdLog = !everySlow && nerds_on(); /* (Stats for nerds on: only the frames a viewer would see stutter) */
+      if (everySlow || nerdLog) {
         double hz = (double)SDL_GetPerformanceFrequency(), gpu = (tG1 - tG0) * 1000.0 / hz;
         double tot = (double)(tSwap - tCpu0) + accPreFrame;
         static Uint32 logT;
@@ -2160,11 +2163,11 @@ int main(int argc, char **argv) {
       boot_mark("first frame");
       fprintf(stderr, "[start] ms from main(): %s\n", bootBuf);
     }
-    if (frame == 1 || frame == 10 || frame % 300 == 0) {
+    if ((frame == 1 || frame == 10 || frame % 300 == 0) && (debug_logs_on() || getenv("SB_MIDLOG") || getenv("SB_FILL") || getenv("SB_PROF"))) {
       {
         int q, w;
         img_queue_stats(&q, &w);
-        fprintf(stderr, "[frame] pictures: %d queued, %d to upload\n", q, w);
+        SB_DEBUG_LOG("[frame] pictures: %d queued, %d to upload\n", q, w);
       }
       fprintf(
           stderr,
@@ -2175,7 +2178,7 @@ int main(int argc, char **argv) {
       {
         char pr[256];
         pace_report(pr, sizeof pr);
-        fprintf(stderr, "[frame] %s\n", pr);
+        SB_DEBUG_LOG("[frame] %s\n", pr);
       }
       if (getenv("SB_MIDLOG")) {
         extern int gfx_mid_switches(void);
@@ -2262,7 +2265,7 @@ int main(int argc, char **argv) {
         const char *e = getenv("SB_MEMLOG"); /* development: seconds between these lines */
         memEvery = e && atoi(e) > 0 ? (Uint32)atoi(e) * 1000 : 30000;
       }
-      if (SDL_GetTicks() - memAt >= memEvery || !memAt) {
+      if ((debug_logs_on() || getenv("SB_MEMLOG")) && (SDL_GetTicks() - memAt >= memEvery || !memAt)) {
         memAt = SDL_GetTicks();
         int rss, swp;
         plat_mem_self(&rss, &swp);

@@ -3,5 +3,5 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; OUT="${OUT:-$ROOT/build}"; mkdir -p "$OUT"
 cc -std=c11 -D_GNU_SOURCE -DSB_WINDOWED=1 -Wall -Wextra -Wno-unused-parameter -O1 -g ${SB_ASAN:+-fsanitize=address,undefined} \
-  -I"$ROOT/src" -I"$ROOT/third_party/cjson" "$ROOT/tests/previews/previews_test.c" -o "$OUT/previews_test"
+  -I"$ROOT/src" -I"$ROOT/third_party/cjson" "$ROOT/tests/previews/previews_test.c" "$ROOT/src/core/debuglog.c" -o "$OUT/previews_test"
 "$OUT/previews_test"

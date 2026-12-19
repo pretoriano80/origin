@@ -1,4 +1,5 @@
 #include "core/pace.h"
+#include "core/debuglog.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -91,11 +92,11 @@ void pace_init(void) {
       hz = atoi(getenv("SB_HZ"));
     if (hz < 24 || hz > 240)
       hz = 60;
-    fprintf(stderr, "[pace] panel %d Hz, the app at %d\n", panel, hz);
+    SB_DEBUG_LOG("[pace] panel %d Hz, the app at %d\n", panel, hz);
     steps[0] = 1000.0 / hz;
     steps[1] = 2000.0 / hz;
     steps[2] = 3000.0 / hz;
-    fprintf(stderr, "[pace] display %d Hz: steps %.1f / %.1f / %.1f ms\n", hz, steps[0], steps[1], steps[2]);
+    SB_DEBUG_LOG("[pace] display %d Hz: steps %.1f / %.1f / %.1f ms\n", hz, steps[0], steps[1], steps[2]);
   }
   /* the display's own rate, always: a frame that runs long costs one refresh, where stepping down for a few slow frames
      (a picture arriving, a page opening) halved the rate for seconds and showed as 60-then-30 motion. SB_PACE=auto
@@ -125,7 +126,7 @@ void pace_set_hz(int hz) {
   calm = 0;
   lateRun = 0;
   lastStart = 0; /* (no step down for the change, and the interval across it is not a frame) */
-  fprintf(stderr, "[pace] the screen takes %d frames a second: the app at %d\n", hz, hz);
+  SB_DEBUG_LOG("[pace] the screen takes %d frames a second: the app at %d\n", hz, hz);
 }
 static void sleep_until(double t) {
   double d = t - now_ms();

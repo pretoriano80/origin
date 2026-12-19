@@ -1,4 +1,5 @@
 #include "core/videos.h"
+#include "core/debuglog.h"
 #include "core/a11y.h"
 #include "core/saved_collections.h"
 #include "core/iptv.h"
@@ -1548,7 +1549,7 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
       catHid = !nd && sb_home_rows(ROWS_CATALOGUE, &one, 1) > 0;
     } else if (b->dtype == 5)
       liveAt = app_now();
-    fprintf(stderr, "[tabs] %s: %d rows (%s) in %.0f ms\n",
+    SB_DEBUG_LOG("[tabs] %s: %d rows (%s) in %.0f ms\n",
             b->dtype == 1   ? "Shows"
             : b->dtype == 2 ? "Movies"
             : b->dtype == 5 ? "Live TV"
@@ -1561,7 +1562,7 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
             (app_now() - t0) * 1000);
     if (kb && getenv("SB_ROWLOG"))
       for (int i = 0; i < b->n; i++)
-        fprintf(stderr, "[tabs]   %2d %s\n", i + 1, b->rows[i].title);
+        SB_DEBUG_LOG("[tabs]   %2d %s\n", i + 1, b->rows[i].title);
   }
 }
 /* another account or profile: nothing of what the board held is carried over (its rows, billboard, focus, hero) */
@@ -3843,7 +3844,7 @@ static void board_tick(float dt) {
   }
   if (b->tabReadyAt && first_cards(b, 1)) {
     static const char *const names[] = { "Home", "Shows", "Movies", "Catalogue", "Anime" };
-    fprintf(stderr, "[tabs] %s first row ready in %.0f ms\n", names[b->dtype], (app_now() - b->tabReadyAt) * 1000);
+    SB_DEBUG_LOG("[tabs] %s first row ready in %.0f ms\n", names[b->dtype], (app_now() - b->tabReadyAt) * 1000);
     b->tabReadyAt = 0;
   }
   if (!ll)
@@ -4634,7 +4635,7 @@ static void card_wide(Board *b, const Row *r, const Item *it, const CardPrep *cp
         b->boxN++;
         b->boxReady += bt != 0;
         fill_box(bt != 0);
-        fprintf(stderr, "[card] box: picture %s on arrival (%d of %d ready)\n", bt ? "ready" : "NOT ready", b->boxReady,
+        SB_DEBUG_LOG("[card] box: picture %s on arrival (%d of %d ready)\n", bt ? "ready" : "NOT ready", b->boxReady,
                 b->boxN);
       }
     }
@@ -4642,7 +4643,7 @@ static void card_wide(Board *b, const Row *r, const Item *it, const CardPrep *cp
       b->wideSt = app_trailer_idle() + 1e-3;
     if (bt && !b->wideReady) {
       b->wideReady = 1;
-      fprintf(stderr, "[card] wide picture %.2f s after the key (stand-in %.2f s, card %s)\n", app_trailer_idle(),
+      SB_DEBUG_LOG("[card] wide picture %.2f s after the key (stand-in %.2f s, card %s)\n", app_trailer_idle(),
               b->wideSt, ek >= 0.999f ? "already open" : "opening");
     }
     if (ek >= 0.999f) {
@@ -5278,7 +5279,7 @@ void tabs_warm_tick(void) {
              : step == 3 ? board_warm(&boards[3])
                          : board_warm(&boards[B_CATALOGUE]);
   if (done || now - tabAt > 10) {
-    fprintf(stderr, "[warm] %s %s in %.1f s\n", nm[step], done ? "ready" : "gave up", now - tabAt);
+    SB_DEBUG_LOG("[warm] %s %s in %.1f s\n", nm[step], done ? "ready" : "gave up", now - tabAt);
     step++;
     tabAt = 0;
   }

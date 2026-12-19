@@ -1,4 +1,5 @@
 #include "ui/jpegscale.h"
+#include "core/debuglog.h"
 #ifndef SB_SYS_JPEG
 unsigned char *jpeg_scaled_rgba(const unsigned char *data, size_t len, float sc, int *w, int *h) {
   (void)data;
@@ -54,7 +55,7 @@ static void open_lib(void) {
     L.calc = (FnCalc)dlsym(h, "jpeg_calc_output_dimensions");
     L.ok = L.stdError && L.create && L.stdioSrc && L.readHeader && L.start && L.scanlines && L.finish && L.destroy && L.calc;
   }
-  fprintf(stderr, "[img] jpeg: %s\n", L.ok ? "the system's, scaled" : "built in");
+  SB_DEBUG_LOG("[img] jpeg: %s\n", L.ok ? "the system's, scaled" : "built in");
 }
 typedef struct {
   struct jpeg_error_mgr pub;

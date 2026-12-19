@@ -2,6 +2,7 @@
    One worker thread does every file read, JSON parse, ranking and page build; the main thread only decides when,
    sends the requests the worker asks for and swaps in what it finished (see "threads" below). */
 #include "core/recs.h"
+#include "core/debuglog.h"
 #include "core/recs_core.h"
 #include "core/sbthread.h"
 #include "core/app.h"
@@ -1900,7 +1901,7 @@ static int kind_page(const KIn *K, int pg) {
   page_save_pg(pg);
   why = "";
 out:
-  fprintf(stderr, "[recs] page %c: %d rows, %d lists asked, built in %lld ms%s%s\n", kind, rows, lists,
+  SB_DEBUG_LOG("[recs] page %c: %d rows, %d lists asked, built in %lld ms%s%s\n", kind, rows, lists,
           (us_now() - t0) / 1000, why[0] ? ": " : "", why);
   if (ok && dumpOn()) {
     page_dump(pg);
@@ -1944,7 +1945,7 @@ static int run(RunCfg *c) {
   memset(&st, 0, sizeof st);
   memset(&rs, 0, sizeof rs);
   rs.c = c;
-  fprintf(stderr, "[recs] run: %d seeds, region %s\n", ns, c->region);
+  SB_DEBUG_LOG("[recs] run: %d seeds, region %s\n", ns, c->region);
   id_load();
   rs.X = calloc(RECS_MAX_SEEDS, sizeof *rs.X);
   rs.rb = calloc(RECS_MAX_SEEDS * RECS_LIST, sizeof(RecCand));

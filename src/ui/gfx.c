@@ -1,4 +1,5 @@
 #include "ui/gfx.h"
+#include "core/debuglog.h"
 #include "ui/atlas.h"
 #include "ui/etc.h"
 #include "ui/layout.h"
@@ -1326,7 +1327,7 @@ static int etc_detect(void) {
     e1 = 1;
   caps = ((v3 || e2) ? 1 : 0) | (e1 || v3 || e2 ? 2 : 0);
 done:
-  fprintf(stderr, "[gfx] compressed pictures: %s\n", caps & 1 ? "ETC2" : caps & 2 ? "ETC1" : "off");
+  SB_DEBUG_LOG("[gfx] compressed pictures: %s\n", caps & 1 ? "ETC2" : caps & 2 ? "ETC1" : "off");
   etcCaps = caps;
   return caps;
 }

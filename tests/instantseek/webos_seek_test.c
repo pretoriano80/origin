@@ -43,6 +43,7 @@ static void call(const char *method, const char *body, void *callback, void *dat
   last_send = clock_at;
   sends++;
 }
+#define SB_DEBUG_LOG(...) ((void)0)
 #include "webos_seek_api.inc"
 #include "webos_seek_send.inc"
 static void pump(void) {

@@ -6,6 +6,7 @@
    never waits for it. Every call into mpv from here is asynchronous: the drawing thread never waits on mpv. What mpv
    knows arrives as events and observed properties, read once a frame in video_pump. */
 #include "core/video.h"
+#include "core/debuglog.h"
 #include "core/logurl.h"
 #include "ui/gfx.h"
 #include "platform/plat.h"
@@ -634,7 +635,7 @@ int video_text_selected(int idx) {
   return idx >= 0 && curText == idx;
 }
 void video_select_text(int idx) {
-  fprintf(stderr, "[video] subtitles: %s%d\n", idx < 0 ? "off" : "track ", idx < 0 ? 0 : idx);
+  SB_DEBUG_LOG("[video] subtitles: %s%d\n", idx < 0 ? "off" : "track ", idx < 0 ? 0 : idx);
   if (idx < 0 || idx >= nT) {
     set_str("sid", "no");
     return;

@@ -1,6 +1,7 @@
 /* Cast receiver (cast.h). Everything happens in cast_tick on the main thread over non-blocking sockets: the
    discovery answer, the WebSocket handshake and frames, pairing, the commands and the state sent back. */
 #include "core/cast.h"
+#include "core/debuglog.h"
 #include "core/sockgone.h"
 #include "core/wsframe.h"
 #include "cJSON.h"
@@ -335,7 +336,7 @@ static void on_msg(Client *c, const char *s) {
                      js(m, "poster"),      js(m, "background"),   js(m, "logo"), jn(j, "pos"),
                      (int)jn(m, "season"), (int)jn(m, "episode"), subs,          ns };
       if (*p.url && H.play) {
-        fprintf(stderr, "[cast] play \"%s\" at %.0f s, %d subtitles\n", p.title, p.pos, ns);
+        SB_DEBUG_LOG("[cast] play \"%s\" at %.0f s, %d subtitles\n", p.title, p.pos, ns);
         H.play(&p);
       } else
         send_err(c, "no url");
@@ -658,7 +659,7 @@ int cast_start(const CastHooks *h) {
   ids();
   sockets_open();
   on = udp >= 0 || lis >= 0;
-  fprintf(stderr, "[cast] receiver: discovery %s, control %s, mac %s\n", udp >= 0 ? "on" : "off",
+  SB_DEBUG_LOG("[cast] receiver: discovery %s, control %s, mac %s\n", udp >= 0 ? "on" : "off",
           lis >= 0 ? "on" : "off", mac[0] ? "known" : "unknown");
   return lis >= 0;
 }

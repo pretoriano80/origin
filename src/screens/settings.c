@@ -98,6 +98,7 @@ static int supWant; /* the support row: which code shows (0 the coffee, 1 GitHub
 #include "core/stprof.h"
 #include "screens/profiles.h"
 #include "core/sync.h"
+#include "core/debuglog.h"
 
 typedef struct {
   const char *v, *lb;
@@ -554,7 +555,7 @@ static Setting langS[2];
 static Setting keyS[9 + 2 * IPTV_MAX_LISTS + 4];
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
-static Setting supS[8];
+static Setting supS[9];
 static Setting profS[24];
 static const Opt KIDS_AGES[] = {{"0", "0+"}, {"6", "6+"}, {"7", "7+"}, {"10", "10+"},
                                 {"12", "12+"}, {"13", "13+"}, {"14", "14+"}, {"16", "16+"}};
@@ -1362,6 +1363,7 @@ static int about_opts(void) {
     set_act(&supS[n++], "__support", "Support the project", "A coffee keeps it going. A star helps others find it");
   set_s(&supS[n++], "nerdStats", "Stats for nerds", "Memory, storage and frame times in a corner of the screen", OO, 2,
         "false"); /* under it: the list scrolls to it */
+  set_s(&supS[n++], "debugLogs", "Debug logs", "Enable detailed diagnostic logging for troubleshooting", OO, 2, "false");
   {
     Setting *s = &supS[n++];
     char u[300]; /* on: the address to open, right in the description (the row is rebuilt when it changes) */
@@ -2868,6 +2870,8 @@ int settings_apply_pref(const char *k, const char *v) {
     board_filters_changed();
   if (!strcmp(k, "netLogs"))
     net_logs_set(v);
+  if (!strcmp(k, "debugLogs"))
+    debug_logs_set(v);
   if (!strcmp(k, "updAuto"))
     upd_auto_set();
   if (!strncmp(k, "recsLang", 8) && k[8] >= '1' && k[8] <= '8' && !k[9]) {
@@ -3087,6 +3091,8 @@ static void set_val(Setting *o, const char *v, int dir) {
         lookS[i].off = motion_reduced(); /* Card shine greyed (and Off) while motion is reduced */
   if (!strcmp(o->k, "netLogs"))
     net_logs_set(v);
+  if (!strcmp(o->k, "debugLogs"))
+    debug_logs_set(v);
   if (!strcmp(o->k, "updAuto"))
     upd_auto_set();
   if (!strncmp(o->k, "recsLang", 8) && o->k[8] >= '1' && o->k[8] <= '8' && !o->k[9]) {

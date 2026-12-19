@@ -1,4 +1,5 @@
 #include "core/partyapp.h"
+#include "core/debuglog.h"
 #include "core/iptv.h"
 #include "core/iptv_lists.h"
 #include "core/seekpreview.h"
@@ -9792,7 +9793,7 @@ void player_tick(float dt) {
     if ((P.steadyAt && now_() - P.steadyAt > 0.35) || now_() - P.liveT0 > 15) {
       P.live = 1;
       pg_ask();
-      fprintf(stderr, "[player] picture running after %.1f s\n", now_() - P.liveT0);
+      SB_DEBUG_LOG("[player] picture running after %.1f s\n", now_() - P.liveT0);
       say_resume();
     }
   }

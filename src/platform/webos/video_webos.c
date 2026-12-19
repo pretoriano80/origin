@@ -22,6 +22,7 @@
    - the TV's screen saver does not count the GL-composed video as video: its request is answered
      "no" while a film plays. */
 #include "core/hproxy.h"
+#include "core/debuglog.h"
 #include "core/video.h"
 #include "core/logurl.h"
 #include "platform/plat.h"
@@ -145,7 +146,7 @@ static void log_payload(const char *what, const char *p) {
   size_t n = strlen(p);
   while (n && (p[n - 1] == '\n' || p[n - 1] == ' '))
     n--;
-  fprintf(stderr, "[video] %s %.*s\n", what, (int)(n > 600 ? 600 : n), p);
+  SB_DEBUG_LOG("[video] %s %.*s\n", what, (int)(n > 600 ? 600 : n), p);
 }
 static bool log_reply(LSHandle *h, LSMessage *m, void *u) {
   (void)h;
@@ -247,7 +248,7 @@ static SDL_Rect to_plane(int x, int y, int w, int h) {
       pw = 1280;
       ph = 720;
     }
-    fprintf(stderr, "[video] partial rectangles in a %dx%d video space\n", pw, ph);
+    SB_DEBUG_LOG("[video] partial rectangles in a %dx%d video space\n", pw, ph);
   }
   SDL_Rect r = { x * pw / 1920, y * ph / 1080, w * pw / 1920, h * ph / 1080 };
   return r;
@@ -260,7 +261,7 @@ static int screensaverHeld(void) {
 static void acb_callback(long h, long task, long event, long appState, long playState, int reply) {
   (void)h;
   (void)task;
-  fprintf(stderr, "[video] acb event=%ld app=%ld play=%ld reply=%d\n", event, appState, playState, reply);
+  SB_DEBUG_LOG("[video] acb event=%ld app=%ld play=%ld reply=%d\n", event, appState, playState, reply);
 }
 static void video_data_json(char *vd, size_t n, const char *mid) {
   int w, h, rate;
@@ -334,7 +335,7 @@ static int acb_tell_state(unsigned sess, int binding) {
     if (binding)
       acbBound = sess;
     else
-      fprintf(stderr, "[video] the TV told: the film %s (%d)\n", paused ? "is paused" : "plays", r);
+      SB_DEBUG_LOG("[video] the TV told: the film %s (%d)\n", paused ? "is paused" : "plays", r);
   }
   return r;
 }
@@ -358,29 +359,29 @@ static void bind_plane(unsigned mine, const PlaneRect *p) {
   pthread_mutex_unlock(&mu);
   long task = 0;
 #define ALIVE() (session == mine && acb)
-  fprintf(stderr, "[video] bind %s\n", mid);
+  SB_DEBUG_LOG("[video] bind %s\n", mid);
   if (!ALIVE())
     return;
-  fprintf(stderr, "[video] bind mediaId=%d\n", acbMedia(acb, mid));
+  SB_DEBUG_LOG("[video] bind mediaId=%d\n", acbMedia(acb, mid));
   acb_wait(mine, 200);
   if (!ALIVE())
     return;
-  fprintf(stderr, "[video] bind loaded=%d\n", acbState(acb, 1, 1, &task));
+  SB_DEBUG_LOG("[video] bind loaded=%d\n", acbState(acb, 1, 1, &task));
   acb_wait(mine, 200);
   if (!ALIVE())
     return;
-  fprintf(stderr, "[video] bind connect=%d\n", acbConnect(acb, 0, &task));
+  SB_DEBUG_LOG("[video] bind connect=%d\n", acbConnect(acb, 0, &task));
   acb_wait(mine, 200);
   if (!ALIVE())
     return;
   {
     char vd[2048];
     video_data_json(vd, sizeof vd, mid);
-    fprintf(stderr, "[video] bind videoData=%d\n", acbVideoData(acb, vd, &task));
+    SB_DEBUG_LOG("[video] bind videoData=%d\n", acbVideoData(acb, vd, &task));
     if (acbAudioData) {
       char ad[160];
       snprintf(ad, sizeof ad, "{\"context\":\"%s\",\"audio\":{\"immersive\":\"none\"}}", mid);
-      fprintf(stderr, "[video] bind audioData=%d\n", acbAudioData(acb, ad, &task));
+      SB_DEBUG_LOG("[video] bind audioData=%d\n", acbAudioData(acb, ad, &task));
     }
   }
   acb_wait(mine, 300);
@@ -391,19 +392,19 @@ static void bind_plane(unsigned mine, const PlaneRect *p) {
     SDL_Rect d = to_plane(p->dx, p->dy, p->dw, p->dh);
     int r = acbCustomWindow(acb, p->sx, p->sy, p->sw, p->sh, d.x, d.y, d.w, d.h,
                             p->dx == 0 && p->dy == 0 && p->dw == 1920 && p->dh == 1080, &task);
-    fprintf(stderr, "[video] bind crop=%d\n", r);
+    SB_DEBUG_LOG("[video] bind crop=%d\n", r);
     cropped = r;
     if (!r)
       crop_refused(mine);
   }
   if (!cropped) {
     SDL_Rect d = to_plane(p->wx, p->wy, p->ww, p->wh);
-    fprintf(stderr, "[video] bind window=%d\n",
+    SB_DEBUG_LOG("[video] bind window=%d\n",
             acbWindow(acb, d.x, d.y, d.w, d.h, p->wx == 0 && p->wy == 0 && p->ww == 1920 && p->wh == 1080, &task));
   }
   if (!ALIVE())
     return;
-  fprintf(stderr, "[video] bind playing=%d\n", acb_tell_state(mine, 1));
+  SB_DEBUG_LOG("[video] bind playing=%d\n", acb_tell_state(mine, 1));
 #undef ALIVE
 }
 static void acb_apply_window(unsigned sess, const PlaneRect *p) {
@@ -412,7 +413,7 @@ static void acb_apply_window(unsigned sess, const PlaneRect *p) {
     SDL_Rect d = to_plane(p->dx, p->dy, p->dw, p->dh);
     int r = acbCustomWindow(acb, p->sx, p->sy, p->sw, p->sh, d.x, d.y, d.w, d.h,
                             p->dx == 0 && p->dy == 0 && p->dw == 1920 && p->dh == 1080, &task);
-    fprintf(stderr, "[video] plane crop %d,%d %dx%d -> %d,%d %dx%d: %d\n", p->sx, p->sy, p->sw, p->sh, d.x, d.y, d.w,
+    SB_DEBUG_LOG("[video] plane crop %d,%d %dx%d -> %d,%d %dx%d: %d\n", p->sx, p->sy, p->sw, p->sh, d.x, d.y, d.w,
             d.h, r);
     if (r)
       return;
@@ -420,7 +421,7 @@ static void acb_apply_window(unsigned sess, const PlaneRect *p) {
   }
   SDL_Rect d = to_plane(p->wx, p->wy, p->ww, p->wh);
   int r = acbWindow(acb, d.x, d.y, d.w, d.h, p->wx == 0 && p->wy == 0 && p->ww == 1920 && p->wh == 1080, &task);
-  fprintf(stderr, "[video] plane window %d,%d %dx%d: %d\n", d.x, d.y, d.w, d.h, r);
+  SB_DEBUG_LOG("[video] plane window %d,%d %dx%d: %d\n", d.x, d.y, d.w, d.h, r);
 }
 static void unload_media(const char *mid) {
   if (!mid[0])
@@ -658,7 +659,7 @@ static void parse_tracks(const char *p) {
       o = e;
     }
   }
-  fprintf(stderr, "[video] tracks: audio %d, subtitles %d\n", S.naud, S.ntxt);
+  SB_DEBUG_LOG("[video] tracks: audio %d, subtitles %d\n", S.naud, S.ntxt);
 }
 static double posAt; /* (s, SDL clock) when S.pos was last set; under mu */
 /* the position stands still from a seek or a buffering start until the picture runs again: the TV's own time has moved
@@ -966,7 +967,7 @@ static int ss_answer(const char *p, char *out, size_t cap) {
       snprintf(out, cap, "{\"clientName\":\"%s\",\"ack\":%s,\"timestamp\":%s}", SB_APP_ID, hold ? "false" : "true", ts);
   if (n < 0 || (size_t)n >= cap)
     return 0; /* a cut answer would be bad JSON */
-  fprintf(stderr, "[video] screen saver asked: %s\n", hold ? "held (a film plays)" : "let through");
+  SB_DEBUG_LOG("[video] screen saver asked: %s\n", hold ? "held (a film plays)" : "let through");
   return 1;
 }
 static int failed(const char *p) {
@@ -1250,7 +1251,7 @@ static void start_load(int requireMute) {
   char startOpt[80] = "";
   if (loadStart > 0 && loadStart <= 7 * 86400.0) {
     snprintf(startOpt, sizeof startOpt, "\"transmission\":{\"playTime\":{\"start\":%ld}},", (long)(loadStart * 1000));
-    fprintf(stderr, "[video] load asks to start at %.0f s\n", loadStart);
+    SB_DEBUG_LOG("[video] load asks to start at %.0f s\n", loadStart);
   }
   char *payload = webos_load_json(startOpt, SB_APP_ID, win, url);
   if (!payload) {
@@ -1438,7 +1439,7 @@ static void seek_now(double sec) {
     pthread_mutex_unlock(&mu);
     timed.off = sec;
     snprintf(url, sizeof url, "%s?t=%.3f", timed.base, sec);
-    fprintf(stderr, "[video] the stream again from %.0f s\n", sec);
+    SB_DEBUG_LOG("[video] the stream again from %.0f s\n", sec);
     resume.on = 1;
     resume.at = 0;
     resume.aud = aud;
@@ -1607,7 +1608,7 @@ void video_select_text(int idx) {
   }
   txtPending = -2;
   char b[192];
-  fprintf(stderr, "[video] subtitles: %s%d\n", idx < 0 ? "off" : "track ", idx < 0 ? 0 : idx);
+  SB_DEBUG_LOG("[video] subtitles: %s%d\n", idx < 0 ? "off" : "track ", idx < 0 ? 0 : idx);
   if (idx < 0) {
     snprintf(b, sizeof b, "{\"mediaId\":\"%s\",\"enable\":false}", mid);
     call("setSubtitleEnable", b, NULL, NULL);
@@ -1623,7 +1624,7 @@ void video_set_surface(int w, int h) {
     int changed = w != surfW || h != surfH;
     surfW = w;
     surfH = h;
-    fprintf(stderr, "[video] plane rectangles in a %dx%d surface\n", w, h);
+    SB_DEBUG_LOG("[video] plane rectangles in a %dx%d surface\n", w, h);
     if (changed && expWin[0])
       apply_plane();
   }
@@ -1708,7 +1709,7 @@ void video_pump(void) {
     ssRefused = 2;
     char b[160];
     snprintf(b, sizeof b, "{\"subscribe\":true,\"clientName\":\"%s\"}", SB_APP_ID);
-    fprintf(stderr, "[video] screen saver requests through the app's luna handle: %s\n",
+    SB_DEBUG_LOG("[video] screen saver requests through the app's luna handle: %s\n",
             plat_luna_subscribe(SS_REGISTER, b, on_screensaver_app, NULL) ? "asked" : "not possible");
   }
   int bind = 0, again = 0, died = 0;

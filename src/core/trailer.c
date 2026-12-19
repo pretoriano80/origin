@@ -1,4 +1,5 @@
 #include "core/trailer.h"
+#include "core/debuglog.h"
 #include "core/net.h"
 #include "core/json.h"
 #include "core/audiolang.h"
@@ -258,7 +259,7 @@ static void send(Job *j, cJSON *o) {
   j->sent = 1;
   if (*js_str(o, "url", ""))
     memo_put(trCache, j->key, cJSON_Duplicate(o, 1)); /* pressing Trailer again is instant */
-  fprintf(stderr, "[trailer] %s -> %s %s\n", j->imdb[0] ? j->imdb : (j->nyt ? j->yt[0] : "?"),
+  SB_DEBUG_LOG("[trailer] %s -> %s %s\n", j->imdb[0] ? j->imdb : (j->nyt ? j->yt[0] : "?"),
           js_str(o, "source", js_str(o, "err", "")), js_str(o, "name", ""));
   j->out = o;
   j->deliver = 1;
@@ -702,7 +703,7 @@ static void on_imdb(int st, const unsigned char *body, size_t len, void *ud) {
     memo_del(imdbFail, j->imdb);
   } else if (js_obj(js_obj(r, "data"), "title"))
     memo_put(imdbFail, j->imdb, cJSON_CreateTrue()); /* a real "no videos", not a failed request */
-  fprintf(stderr, "[trailer] imdb %s -> %d video(s)%s%s\n", j->imdb, n, n ? " best=" : "",
+  SB_DEBUG_LOG("[trailer] imdb %s -> %d video(s)%s%s\n", j->imdb, n, n ? " best=" : "",
           n ? js_str(cJSON_GetArrayItem(list, 0), "name", "") : "");
   cJSON_Delete(r);
   if (!n) {
@@ -1492,7 +1493,7 @@ unsigned trailer_find_meta(const cJSON *meta, const char *id, int lowQuality, Tr
         cJSON_AddStringToObject(o, "name", js_str(t, "title", js_str(t, "name", "Trailer")));
         cJSON_AddStringToObject(o, "source", "addon");
         j->out = o;
-        fprintf(stderr, "[trailer] %s -> the addon's own address\n", id ? id : "");
+        SB_DEBUG_LOG("[trailer] %s -> the addon's own address\n", id ? id : "");
         return j->tok;
       }
   }

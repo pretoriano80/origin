@@ -1,4 +1,5 @@
 #include "core/bgtrailer.h"
+#include "core/debuglog.h"
 #include "core/anilist.h"
 #include "core/trailer.h"
 #include "core/store.h"
@@ -196,7 +197,7 @@ void bgt_release_now(void) {
 void bgt_key(void) {
   if (idleOn || st != S_OFF) {
     if (st == S_LOAD || st == S_SHOW)
-      fprintf(stderr, "[btr] stop: input\n");
+      SB_DEBUG_LOG("[btr] stop: input\n");
     idleOn = 0;
     stop_soft();
   }
@@ -207,10 +208,10 @@ void bgt_playing(void) {
   st = S_SHOW;
   showAt = now_s();
   if (quick && settleAt > 0)
-    fprintf(stderr, "[btr] clip sli %.2f s from settling (link picked %.2f, resolved %.2f)\n", showAt - settleAt,
+    SB_DEBUG_LOG("[btr] clip sli %.2f s from settling (link picked %.2f, resolved %.2f)\n", showAt - settleAt,
             qLoadAt - settleAt, qLoadAt - settleAt);
   if (clip && settleAt > 0)
-    fprintf(stderr, "[btr] clip sli %.2f s from settling (link picked %.2f, resolved %.2f)\n", showAt - settleAt,
+    SB_DEBUG_LOG("[btr] clip sli %.2f s from settling (link picked %.2f, resolved %.2f)\n", showAt - settleAt,
             CP.pickAt > 0 ? CP.pickAt - settleAt : -1, CP.resolvedAt > 0 ? CP.resolvedAt - settleAt : -1);
 }
 void bgt_ended(void) {
@@ -231,7 +232,7 @@ static void on_found(const Trailer *t, const char *err, void *ud) {
   /* the setting decides, not the free memory (the TV makes room for its own player); the free memory is only logged */
   st = S_LOAD;
   memAt = now_s() + 10;
-  fprintf(stderr, "[btr] load %s (%s), %d MB free\n", tid, t->mime, plat_mem_free_mb());
+  SB_DEBUG_LOG("[btr] load %s (%s), %d MB free\n", tid, t->mime, plat_mem_free_mb());
   isTrailer = 1;
   if (H.load)
     H.load(t->url, t->mime, tid, H.ud);
@@ -323,7 +324,7 @@ static void on_resolved(int status, const unsigned char *body, size_t len, void 
     P->resolved = 1;
     P->resolvedAt = now_s();
     keep_resolved(P);
-    fprintf(stderr, "[btr] clip link for %s ready in %.2f s (resolved %.2f s after the pick)\n", P->id,
+    SB_DEBUG_LOG("[btr] clip link for %s ready in %.2f s (resolved %.2f s after the pick)\n", P->id,
             P->resolvedAt - P->askedAt, P->resolvedAt - P->pickAt);
   } else if (++P->failed >= P->resolving)
     fprintf(stderr, "[btr] clip link for %s: resolving failed (HTTP %d)\n", P->id, status);
@@ -441,7 +442,7 @@ static void clip_go(double t) {
   const char *u = CP.resolved ? CP.final : CP.url[0];
   st = S_LOAD;
   memAt = t + 10;
-  fprintf(stderr, "[btr] clip %s, %s link from %s: %s, %d MB free\n", tid, CP.resolved ? "resolved" : "unresolved",
+  SB_DEBUG_LOG("[btr] clip %s, %s link from %s: %s, %d MB free\n", tid, CP.resolved ? "resolved" : "unresolved",
           CP.addon, CP.label, plat_mem_free_mb());
   isTrailer = 0;
   if (H.load)
@@ -528,7 +529,7 @@ static int swap_ok(const BgtView *v, double t, const char *what) {
   double still = t - lastMove, waited = t - waitFrom;
   if (still < STILL_MIN && waited < STILL_WAIT_MAX)
     return 0;
-  fprintf(stderr, "[btr] swap (%s) +%.2f s after the key, still for %.2f s, waited %.2f s%s\n", what, v->idle, still,
+  SB_DEBUG_LOG("[btr] swap (%s) +%.2f s after the key, still for %.2f s, waited %.2f s%s\n", what, v->idle, still,
           waited, still < STILL_MIN ? " (cap hit)" : "");
   swapAt = t;
   waitFrom = waitLast = 0;
@@ -576,7 +577,7 @@ void bgt_tick(const BgtView *v) {
     st = S_LOAD;
     memAt = t + 10;
     qLoadAt = t;
-    fprintf(stderr, "[btr] %s %s: %s, %d MB free\n",
+    SB_DEBUG_LOG("[btr] %s %s: %s, %d MB free\n",
             quickPick.clip    ? "imdb clip"
             : quickPick.local ? "trailer in your language"
                               : "imdb trailer",
@@ -615,11 +616,11 @@ void bgt_tick(const BgtView *v) {
     clip_go(t); /* nothing suits: the trailer (1.5 s after the first answer: the addons that answer have answered by
                    then, the rest are the ones that never do) */
   if (clip && st == S_SHOW && showAt && t - showAt > CLIP_SECONDS) {
-    fprintf(stderr, "[btr] clip: %d s shown, the card goes back\n", CLIP_SECONDS);
+    SB_DEBUG_LOG("[btr] clip: %d s shown, the card goes back\n", CLIP_SECONDS);
     stop_soft();
   }
   if (quick && st == S_SHOW && showAt && t - showAt > QUICK_SECONDS) {
-    fprintf(stderr, "[btr] %d s shown, the card goes back\n", QUICK_SECONDS);
+    SB_DEBUG_LOG("[btr] %d s shown, the card goes back\n", QUICK_SECONDS);
     stop_soft();
   }
   if (isClip && !idleOn && st == S_OFF &&
@@ -643,7 +644,7 @@ void bgt_tick(const BgtView *v) {
     try_start(v);
   } else if (!idle && idleOn && !(isClip && v->idle > CLIP_IDLE_READY) && !(isQuick && v->idle > quick_idle())) {
     if (st == S_LOAD || st == S_SHOW)
-      fprintf(stderr, "[btr] stop: idle %.1f s, board %d, focused %d, blocked %d\n", v->idle, v->browsing,
+      SB_DEBUG_LOG("[btr] stop: idle %.1f s, board %d, focused %d, blocked %d\n", v->idle, v->browsing,
               v->focused != NULL, v->blocked);
     idleOn = 0;
     stop_soft();

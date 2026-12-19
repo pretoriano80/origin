@@ -16,7 +16,7 @@ $CC $CF -I"$ROOT/src" -I"$ROOT/third_party/cjson" "$ROOT/tests/realtime/realtime
 "$OUT/realtime_test"
 if ! command -v python3 >/dev/null; then echo "SKIPPED realtime over a socket: python3 not found"; exit 0; fi
 $CC $CF -DRT_HEARTBEAT_MS=400 -DRT_RETRY_MS=300 -DRT_REPLY_MS=2000 -I"$ROOT/src" -I"$ROOT/third_party/cjson" -I"$ROOT/src/platform/desktop" -include target.h \
-  $(sdl2-config --cflags) "$ROOT/tests/realtime/wsconn_test.c" "$ROOT/src/core/logurl.c" "$ROOT/src/core/wsconn.c" "$ROOT/src/core/wsframe.c" "$ROOT/src/core/realtime.c" \
+  $(sdl2-config --cflags) "$ROOT/tests/realtime/wsconn_test.c" "$ROOT/src/core/logurl.c" "$ROOT/src/core/debuglog.c" "$ROOT/src/core/wsconn.c" "$ROOT/src/core/wsframe.c" "$ROOT/src/core/realtime.c" \
   "$OUT/rt_cJSON.o" -lcurl -ldl -lpthread -lz -o "$OUT/wsconn_test"
 PORT=$((20000 + RANDOM % 20000))
 LOG="$OUT/realtime_server.log"

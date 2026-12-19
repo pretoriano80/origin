@@ -2,6 +2,7 @@
 #include <winsock2.h>
 #endif
 #include "platform/plat.h"
+#include "core/debuglog.h"
 #include "core/net.h"
 #include "core/file_read.h"
 #include "core/logurl.h"
@@ -335,7 +336,7 @@ static void keep_limits(void) {
   slowLimit = mb < 1200 ? 16 : SLOW_MAX;
   keepSlots = !f_easy_reset ? 0 : lowMemory ? SLOW0 : WORKERS;
   keepConns = lowMemory ? 1 : 2;
-  fprintf(stderr, "[net] kept connections: %d workers, up to %d each\n", keepSlots, keepConns);
+  SB_DEBUG_LOG("[net] kept connections: %d workers, up to %d each\n", keepSlots, keepConns);
 }
 /* DNS answers and TLS sessions shared by every worker: a host one worker has met costs another no lookup, and its TLS
    resumes (a full handshake is the slow part on a TV's CPU). Small and fixed: curl keeps a few dozen of each */
@@ -356,7 +357,7 @@ static void share_unlock(CURL *c, curl_lock_data d, void *u) {
 }
 static void share_make(void) {
   if (!f_share_init || !f_share_setopt || !(share = f_share_init())) {
-    fprintf(stderr, "[net] no shared DNS and TLS sessions\n");
+    SB_DEBUG_LOG("[net] no shared DNS and TLS sessions\n");
     return;
   }
   for (int i = 0; i < CURL_LOCK_DATA_LAST; i++)
@@ -734,14 +735,12 @@ static void net_stats(CURL *c, CURLcode rc, double waitMs) {
   } else if (netLog && tot > 1.0) {
     curl_off_t sz = 0;
     f_easy_getinfo(c, CURLINFO_SIZE_DOWNLOAD_T, &sz);
-    fprintf(stderr,
-            "[net] slow %s: %.0f ms (queued %.0f, dns %.0f, connect %.0f, tls %.0f, first byte %.0f), %lld KB%s\n",
+    SB_DEBUG_LOG("[net] slow %s: %.0f ms (queued %.0f, dns %.0f, connect %.0f, tls %.0f, first byte %.0f), %lld KB%s\n",
             host, tot * 1000, waitMs > 0 ? waitMs : 0.0, dns * 1000, con * 1000, tls * 1000, ttfb * 1000,
             (long long)(sz / 1024), nc > 0 ? ", new connection" : "");
   }
   if (nReq % 40 == 0) {
-    fprintf(stderr,
-            "[net] %d requests, %d opened a connection, handshake average %.0f ms, dns average %.0f ms, queued average "
+    SB_DEBUG_LOG("[net] %d requests, %d opened a connection, handshake average %.0f ms, dns average %.0f ms, queued average "
             "%.0f ms\n",
             nReq, nConn, nShake ? shakeSum * 1000 / nShake : 0.0, nDns ? dnsSum * 1000 / nDns : 0.0,
             waitSum / nReq);
@@ -758,7 +757,7 @@ static void net_stats(CURL *c, CURLcode rc, double waitMs) {
         }
     }
     for (int k = 0; k < 3 && top[k] >= 0; k++)
-      fprintf(stderr, "[net]   %s: %d requests, average %.0f ms, worst %.0f ms, %d failed, %.0f KB\n",
+      SB_DEBUG_LOG("[net]   %s: %d requests, average %.0f ms, worst %.0f ms, %d failed, %.0f KB\n",
               hst[top[k]].host, hst[top[k]].n, hst[top[k]].ms / hst[top[k]].n, hst[top[k]].worst, hst[top[k]].fail,
               hst[top[k]].kb);
   }
@@ -1280,7 +1279,7 @@ static void ssl_locks(void) {
   for (int i = 0; names[i] && !h; i++)
     h = dlopen(names[i], RTLD_NOW | RTLD_NOLOAD); /* the one curl brought in */
   if (!h) {
-    fprintf(stderr, "[net] tls: no OpenSSL 1.0 loaded (nothing to lock)\n");
+    SB_DEBUG_LOG("[net] tls: no OpenSSL 1.0 loaded (nothing to lock)\n");
     return;
   }
   int (*num)(void) = NULL;
@@ -1294,11 +1293,11 @@ static void ssl_locks(void) {
   *(void **)(&setId) = dlsym(h, "CRYPTO_set_id_callback");
   *(void **)(&setTid) = dlsym(h, "CRYPTO_THREADID_set_callback");
   if (!num || !setLock) {
-    fprintf(stderr, "[net] tls: OpenSSL locks by itself\n");
+    SB_DEBUG_LOG("[net] tls: OpenSSL locks by itself\n");
     return;
   }
   if (getLock && getLock()) {
-    fprintf(stderr, "[net] tls: OpenSSL already has locks\n");
+    SB_DEBUG_LOG("[net] tls: OpenSSL already has locks\n");
     return;
   }
   int n = num();
@@ -1316,11 +1315,11 @@ static void ssl_locks(void) {
   else if (setId)
     setId(ssl_id);
   else {
-    fprintf(stderr, "[net] tls: no thread id call: left as it was\n");
+    SB_DEBUG_LOG("[net] tls: no thread id call: left as it was\n");
     return;
   }
   setLock(ssl_lock);
-  fprintf(stderr, "[net] tls: OpenSSL 1.0 given %d locks for the request threads\n", n);
+  SB_DEBUG_LOG("[net] tls: OpenSSL 1.0 given %d locks for the request threads\n", n);
 }
 #endif
 static int curlReady; /* net_init got libcurl loaded and set up */
@@ -1347,9 +1346,9 @@ int net_init(const char *ca) {
   dnsAsync = asyncDns;
   int multi = asyncDns && start_slow_worker();
   if (multi)
-    fprintf(stderr, "[net] slow lane: curl multi, up to %d transfers and %d kept connections\n", slowLimit, keepConns);
+    SB_DEBUG_LOG("[net] slow lane: curl multi, up to %d transfers and %d kept connections\n", slowLimit, keepConns);
   else
-    fprintf(stderr, "[net] slow lane: blocking workers (%s)\n", asyncDns ? "curl multi unavailable" : "no async DNS");
+    SB_DEBUG_LOG("[net] slow lane: blocking workers (%s)\n", asyncDns ? "curl multi unavailable" : "no async DNS");
   int quick = 0, slow = multi, background = 0;
   for (int i = 0; i < WORKERS; i++) {
     if (i < SLOW0)
@@ -2260,7 +2259,7 @@ void net_range_info(void) {
     fclose(f);
     rmem[strcspn(rmem, "\r\n")] = 0;
   }
-  fprintf(stderr, "[net] ranged reads: libcurl %s, %s, HTTP/2 %s, tcp_rmem %s\n", ver, ssl, h2 ? "yes" : "no", rmem);
+  SB_DEBUG_LOG("[net] ranged reads: libcurl %s, %s, HTTP/2 %s, tcp_rmem %s\n", ver, ssl, h2 ? "yes" : "no", rmem);
 }
 void net_range_free(NetRange *r) {
   if (!r)

@@ -1,4 +1,5 @@
 #include "core/fillstat.h"
+#include "core/debuglog.h"
 #include "platform/plat.h"
 #include "ui/img.h"
 #include "ui/jpegscale.h"
@@ -1008,7 +1009,7 @@ int img_init(const char *dir) {
       started++;
     }
   }
-  fprintf(stderr, "[img] %d of %d workers, %d decoding at once, decoded queue guard %s\n", started, n, decMax,
+  SB_DEBUG_LOG("[img] %d of %d workers, %d decoding at once, decoded queue guard %s\n", started, n, decMax,
           doneGuard ? "on" : "off");
   if (!started)
     return 0;
@@ -1710,7 +1711,7 @@ void img_background(void) {
       i->wantTex = 0;
     }
   gfx_pool_clear();
-  fprintf(stderr, "[img] background: freed %ld MB\n", (before - usedBytes) / 1048576);
+  SB_DEBUG_LOG("[img] background: freed %ld MB\n", (before - usedBytes) / 1048576);
 }
 void img_release_unused(int keepMb) {
   long keep = keepMb > 0 ? (long)keepMb * 1024 * 1024 : budgetBytes;

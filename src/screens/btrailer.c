@@ -1,4 +1,5 @@
 #include "screens/btrailer.h"
+#include "core/debuglog.h"
 #include "screens/player.h"
 #include "screens/saver.h"
 #include "screens/board.h"
@@ -62,7 +63,7 @@ static int card_place(void) {
   CD.py = CD.y;
   CD.pw = CD.w;
   CD.ph = CD.h;
-  fprintf(stderr, "[btr] card: %dx%d, %s -> %.0f,%.0f %.0fx%.0f\n", vw, vh, crop ? "crop" : "window", CD.x, CD.y, CD.w,
+  SB_DEBUG_LOG("[btr] card: %dx%d, %s -> %.0f,%.0f %.0fx%.0f\n", vw, vh, crop ? "crop" : "window", CD.x, CD.y, CD.w,
           CD.h);
   return 1;
 }
@@ -201,11 +202,11 @@ played:
       if (B.loadAt > 0 && rep > B.loadAt - tol && B.loadAt <= d * 0.5) {
         B.seekWant = 0;
         B.steadyAt = 0;
-        fprintf(stderr, "[btr] clip: the TV began it at %.0f s (%.2f s after the load)\n", rep, now - B.loadT);
+        SB_DEBUG_LOG("[btr] clip: the TV began it at %.0f s (%.2f s after the load)\n", rep, now - B.loadT);
       } else if (B.loadAt <= 0 || B.loadAt > d * 0.5 || rep >= 0) {
         B.seekWant = 0;
         double to = B.skipTo > 0 ? (B.skipTo < d * 0.2 ? B.skipTo : d * 0.2) : bgt_clip_seek(d);
-        fprintf(stderr, "[btr] clip: from %.0f s%s\n", to, B.loadAt > 0 ? " (the TV did not begin there)" : "");
+        SB_DEBUG_LOG("[btr] clip: from %.0f s%s\n", to, B.loadAt > 0 ? " (the TV did not begin there)" : "");
         video_seek_now(to, 0);
         B.steadyAt = 0;
       } else if (vs == VID_PLAYING && B.skipTo > 0) {
@@ -213,19 +214,19 @@ played:
         B.steadyAt = 0;
         double to = B.skipTo < d * 0.2 ? B.skipTo : d * 0.2;
         video_seek_now(to, 0);
-        fprintf(stderr, "[btr] trailer: from %.0f s (past its opening cards), no position yet\n", to);
+        SB_DEBUG_LOG("[btr] trailer: from %.0f s (past its opening cards), no position yet\n", to);
       } /* a trailer: jumped at once, the card opens only once it plays steadily there (never on its first frames) */
       else if (vs == VID_PLAYING) {
         B.seekWant = 0;
         B.checkAt = 1;
         B.steadyAt = 0;
-        fprintf(stderr, "[btr] clip: playing %.2f s after the load, no position yet\n", now - B.loadT);
+        SB_DEBUG_LOG("[btr] clip: playing %.2f s after the load, no position yet\n", now - B.loadT);
       }
     } /* (some sets report the position only every few seconds: not waited for) */
     if (B.checkAt && video_reported_time() >= 0) {
       double rep = video_reported_time();
       B.checkAt = 0;
-      fprintf(stderr, "[btr] clip: first position %.0f s\n", rep);
+      SB_DEBUG_LOG("[btr] clip: first position %.0f s\n", rep);
       if (rep < B.loadAt - (B.skipTo > 0 ? 3 : 30))
         video_seek_now(B.skipTo > 0 ? B.skipTo : bgt_clip_seek(video_duration()), 0);
     } /* it did begin at the start after all: the jump, late */
@@ -248,7 +249,7 @@ played:
         if (bgt_state() == BGT_LOAD) {
           bgt_playing();
           CD.on = 1;
-          fprintf(stderr, "[btr] showing %dx%d\n", video_width(), video_height());
+          SB_DEBUG_LOG("[btr] showing %dx%d\n", video_width(), video_height());
           B.endFade = 0;
           B.pauseAt = 0;
           if (!bgt_clip()) {
