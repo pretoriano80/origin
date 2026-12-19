@@ -240,6 +240,73 @@ static void rpc_body(const char *fn, char *body, BodyCb cb, void *ud) {
   post_str(p, body, BEAR_USER, NULL, cb, ud);
 }
 
+static void to_hex(const unsigned char *b, size_t n, char *out) { /* out: 2n + 1 */
+  for (size_t i = 0; i < n; i++)
+    snprintf(out + i * 2, 3, "%02x", b[i]);
+}
+/* this installation, to Nuvio: 32 hex digits, the same for every account and profile here and after signing out */
+static const char *client_id(void) {
+  const char *c = store_get("nvClient", "");
+  if (strlen(c) == 32 && strspn(c, "0123456789abcdef") == 32)
+    return c;
+  unsigned char b[16];
+  char id[33];
+  if (!plat_random(b, sizeof b)) { /* (a name, not a secret: the clock will do) */
+    unsigned s = (unsigned)time(NULL) ^ SDL_GetTicks() * 2246822519u;
+    for (size_t i = 0; i < sizeof b; i++) {
+      s = s * 1103515245u + 12345u;
+      b[i] = (unsigned char)(s >> 16);
+    }
+  }
+  to_hex(b, sizeof b, id);
+  store_set("nvClient", id);
+  store_flush(); /* (the next start must be the same installation) */
+  return store_get("nvClient", "");
+}
+
+/* ---- this TV in the account's list of devices ----------------------------------------------------
+   Told once a session is there, again after 15 minutes of use and when the app comes back to the front, also while the
+   Stremio account is the one in use. Nothing waits for it, and nothing but the log says that it failed */
+#define DEV_EVERY 900.0
+#define DEV_RETRY 60.0
+#ifndef SB_APP_VERSION
+#define SB_APP_VERSION "unknown"
+#endif
+static double devAt; /* the next time, 0 at once */
+static int devOut, devSess, devAway;
+static void on_device(int st, const cJSON *j, void *ud) {
+  (void)j;
+  devOut = 0;
+  if ((int)(intptr_t)ud != sessGen)
+    return; /* (another session since: that one is told by itself) */
+  int ok = st >= 200 && st < 300;
+  if (!ok)
+    fprintf(stderr, "[nuvio] this device was not registered (HTTP %d)\n", st);
+  devAt = SDL_GetTicks() / 1000.0 + (ok ? DEV_EVERY : DEV_RETRY);
+}
+void nv_device_tick(void) {
+  int away = app_away(), back = devAway && !away;
+  devAway = away;
+  if (devSess != sessGen) {
+    devSess = sessGen;
+    devAt = 0;
+  }
+  if (away || devOut || !nv_signed_in() || nv_no_keys() || (!back && SDL_GetTicks() / 1000.0 < devAt))
+    return;
+  cJSON *p = cJSON_CreateObject();
+  cJSON_AddStringToObject(p, "p_installation_id", client_id());
+  cJSON_AddStringToObject(p, "p_client_name", "Nuvio TV"); /* (one of the names Nuvio's server takes) */
+  cJSON_AddStringToObject(p, "p_client_version", SB_APP_VERSION);
+#if SB_WEBOS
+  cJSON_AddStringToObject(p, "p_platform", "LG webOS");
+#else
+  cJSON_AddStringToObject(p, "p_platform", "Origin");
+#endif
+  cJSON_AddStringToObject(p, "p_device_name", plat_device_name());
+  devOut = 1;
+  rpc("register_current_device", p, on_device, (void *)(intptr_t)sessGen);
+}
+
 /* the session: kept fresh with the refresh token; requests that arrive meanwhile wait for it */
 static NvReq *waiting[64];
 static int nWaiting, refreshing;
@@ -402,6 +469,7 @@ void nv_scope(int index, char *out, size_t cap) { /* the file names of a profile
 int nv_logout(void) {
   if (device_kids_active())
     return 0;
+  int aside = !acct_is_nuvio() && sb_auth_key(); /* the Stremio account is the one in use: what is in use is its own */
   if (store_get("nvAccess", NULL) && !lost)
     post(NV_LOGOUT, NULL, BEAR_USER, NULL, NULL); /* (sent with the token as it is now, or after its renewal) */
   sessGen++;
@@ -409,15 +477,17 @@ int nv_logout(void) {
                                    "nvProfile", "nvOwner",   "acctKind", "nvAvCat", "nvAvAt" };
   for (unsigned i = 0; i < sizeof k / sizeof *k; i++)
     store_remove(k[i]);
-  for (int i = 0; i < NSCOPED; i++)
+  for (int i = 0; i < NSCOPED && !aside; i++)
     if (strncmp(SCOPED[i], "recsLang", 8))
       store_remove(SCOPED[i]); /* (the languages in use stay: a preference of the TV's too, not the account's data) */
   syncGen++;
   store_scope_forget("nv-");
   int saved = store_sign_out();
   lost = 0;
-  lib_invalidate();
-  recs_account_changed();
+  if (!aside) {
+    lib_invalidate();
+    recs_account_changed();
+  }
   return saved;
 }
 
@@ -985,6 +1055,7 @@ static void on_add_pulled(int st, const cJSON *j, void *ud) {
   cJSON *body = cJSON_CreateObject();
   cJSON_AddNumberToObject(body, "p_client_max_profiles", NV_MAX_PROFILES);
   cJSON_AddItemToObject(body, "p_profiles", list);
+  cJSON_AddStringToObject(body, "p_origin_client_id", client_id());
   rpc("sync_push_profiles", body, on_add_pushed, x);
 }
 void nv_profile_add(const char *name, NvDoneCb cb, void *ud) {
@@ -1622,16 +1693,7 @@ void nv_sync_library(void (*cb)(int, void *), void *ud) {
     else
       job_free(o);
   }
-  if (!store_get("nvClient", NULL)) {
-    char c[40];
-    unsigned s = (unsigned)time(NULL) ^ SDL_GetTicks() * 2246822519u;
-    for (int i = 0; i < 32; i++) {
-      s = s * 1103515245u + 12345u;
-      c[i] = "abcdef0123456789"[(s >> 16) & 15];
-    }
-    c[32] = 0;
-    store_set("nvClient", c);
-  }
+
   syncT = SDL_GetTicks();
   pushAt = 0;
   Job *j = calloc(1, sizeof *j);
@@ -1641,7 +1703,7 @@ void nv_sync_library(void (*cb)(int, void *), void *ud) {
   j->profile = nv_profile_current();
   j->startMs = now_ms();
   nv_scope(j->profile, j->scope, sizeof j->scope);
-  snprintf(j->client, sizeof j->client, "%s", store_get("nvClient", ""));
+  snprintf(j->client, sizeof j->client, "%s", client_id());
   J = j;
   job_step(j);
 }

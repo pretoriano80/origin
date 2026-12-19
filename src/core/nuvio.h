@@ -59,6 +59,7 @@ unsigned nv_lib_sync_age(void); /* ms since the last library sync began (huge wh
 void nv_push_soon(void); /* a change here: synced a few seconds later */
 int nv_has_tmdb_key(void); /* the signed-in account keeps a TMDB key (seen at the last sync) */
 void nv_use_tmdb_key(void); /* use that key here: the user's own one goes */
+void nv_device_tick(void); /* per frame with either account: this TV in the Nuvio account's list of devices */
 void nv_tick(void); /* per frame, only with a Nuvio account */
 
 /* Watch Together (core/partyapp.c): one of Nuvio's RPCs as the signed-in account (the session renewed first when it is about

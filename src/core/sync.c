@@ -87,6 +87,9 @@ void sync_init(void) {
 }
 void sync_tick(void) {
   double now = app_now();
+  nv_device_tick(); /* (a Nuvio account set aside is still signed in here) */
+  if (!acct_is_nuvio() && nv_session_lost() && !player_open())
+    nv_logout(); /* the server ended the session of the account set aside: it goes, the Stremio account carries on */
   if (acct_is_nuvio()) {
     nv_tick(); /* (a Stremio account never comes here) */
     static int gone;

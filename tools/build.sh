@@ -103,7 +103,10 @@ build_one() {   # one target, or one CPU type of Android
   if [ -z "$did" ] && [ -f "$KEYS" ]; then did="$(sed -n 's/^[[:space:]]*DISCORD_CLIENT_ID[[:space:]]*=//p' "$KEYS" | tail -1 | tr -d "\"' \r")"; fi
   case "$did" in *[!0-9]*) echo "the Discord client id must be digits only"; exit 1;; esac
   if [ "$(cat "$B/obj/.discord" 2>/dev/null)" != "$did" ]; then rm -f "$B/obj/core_discord.c.o"; echo "$did" > "$B/obj/.discord"; fi
-  CFLAGS="$OPT -std=c11 -D_GNU_SOURCE '-DSB_APP_ID=\"$APPID\"' ${did:+"'-DSB_DISCORD_CLIENT_ID=\"$did\"'"} -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers $TFLAGS -I$ROOT/src/platform/$PLAT -include target.h -I$ROOT/src $DEP_INC -I$TP/freetype/include -I$TP/harfbuzz/src -I$TP/fribidi/lib -I$TP/config/fribidi -I$TP/cjson -I$TP/stb -I$TP/qrcodegen -I$TP/webp -I$TP/crypto -I$TP/libass -I$B"
+  # the version Nuvio's list of devices shows (core/nuvio.c)
+  local ver; ver="$(tr -d '\r\n' < "$ROOT/VERSION")"
+  if [ "$(cat "$B/obj/.version" 2>/dev/null)" != "$ver" ]; then rm -f "$B/obj/core_nuvio.c.o"; echo "$ver" > "$B/obj/.version"; fi
+  CFLAGS="$OPT -std=c11 -D_GNU_SOURCE '-DSB_APP_ID=\"$APPID\"' '-DSB_APP_VERSION=\"${ver:-unknown}\"' ${did:+"'-DSB_DISCORD_CLIENT_ID=\"$did\"'"} -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers $TFLAGS -I$ROOT/src/platform/$PLAT -include target.h -I$ROOT/src $DEP_INC -I$TP/freetype/include -I$TP/harfbuzz/src -I$TP/fribidi/lib -I$TP/config/fribidi -I$TP/cjson -I$TP/stb -I$TP/qrcodegen -I$TP/webp -I$TP/crypto -I$TP/libass -I$B"
   third_party
   app
 }
