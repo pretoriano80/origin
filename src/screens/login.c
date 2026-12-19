@@ -809,10 +809,12 @@ static void draw_phone(void) {
               W - 20, ALIGN_CENTER);
     hit_act(x, y, W, 50, login_browser, 0, 0);
     y += 58;
-    char c[96];
-    snprintf(c, sizeof c, "%s %s", T("Code"), L.code);
-    text_draw(c, SB_W / 2, y, PH_TX_SMALL + 1, 600, PH_TXT2, 0.5f, W, ALIGN_CENTER);
-    y += 30;
+    if (!L.svc) { /* (Nuvio's code is long and has no page to be typed in: the link carries it) */
+      char c[96];
+      snprintf(c, sizeof c, "%s %s", T("Code"), L.code);
+      text_draw(c, SB_W / 2, y, PH_TX_SMALL + 1, 600, PH_TXT2, 0.5f, W, ALIGN_CENTER);
+      y += 30;
+    }
   } else {
     if (L.stat[0]) { /* (a reason can be long: the network's, in the language) */
       int ln = text_draw_wrapped(L.stat, SB_W / 2, y + 14, W, 4, PH_TX_SMALL + 1, 600, PH_TXT2, 0, ALIGN_CENTER, 18);
@@ -870,7 +872,8 @@ static void draw(void) {
   }
   int rtl = app_rtl();
   /* the box: QR half | divider | form half, centred */
-  float h2 = text_line_height(40), qrH = h2 + 10 + text_line_height(24) + 26 + 300 + 20 + text_line_height(46) +
+  float h2 = text_line_height(40), qrH = h2 + 10 + text_line_height(24) + 26 + 300 + 20 +
+                                         (L.svc ? 0 : text_line_height(46)) +
                                          (L.stat[0] ? 14 + text_line_height(24) : 0);
 #if SB_PRECISE_POINTER_NAV
   qrH += 76;
@@ -887,7 +890,7 @@ static void draw(void) {
       if (w > qrW)
         qrW = w;
     }
-    float cw = text_width(L.code, 46, 800, 9) + 9;
+    float cw = L.svc ? 0 : text_width(L.code, 46, 800, 9) + 9; /* (Nuvio's is not shown) */
     if (cw > qrW)
       qrW = cw;
   }
@@ -961,8 +964,10 @@ static void draw(void) {
     else
       gfx_rrect(qcx - 150, y, 300, 300, 18, WHITE_A(255));
     y += 300 + 20;
-    text_draw(L.code, qcx + 4.5f, y, 46, 800, WHITE_A(255), 9, 0, ALIGN_CENTER);
-    y += text_line_height(46) + 14;
+    if (!L.svc) {
+      text_draw(L.code, qcx + 4.5f, y, 46, 800, WHITE_A(255), 9, 0, ALIGN_CENTER);
+      y += text_line_height(46) + 14;
+    }
     text_draw_wrapped(L.stat, qcx, y, qrW, 6, 24, 400, WHITE_A(191), 0, ALIGN_CENTER, 30);
     gfx_offset_pop();
     gfx_opacity_pop();

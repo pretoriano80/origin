@@ -584,7 +584,7 @@ static int sign_in_left(Box *x) {
   free(x);
   return 1;
 }
-static char qrNonce[48], qrDevice[160], qrUser[32], qrLink[400];
+static char qrNonce[49], qrDevice[160], qrUser[32], qrLink[400];
 static double qrPoll = 3;
 const char *nv_qr_code(void) {
   return qrUser;
@@ -595,27 +595,38 @@ const char *nv_qr_link(void) {
 double nv_qr_poll_s(void) {
   return qrPoll;
 }
-static void make_nonce(void) {
-  static const char A[] = "abcdefghijklmnopqrstuvwxyz0123456789";
-  unsigned s = (unsigned)time(NULL) ^ SDL_GetTicks() * 2654435761u;
-  for (int i = 0; i < 40; i++) {
-    s = s * 1103515245u + 12345u;
-    qrNonce[i] = A[(s >> 16) % 36];
+/* the approval page of the TV login is "/tv-login"; a keys file may still name the "/link" page of the device login.
+   Only the last part of the address changes */
+static void tv_login_url(char *out, size_t cap) {
+  static const char page[] = "/tv-login", link[] = "/link";
+  size_t n = strlen(nvLinkBase);
+  if (n >= sizeof page - 1 && !strcmp(nvLinkBase + n - (sizeof page - 1), page))
+    snprintf(out, cap, "%s", nvLinkBase);
+  else {
+    if (n >= sizeof link - 1 && !strcmp(nvLinkBase + n - (sizeof link - 1), link))
+      n -= sizeof link - 1;
+    snprintf(out, cap, "%.*s%s", (int)n, nvLinkBase, page);
   }
-  qrNonce[40] = 0;
+}
+/* binds the approval to this TV: 24 bytes of the platform's secure random source. 0: there is none */
+static int make_nonce(void) {
+  unsigned char b[(sizeof qrNonce - 1) / 2];
+  if (!plat_random(b, sizeof b))
+    return 0;
+  to_hex(b, sizeof b, qrNonce);
+  return 1;
 }
 static void on_qr_session(int st, const cJSON *j, void *ud) {
   Box *x = ud;
   const cJSON *row = cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j;
-  const char *dc = js_str(row, "device_code", NULL), *uc = js_str(row, "user_code", NULL),
-             *link = js_str(row, "verification_uri_complete", NULL);
-  if (st != 200 || !dc || !uc || !link) {
+  const char *code = js_str(row, "code", ""), *link = js_str(row, "web_url", "");
+  if (st != 200 || !*code || !*link) {
     x->cb(0, "Couldn\xe2\x80\x99t get a sign-in code", x->ud);
     free(x);
     return;
   }
-  snprintf(qrDevice, sizeof qrDevice, "%s", dc);
-  snprintf(qrUser, sizeof qrUser, "%s", uc);
+  snprintf(qrDevice, sizeof qrDevice, "%s", code);
+  snprintf(qrUser, sizeof qrUser, "%s", code);
   snprintf(qrLink, sizeof qrLink, "%s", link);
   qrPoll = js_num(row, "poll_interval_seconds", 3);
   if (qrPoll < 2)
@@ -624,13 +635,19 @@ static void on_qr_session(int st, const cJSON *j, void *ud) {
   free(x);
 }
 static void start_session(Box *x) {
-  make_nonce();
+  if (!make_nonce()) {
+    x->cb(0, "Couldn\xe2\x80\x99t get a sign-in code", x->ud);
+    free(x);
+    return;
+  }
+  char page[sizeof nvLinkBase + 16];
+  tv_login_url(page, sizeof page);
   cJSON *p = cJSON_CreateObject();
   cJSON_AddStringToObject(p, "p_device_nonce", qrNonce);
   cJSON_AddStringToObject(p, "p_redirect_base_url", nvLinkBase);
   cJSON_AddStringToObject(p, "p_device_type", "tv");
   cJSON_AddStringToObject(p, "p_device_name", plat_device_name());
-  post("/rest/v1/rpc/start_device_login_session", p, BEAR_QR, on_qr_session, x);
+  post("/rest/v1/rpc/start_tv_login_session", p, BEAR_QR, on_qr_session, x);
 }
 static void on_anon(int st, const cJSON *j, void *ud) {
   Box *x = ud;
@@ -652,7 +669,7 @@ void nv_qr_start(NvDoneCb cb, void *ud) {
   Box *x = calloc(1, sizeof *x);
   x->cb = cb;
   x->ud = ud;
-  qrUser[0] = qrLink[0] = 0;
+  qrNonce[0] = qrDevice[0] = qrUser[0] = qrLink[0] = 0;
   if (!nv_configured() || nv_no_keys()) {
     cb(0, NV_NO_KEYS, ud);
     free(x);
