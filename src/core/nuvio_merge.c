@@ -342,7 +342,50 @@ static const char *row_str2(const cJSON *r, const char *a, const char *b) {
   return js_str(r, a, js_str(r, b, ""));
 }
 
+static cJSON *params_as_client(const NmIn *in) {
+  cJSON *p = params(in);
+  cJSON_AddStringToObject(p, "p_origin_client_id", in->client ? in->client : "");
+  return p;
+}
+
 /* ---- the Library: saved titles --------------------------------------------------------------- */
+static void str_or_null(cJSON *o, const char *k, const char *v) {
+  if (*v)
+    cJSON_AddStringToObject(o, k, v);
+  else
+    cJSON_AddNullToObject(o, k);
+}
+static const char *theirs_or_ours(const char *theirs, const char *ours, int *news) {
+  if (*theirs || !*ours)
+    return theirs;
+  *news = 1;
+  return ours;
+}
+static int label_ok(const char *s) { /* a year or a date: text, not the control bytes some rows carry */
+  for (; *s; s++)
+    if ((unsigned char)*s < 0x20 || *s == 0x7f)
+      return 0;
+  return 1;
+}
+static int rating_ok(const cJSON *v) {
+  return cJSON_IsNumber(v) && v->valuedouble >= 0 && v->valuedouble <= 10;
+}
+/* the rows as request bodies of NM_LIB_BATCH each (the rows leave the array) */
+static char **batches(const NmIn *in, const char *key, cJSON *rows, int *count) {
+  int n = (cJSON_GetArraySize(rows) + NM_LIB_BATCH - 1) / NM_LIB_BATCH;
+  char **out = n ? calloc((size_t)n, sizeof *out) : NULL;
+  if (!out)
+    return NULL;
+  for (int b = 0; b < n; b++) {
+    cJSON *part = cJSON_CreateArray(), *p = params_as_client(in);
+    for (int i = 0; i < NM_LIB_BATCH && rows->child; i++)
+      cJSON_AddItemToArray(part, cJSON_DetachItemViaPointer(rows, rows->child));
+    cJSON_AddItemToObject(p, key, part);
+    out[b] = body_of(p);
+  }
+  *count = n;
+  return out;
+}
 static void merge_lib(Cx *c, Map *remote, Map *prevIds, Map *prevLocalIds) {
   const NmIn *in = c->in;
   NmOut *o = c->out;
@@ -390,17 +433,18 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds, Map *prevLocalIds) {
         mark(c, it);
       }
     } /* removed on the phone */
-  cJSON *rows = cJSON_CreateArray();
-  int diff = 0, nr = in->rLib ? cJSON_GetArraySize(in->rLib) : 0;
+  /* only what Nuvio does not have goes up: titles saved here, and details its row is without. What its row holds stays */
+  cJSON *rows = cJSON_CreateArray(), *del = cJSON_CreateArray();
+  int n = 0, nr = in->rLib ? cJSON_GetArraySize(in->rLib) : 0;
   cJSON_ArrayForEach(it, in->lib) {
     if (js_bool(it, "removed", 1) || js_bool(it, "temp", 0) || !strcmp(js_str(it, "type", ""), "other"))
       continue;
+    n++;
     const char *id = js_str(it, "_id", "");
     cJSON_AddItemToArray(o->libLocalIds, cJSON_CreateString(id));
     cJSON *r = cJSON_CreateObject();
     const cJSON *src = map_get(remote, id);
-    if (!src)
-      diff = 1;
+    int news = !src;
     double added = src ? t_of(src, "added_at") : 0;
     if (!added)
       added = t_of(it, "_ctime");
@@ -409,49 +453,60 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds, Map *prevLocalIds) {
     cJSON_AddStringToObject(r, "content_id", id);
     cJSON_AddStringToObject(r, "content_type", js_str(it, "type", "movie"));
     cJSON_AddStringToObject(r, "name", js_str(it, "name", ""));
-    const char *pv = js_str(it, "poster", "");
-    if (*pv)
-      cJSON_AddStringToObject(r, "poster", pv);
-    else
-      cJSON_AddNullToObject(r, "poster");
+    str_or_null(r, "poster", js_str(it, "poster", ""));
     cJSON_AddStringToObject(r, "poster_shape", src ? js_str(src, "poster_shape", "POSTER") : "POSTER");
-    const char *bg = js_str(it, "background", "");
-    if (*bg)
-      cJSON_AddStringToObject(r, "background", bg);
-    else
-      cJSON_AddNullToObject(r, "background");
-    cJSON_AddStringToObject(r, "description", src ? js_str(src, "description", "") : "");
-    cJSON_AddStringToObject(r, "release_info", src ? js_str(src, "release_info", "") : js_str(it, "year", ""));
-    const cJSON *ir = src ? fld(src, "imdb_rating") : NULL;
-    if (cJSON_IsNumber(ir))
+    str_or_null(r, "background", js_str(it, "background", ""));
+    cJSON_AddStringToObject(r, "description",
+                            theirs_or_ours(js_str(src, "description", ""), js_str(it, "description", ""), &news));
+    const char *rel = js_str(src, "release_info", ""), *yr = js_str(it, "year", "");
+    cJSON_AddStringToObject(r, "release_info", theirs_or_ours(label_ok(rel) ? rel : "", label_ok(yr) ? yr : "", &news));
+    const cJSON *ir = fld(src, "imdb_rating"), *mine = fld(it, "imdbRating");
+    if (!rating_ok(ir) && rating_ok(mine)) {
+      ir = mine;
+      news = 1;
+    }
+    if (rating_ok(ir))
       cJSON_AddNumberToObject(r, "imdb_rating", ir->valuedouble);
     else
       cJSON_AddNullToObject(r, "imdb_rating");
-    const cJSON *gn = src ? fld(src, "genres") : NULL;
+    const cJSON *gn = fld(src, "genres"), *gm = fld(it, "genres");
+    if (!cJSON_GetArraySize(gn) && cJSON_GetArraySize(gm)) {
+      gn = gm;
+      news = 1;
+    }
     cJSON_AddItemToObject(r, "genres", cJSON_IsArray(gn) ? cJSON_Duplicate(gn, 1) : cJSON_CreateArray());
-    const char *ab = src ? js_str(src, "addon_base_url", NULL) : NULL;
-    if (ab)
-      cJSON_AddStringToObject(r, "addon_base_url", ab);
-    else
-      cJSON_AddNullToObject(r, "addon_base_url");
+    str_or_null(r, "addon_base_url",
+                theirs_or_ours(js_str(src, "addon_base_url", ""), js_str(it, "addonBaseUrl", ""), &news));
     cJSON_AddNumberToObject(r, "added_at", added);
-    cJSON_AddItemToArray(rows, r);
+    if (news)
+      cJSON_AddItemToArray(rows, r);
+    else
+      cJSON_Delete(r);
   }
-  int n = cJSON_GetArraySize(rows);
-  if (n != nr)
-    diff = 1;
-  /* whole-list push: a list much shorter than what came down is a fault on this side, never a user's few removals */
-  if (nr > 10 && n < nr / 2) {
+  /* and what was removed here goes there too, by name: rows that are not sent stay as they are */
+  cJSON_ArrayForEach(row, in->rLib) {
+    const char *id = js_str(row, "content_id", NULL);
+    cJSON *l = id && *id ? map_get(&c->items, id) : NULL;
+    if (!l || !js_bool(l, "removed", 0))
+      continue;
+    cJSON *k = cJSON_CreateObject();
+    cJSON_AddStringToObject(k, "content_id", id);
+    cJSON_AddStringToObject(k, "content_type", js_str(row, "content_type", js_str(l, "type", "movie")));
+    cJSON_AddItemToArray(del, k);
+    /* until the row is gone there: a request that failed must not read as "saved on the phone" at the next sync */
+    cJSON_AddItemToArray(o->libLocalIds, cJSON_CreateString(id));
+  }
+  /* a library here much shorter than what came down is a fault on this side, never a user's few removals */
+  if (nr > 10 && n < nr / 2)
     o->refusedShrink = 1;
-    diff = 0;
+  if (!in->libCapped && !o->refusedShrink) {
+    o->nLib = cJSON_GetArraySize(rows);
+    o->nLibDel = cJSON_GetArraySize(del);
+    o->pushLib = batches(in, "p_items", rows, &o->nPushLib);
+    o->delLib = batches(in, "p_keys", del, &o->nDelLib);
   }
-  if (diff && !in->libCapped && !(first && !n)) {
-    cJSON *p = params(in);
-    cJSON_AddItemToObject(p, "p_items", rows);
-    o->pushLib = body_of(p);
-    o->nLib = n;
-  } else
-    cJSON_Delete(rows);
+  cJSON_Delete(rows);
+  cJSON_Delete(del);
 }
 
 /* ---- watch progress: the newest row of each title decides where it stands here ------------------ */
@@ -693,6 +748,8 @@ static void merge_watched(Cx *c, Map *prevW) {
       cJSON *nm = cJSON_CreateString(key);
       cJSON_AddItemToArray(delNames, nm);
       map_put(&dels, nm->valuestring, nm);
+      /* until the row is gone there: a request that failed must not mark it watched again at the next sync */
+      cJSON_AddItemToArray(o->wKeys, cJSON_CreateString(key));
       diff = 1;
       continue;
     }
@@ -760,7 +817,7 @@ static void merge_watched(Cx *c, Map *prevW) {
       }
   }
   if (cJSON_GetArraySize(del) && !in->watCapped) {
-    cJSON *p = params(in);
+    cJSON *p = params_as_client(in);
     cJSON_AddItemToObject(p, "p_keys", del);
     o->delW = body_of(p);
   } else
@@ -770,12 +827,16 @@ static void merge_watched(Cx *c, Map *prevW) {
   map_free(&dels);
   int n = cJSON_GetArraySize(rows);
   if (diff && n && !in->watCapped) {
-    cJSON *p = params(in);
+    cJSON *p = params_as_client(in);
     cJSON_AddItemToObject(p, "p_items", rows);
     o->pushW = body_of(p);
     o->nW = n;
   } else
     cJSON_Delete(rows);
+  if (in->watCapped) { /* nothing was sent, and a partial pull cannot confirm absence: the last whole list stays */
+    cJSON_Delete(o->wKeys);
+    o->wKeys = cJSON_IsArray(in->prevW) ? cJSON_Duplicate(in->prevW, 1) : cJSON_CreateArray();
+  }
 }
 
 void nm_merge(const NmIn *in, NmOut *o) {
@@ -853,7 +914,12 @@ int nm_rows_from_pages(char **bodies, const int *kind, int nb, cJSON *rows[3]) {
 }
 void nm_out_free(NmOut *o) {
   free(o->changed);
+  for (int i = 0; i < o->nPushLib; i++)
+    free(o->pushLib[i]);
+  for (int i = 0; i < o->nDelLib; i++)
+    free(o->delLib[i]);
   free(o->pushLib);
+  free(o->delLib);
   free(o->pushProg);
   free(o->delProg);
   free(o->pushW);

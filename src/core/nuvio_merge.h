@@ -20,13 +20,17 @@ typedef struct {
 typedef struct {
   cJSON **changed;
   int nChanged; /* items of in->lib that differ from what the device had */
-  char *pushLib, *pushProg, *delProg, *pushW, *delW; /* JSON bodies ready to send, NULL when nothing to do */
-  int nLib, nProg, nW; /* the rows in those pushes (the log) */
+  char *pushProg, *delProg, *pushW, *delW; /* JSON bodies ready to send, NULL when nothing to do */
+  char **pushLib, **delLib; /* the Library's: only the titles that are new or gained details, and the keys of the ones
+                               removed here, NM_LIB_BATCH a body */
+  int nPushLib, nDelLib; /* how many bodies */
+  int nLib, nLibDel, nProg, nW; /* the rows in those pushes (the log) */
   cJSON *libIds, *wKeys; /* to keep for next time (prevIds, prevW); owned here */
-  cJSON *libLocalIds; /* titles saved here after this merge; owned here */
+  cJSON *libLocalIds; /* titles saved here after this merge, and those whose removal here is on its way; owned here */
   int refusedShrink; /* a library push that would have emptied most of the list: not sent */
 } NmOut;
 
+#define NM_LIB_BATCH 500 /* the most rows one library request takes */
 void nm_merge(const NmIn *in, NmOut *out);
 /* the pulled pages (JSON arrays) into rows[kind] as one array each, made here; each body is freed and set to NULL as
    it is read. 0 when a page is not an array (no memory to parse it, a body cut short): such a pull is not to be

@@ -11,6 +11,16 @@
 #include <time.h>
 
 static cJSON *addons, *kv;
+void store_touch_lazy(void) {}
+void nv_push_soon(void) {}
+unsigned store_serial(void) {
+  return 1;
+}
+cJSON *store_branch(const char *key, int create) {
+  (void)key;
+  (void)create;
+  return NULL;
+}
 cJSON *store_node(const char *key) {
   return !strcmp(key, "addons") ? addons : NULL;
 }

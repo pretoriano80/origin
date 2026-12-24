@@ -5,11 +5,11 @@ Control: GET /ctl?dead=1 (the third addon's manifest dies), ?dead=0, ?fail=N (th
 (Kids uses Sam's addons, as switched on in Nuvio's app).
 Avatars: Sam's avatar_id "av1" is in get_avatar_catalog, its picture at /storage/v1/object/public/avatars/animals/av1.png
 (an orange disc with a yellow band, on white)."""
-import json, sys, time, threading, struct, zlib
+import json, sys, time, threading, struct, zlib, re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 PORT, LOG = int(sys.argv[1]), sys.argv[2]
-S = {"dead": 0, "fail": 0, "expire": 0, "refuse": 0, "polls": 0, "primary": 0}
+S = {"dead": 0, "fail": 0, "expire": 0, "refuse": 0, "empty_addons": 0, "fail_push": 0, "reg_fail": 0, "polls": 0, "primary": 0}
 LK = threading.Lock()
 BASE = [
  {"profile_index": 1, "name": "Sam", "avatar_color_hex": "#1E88E5", "uses_primary_addons": False, "is_primary": True, "avatar_id": "av1", "avatar_url": None, "profile_background_id": "bg1", "profile_background_url": "https://example.test/b.png", "uses_primary_plugins": True},
@@ -62,7 +62,7 @@ class H(BaseHTTPRequestHandler):
             g = self.gate(True)
             if g: return self.out(g, {"message": "x"})
             prof = int(q["profile_id"][0].replace("eq.", "")); self.note("addons", prof); base = "http://%s/" % self.headers.get("Host")
-            names = ["good1", "good2", "dead"] if prof != 2 else ["good1"]
+            names = [] if S["empty_addons"] else (["good1", "good2", "dead"] if prof != 2 else ["good1"])
             return self.out(200, [{"url": base + n + "/manifest.json", "sort_order": i, "enabled": True} for i, n in enumerate(names)])
         self.out(404, {})
     def do_POST(self):
@@ -71,6 +71,10 @@ class H(BaseHTTPRequestHandler):
         except Exception: b = {}
         p = urlparse(self.path).path
         user = self.headers.get("Authorization", "").endswith("user-token")
+        if p.startswith("/rest/v1/rpc/sync_push_") and S["fail_push"]:
+            with LK: S["fail_push"] -= 1
+            self.note("gate_write", p.rsplit("/", 1)[-1])
+            return self.out(500, {"message": "simulated lost write"})
         if p.startswith("/rest/v1/rpc/") and user:
             g = self.gate(True)
             if g: self.note("gate", g); return self.out(g, {"message": "x"})
@@ -83,17 +87,40 @@ class H(BaseHTTPRequestHandler):
                 return self.out(200, tokens())
             if b.get("password") == "good": return self.out(200, tokens())
             return self.out(400, {"error_description": "bad"})
-        if p == "/functions/v1/tv-logins-exchange": return self.out(200, tokens())
+        if p == "/functions/v1/tv-logins-exchange": self.note("exchange", b); return self.out(200, tokens())
         fn = p.rsplit("/", 1)[-1]; prof = int(b.get("p_profile_id") or 1)
-        if fn == "start_device_login_session": self.note("qr", 1); return self.out(200, [{"device_code": "dc", "user_code": "ABC123", "verification_uri_complete": "https://example.test/link?c=ABC123", "poll_interval_seconds": 2}])
+        if fn == "start_tv_login_session":
+            self.note("qr", b)
+            if "/tv-login" not in b.get("p_redirect_base_url", ""):
+                return self.out(400, {"message": "legacy TV login requires /tv-login"})
+            if not re.fullmatch(r"[0-9a-f]{48}", b.get("p_device_nonce", "")):
+                return self.out(400, {"message": "device nonce must be 24 random bytes encoded as hex"})
+            if "p_device_type" in b:
+                return self.out(400, {"message": "legacy RPC has no p_device_type argument"})
+            return self.out(200, [{"code": "LEGACY123", "web_url": b["p_redirect_base_url"] + "?code=LEGACY123", "poll_interval_seconds": 2}])
+        if fn == "start_device_login_session":
+            self.note("unexpected_device_login", b)
+            return self.out(404, {"message": "new device-login endpoint is not used by Solution A"})
         if fn == "poll_tv_login_session":
+            self.note("poll", b)
             with LK: S["polls"] += 1; st = "approved" if S["polls"] >= 2 else "pending"
             return self.out(200, [{"status": st, "poll_interval_seconds": 2}])
+        if fn == "register_current_device":
+            self.note("device_register", b)
+            if S["reg_fail"]:
+                with LK: S["reg_fail"] -= 1
+                return self.out(500, {"message": "simulated registration failure"})
+            required = ("p_installation_id", "p_client_name", "p_client_version", "p_platform", "p_device_name")
+            if any(not isinstance(b.get(k), str) or not b[k] for k in required):
+                return self.out(400, {"message": "missing device registration field"})
+            if len(b["p_installation_id"]) != 32 or any(c not in "0123456789abcdef" for c in b["p_installation_id"]):
+                return self.out(400, {"message": "invalid installation id"})
+            return self.out(200, [])
         if fn == "get_sync_owner": return self.out(200, "owner-123")
         if fn == "sync_pull_profiles": return self.out(200, [dict(x, uses_primary_addons=True) if S["primary"] and x["profile_index"] == 2 else x for x in PROFILES])
         if fn == "get_avatar_catalog": self.note("avatars", 1); return self.out(200, [{"id": "av1", "display_name": "Bao", "storage_path": "animals/av1.png", "category": "animals", "sort_order": 1, "is_active": True, "bg_color": "#FF7900"}])
         if fn == "sync_pull_profile_locks": return self.out(200, [{"profile_index": 3, "pin_enabled": True}])
-        if fn == "verify_profile_pin": self.note("pin", b.get("p_pin")); return self.out(200, b.get("p_pin") == "1234")
+        if fn == "verify_profile_pin": self.note("pin", b.get("p_pin")); return self.out(200, [{"unlocked": b.get("p_pin") == "1234", "retry_after_seconds": 0}])
         if fn == "sync_pull_library": self.note("pull_lib", prof); return self.out(200, LIB.get(prof, []) if not b.get("p_offset") else [])
         if fn == "sync_pull_watch_progress": self.note("pull_prog", prof); return self.out(200, PROG.get(prof, []))
         if fn == "sync_pull_watched_items": self.note("pull_wat", prof); return self.out(200, WAT.get(prof, []))

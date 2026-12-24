@@ -12,6 +12,7 @@
 /* a catalog entry / library card */
 typedef struct {
   char id[64], type[16], name[256], poster[512], background[512], logo[512], description[1024], metaLine[96];
+  char addonBaseUrl[512]; /* the addon whose catalogue it came from, without credentials; "" unknown */
   char videoId[80];
   float progress, left;
   int cw;

@@ -32,13 +32,17 @@ run stremio "" 300; check "Stremio sign-in never calls Nuvio" "len(log)==0 and n
 # 2. Nuvio tab, code approved by the phone, profiles, Right + OK = Kids (their addons and library come down)
 run signin "100:up,130:right,620:right,660:ok" 1300
 check "signed in as Kids" "s.get('nvProfile')=='2' and s.get('acctKind')=='nuvio'"
+check "registers as Nuvio TV separately after account login" "(lambda r: len(r)==1 and r[0]['b'].get('p_client_name')=='Nuvio TV' and r[0]['b'].get('p_client_version')=='$(cat "$ROOT/VERSION")' and r[0]['b'].get('p_platform') in ('LG webOS','Origin') and r[0]['b'].get('p_device_name') and r[0]['b'].get('p_installation_id')==s.get('nvClient') and len(r[0]['b'].get('p_installation_id',''))==32)([x for x in log if x['k']=='device_register'])"
+check "uses the legacy TV-login RPC and /tv-login approval page" "any(r['k']=='qr' and r['b'].get('p_redirect_base_url','').endswith('/tv-login') and len(r['b'].get('p_device_nonce',''))==48 for r in log) and not any(r['k']=='unexpected_device_login' for r in log)"
+check "polls and exchanges the same legacy code and nonce" "(lambda q,p,e: len(q)==1 and len(p)>=1 and len(e)==1 and p[-1]['b'].get('p_code')=='LEGACY123' and p[-1]['b'].get('p_device_nonce')==q[0]['b'].get('p_device_nonce') and e[0]['b'].get('code')=='LEGACY123' and e[0]['b'].get('device_nonce')==q[0]['b'].get('p_device_nonce'))([r for r in log if r['k']=='qr'],[r for r in log if r['k']=='poll'],[r for r in log if r['k']=='exchange'])"
 check "Kids' library and watched came down" "'tt0317219' in shown and lib.get('tt0114709',{}).get('state',{}).get('timesWatched')==1"
 check "Kids' addons" "nadd==1"
 check "the avatar catalogue kept, Sam's picture shown on the picker" "(s.get('nvAvCat') or {}).get('av1')=='animals/av1.png' and 'avatar' in k"
 check "nothing pushed back from a fresh sign-in" "not any(x.startswith('sync_push') or x.startswith('sync_delete') for x in k)"
 # 3. start again: the picker over Home; Left + OK = Sam, new on this device: the loading screen
-ctl "dead=1"
+ctl "dead=1"; ctl "reg_fail=1"
 run sam1 "340:left,380:ok" 1200
+check "device registration failure is non-fatal and is not replayed" "(lambda t: len(t)>=1 and all(b-a>50 for a,b in zip(t,t[1:])))([x['t'] for x in log if x['k']=='device_register']) and s.get('nvClient')"
 check "Sam chosen" "s.get('nvProfile')=='1'"
 check "Sam's library, none of Kids'" "'tt0111161' in shown and 'tt0317219' not in shown"
 check "Sam's progress came down" "lib.get('tt0468569',{}).get('state',{}).get('timeOffset')==600000"
@@ -60,6 +64,7 @@ ctl "dead=0"
 # 5. switching back to a kept profile downloads nothing before Home; the sync follows
 run kids2 "340:right,380:ok" 800
 check "back on Kids from the kept copy" "s.get('nvProfile')=='2' and 'tt0317219' in shown and nadd==1"
+check "device registration keeps the same installation identity across profiles" "(lambda r: len(r)>=1 and all(x['b'].get('p_installation_id')==s.get('nvClient') for x in r))([x for x in log if x['k']=='device_register'])"
 # 5b. Nuvio's app made Kids use Sam's addons: seen in this run, not after another start
 ctl "primary=1"; run primary "340:ok" 900
 check "the primary's addons as soon as Nuvio says so" "s.get('nvProfile')=='2' and nadd==3 and [r['b'] for r in log if r['k']=='addons'][-1]==1"
@@ -87,10 +92,13 @@ PUSHED="[r['b'] for r in log if r['k']=='sync_push_profiles']"
 TYPE="750:down,780:down,810:ok,840:down,870:right,900:right,930:right,960:right,990:ok,1020:down,1050:right,1080:right,1110:ok"
 fresh; ctl "list=1"; run oneprof "100:up,130:right" 800; if grep -q '\[profiles\] open, mode 1' "$O/oneprof.log"; then echo "ok   one profile: the picker still shows on the first sign-in"; else echo "FAIL one profile went straight in"; FAILS=$((FAILS + 1)); fi
 fresh; ctl "list=3"; run addp "100:up,130:right,620:right,650:right,680:right,710:ok,$TYPE" 1500
-check "add: pushed once, the whole list plus the new one" "(lambda P: len(P)==1 and [x['profile_index'] for x in P[0]['p_profiles']]==[1,2,3,4] and P[0]['p_client_max_profiles']==6)($PUSHED)"
+check "add: pushed once, the whole list plus the new one" "(lambda P: len(P)==1 and [x['profile_index'] for x in P[0]['p_profiles']]==[1,2,3,4] and P[0]['p_client_max_profiles']==6 and len(P[0].get('p_origin_client_id',''))==32)($PUSHED)"
 check "add: the rows that were there keep every field" "(lambda p: p['avatar_id']=='av1' and p['profile_background_id']=='bg1' and p['profile_background_url']=='https://example.test/b.png' and p['uses_primary_plugins'] is True and p['name']=='Sam')($PUSHED[0]['p_profiles'][0])"
 check "add: the new profile shares the primary's addons" "(lambda p: p['name']=='Ab' and p['uses_primary_addons'] is True and p['uses_primary_plugins'] is False)($PUSHED[0]['p_profiles'][3])"
 check "add: the picker holds the new profile" "len(s.get('nvProfiles') or [])==4"
+# A write whose response is lost must not be replayed against the fallback address.
+fresh; ctl "list=3"; ctl "fail_push=1"; run writefallback "100:up,130:right,620:right,650:right,680:right,710:ok,$TYPE" 1500
+check "a failed profile write is not replayed against fallback" "sum(1 for r in log if r['k']=='gate_write' and r['b']=='sync_push_profiles')==1 and not any(r['k']=='sync_push_profiles' for r in log)"
 fresh; ctl "list=0"; run adde "100:up,130:right,620:right,650:ok,$TYPE" 1500
 check "add on an account with no saved profile: its first profile goes too" "(lambda P: len(P)==1 and [x['profile_index'] for x in P[0]['p_profiles']]==[1,2])($PUSHED)"
 ctl "list=3"
@@ -109,8 +117,12 @@ check "to Nuvio: its data came back and it synced" "'pull_lib' in k"
 SB_ACCT_ACTION=switch run sw2 "" 300
 check "back to Stremio: its key and library, none of Nuvio's" "not s.get('acctKind') and s.get('authKey')=='fakeauth' and s['user']['_id']=='u1' and 'ttS' in lib and 'tt0111161' not in lib"
 check "back to Stremio: Nuvio stays signed in, its data set aside" "s.get('nvRefresh')=='r1' and s.get('nvProfile')=='1' and 'tt0111161' in $NF['lib']"
+check "Nuvio device remains registered while Stremio is the active account" "any(x['k']=='device_register' and x['b'].get('p_installation_id')==s.get('nvClient') for x in log)"
 check "back to Stremio: Nuvio's server is left alone" "not any(x.startswith('pull') for x in k)"
-SB_ACCT_ACTION=switch run sw3 "" 300; SB_ACCT_ACTION=logout run sw4 "" 300
+# A revoked secondary Nuvio session must be cleared without disturbing the active Stremio account.
+ctl "expire=1"; ctl "refuse=1"; run secondary_lost "" 600; ctl "refuse=0"
+check "revoked secondary Nuvio session is cleared while Stremio stays active" "not s.get('nvRefresh') and s.get('authKey')=='fakeauth' and 'ttS' in shown and not s.get('acctKind')"
+seed2; SB_ACCT_ACTION=switch run sw3 "" 300; SB_ACCT_ACTION=logout run sw4 "" 300 # (both signed in again)
 check "log out of Nuvio: Stremio carries on" "not s.get('acctKind') and s.get('authKey')=='fakeauth' and 'ttS' in lib and not s.get('nvRefresh')"
 SB_ACCT_ACTION=logout run sw5 "" 300
 check "log out of Stremio too: nothing left" "not s.get('authKey') and not lib and not any(f.startswith('stremio') for f in acct)"
@@ -122,4 +134,15 @@ SB_ACCT_ACTION=add run add1 "" 200
 check "add: the Stremio account is set aside" "not s.get('authKey') and 'ttS' in $SF['lib']"
 run add2 "" 200
 check "add left half way: back on Stremio at the next start" "s.get('authKey')=='fakeauth' and 'ttS' in lib and not s.get('acctKind')"
+# 11. a successful empty add-on list is an intentional removal, not a failed manifest fetch
+fresh
+python3 -I - "$D" <<'PY'
+import json,sys
+p=sys.argv[1]+'/state.json'
+item={"transportUrl":"https://old.example/manifest.json","manifest":{"id":"old.addon","name":"Old addon","version":"1.0.0","resources":["stream"],"types":["movie"],"catalogs":[]},"flags":{}}
+json.dump({"guideSeen":"1","whatsNewSeen":"9.9.9","acctKind":"nuvio","nvAccess":"user-token","nvRefresh":"r1","nvExp":"9999999999","nvUser":{"id":"owner-123","email":"fake@example.test"},"nvOwner":"owner-123","nvProfile":"1","addons":[item]},open(p,'w'))
+PY
+ctl "empty_addons=1"
+run emptyaddons "" 700
+check "an explicit empty server list removes the old local addons without legacy fallbacks" "nadd==0 and any(r['k']=='addons' for r in log) and not any(r['k']=='sync_pull_addons' for r in log)"
 echo "fails: $FAILS"; [ $FAILS = 0 ] && echo "APP TEST PASSED"

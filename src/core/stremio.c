@@ -1451,7 +1451,23 @@ void itemlist_clear(ItemList *l) {
     l->n = 0;
   }
 } /* a list that lives in its owner */
-static ItemList *list_from_metas(const cJSON *metas, const char *type, int max) {
+/* the address before "/catalog/": what a Nuvio library row keeps as the title's addon. "" when it does not fit whole */
+static void catalog_addon_base(const char *url, char *out, size_t cap) {
+  const char *end = strstr(url, "/catalog/"), *q = strpbrk(url, "?#");
+  out[0] = 0;
+  if (!end || (q && q < end))
+    return;
+  const char *host = strstr(url, "://");
+  if (!host || host > end)
+    return;
+  host += 3;
+  const char *hostEnd = host + strcspn(host, "/"), *at = memchr(host, '@', (size_t)(hostEnd - host));
+  const char *rest = at ? at + 1 : host; /* (a name and password in the address stay on this device) */
+  int n = snprintf(out, cap, "%.*s%.*s", (int)(host - url), url, (int)(end - rest), rest);
+  if (n < 0 || (size_t)n >= cap)
+    out[0] = 0;
+}
+static ItemList *list_from_metas(const cJSON *metas, const char *type, int max, const char *addonBase) {
   ItemList *l = calloc(1, sizeof *l);
   if (!l)
     return NULL;
@@ -1467,13 +1483,14 @@ static ItemList *list_from_metas(const cJSON *metas, const char *type, int max) 
     if (l->n >= n)
       break;
     sb_fill_item(&l->items[l->n], m, type);
+    copy_str(l->items[l->n].addonBaseUrl, sizeof l->items[l->n].addonBaseUrl, addonBase);
     if (l->items[l->n].id[0])
       l->n++;
   }
   return l;
 }
 typedef struct {
-  char url[ADDON_URL_MAX + 256], type[16], key[ADDON_URL_MAX + 270];
+  char url[ADDON_URL_MAX + 256], type[16], key[ADDON_URL_MAX + 270], base[512];
   int n, nocache, noAnime;
   void (*cb)(ItemList *, int, void *);
   void *ud;
@@ -1502,10 +1519,10 @@ static void on_catalog(int st, const unsigned char *b, size_t len, void *ud) {
   cJSON *j = st == 200 ? net_json(b) : NULL;
   const cJSON *metas = js_arr(j, "metas");
   if (metas && cJSON_GetArraySize(metas) && r->nocache) {
-    ItemList *l = list_from_metas(metas, r->type, r->n); /* a search: no disk copy */
+    ItemList *l = list_from_metas(metas, r->type, r->n, r->base); /* a search: no disk copy */
     r->cb(l, 0, r->ud); /* (NULL: no memory, the request still ends) */
   } else if (metas && cJSON_GetArraySize(metas)) {
-    ItemList *l = list_from_metas(metas, r->type, r->n);
+    ItemList *l = list_from_metas(metas, r->type, r->n, r->base);
     if (!l) { /* no memory: the callback is told with a NULL list, so its row stops waiting */
       if (!r->cachedJson) /* (a kept copy that was delivered stays on screen) */
         r->cb(NULL, 0, r->ud);
@@ -1590,6 +1607,7 @@ static void catalog_url(const char *url, const char *type, int n, int noAnime, v
     return;
   }
   copy_str(r->url, sizeof r->url, url);
+  catalog_addon_base(url, r->base, sizeof r->base);
   copy_str(r->type, sizeof r->type, type);
   /* Older slim lists lack anime metadata. Keep Home's cache and build a separate typed copy as needed. */
   snprintf(r->key, sizeof r->key, "%s:%s", noAnime ? "cat2" : "cat", url);
@@ -1602,7 +1620,7 @@ static void catalog_url(const char *url, const char *type, int n, int noAnime, v
   if (t) {
     cJSON *c = cJSON_Parse((const char *)t);
     if (cJSON_IsArray(c) && cJSON_GetArraySize(c)) {
-      ItemList *kept = list_from_metas(c, type, n);
+      ItemList *kept = list_from_metas(c, type, n, r->base);
       if (kept) {
         r->cachedJson = (char *)t;
         cat_answer(r, kept, 1);
@@ -1650,6 +1668,7 @@ unsigned sb_search_catalog(const char *url, const char *type, int n, int bg, voi
     return 0;
   }
   copy_str(r->url, sizeof r->url, url);
+  catalog_addon_base(url, r->base, sizeof r->base);
   copy_str(r->type, sizeof r->type, type);
   r->n = n;
   r->nocache = 1;
@@ -1663,7 +1682,7 @@ void sb_catalog(const CatalogDef *d, void (*cb)(ItemList *, int, void *), void *
 }
 /* a further page: the extra the catalog is shown with, and skip */
 typedef struct {
-  char type[16];
+  char type[16], base[512];
   int noAnime;
   void (*cb)(ItemList *, int, void *);
   void *ud;
@@ -1677,7 +1696,7 @@ static void on_page(int st, const unsigned char *b, size_t len, void *ud) {
   int more = cJSON_IsBool(hm) ? cJSON_IsTrue(hm) : -1;
   if (st == 200 && !j)
     fprintf(stderr, "[addon] a catalog page that is not JSON\n");
-  ItemList *l = st == 200 || st == 404 ? list_from_metas(metas, r->type, 200) : NULL;
+  ItemList *l = st == 200 || st == 404 ? list_from_metas(metas, r->type, 200, r->base) : NULL;
   if (l && r->noAnime)
     exclude_anime(l);
   r->cb(l, more, r->ud);
@@ -1701,6 +1720,7 @@ void sb_catalog_page(const CatalogDef *d, int skip, void (*cb)(ItemList *, int, 
     return;
   }
   copy_str(r->type, sizeof r->type, d->type);
+  catalog_addon_base(url, r->base, sizeof r->base);
   r->noAnime = d->noAnime;
   r->cb = cb;
   r->ud = ud;
@@ -2130,6 +2150,7 @@ static double meta_age(const char *type, const char *id) {
   int i = meta_slot(type, id);
   return i >= 0 ? app_now() - metaMem[i].at : 0;
 }
+static void lib_meta_enrich(const char *type, const char *id, const cJSON *m);
 static void meta_put(const char *k, cJSON *m, double age) {
   vid_tidy(m);
   metaVer++;
@@ -2161,6 +2182,10 @@ static void meta_put(const char *k, cJSON *m, double age) {
   metaMem[slot].use = ++metaUse;
   metaMem[slot].rev = metaVer;
   metaMem[slot].at = app_now() - age;
+  if (!strncmp(k, "series_", 7))
+    lib_meta_enrich("series", k + 7, m);
+  else if (!strncmp(k, "movie_", 6))
+    lib_meta_enrich("movie", k + 6, m);
 }
 /* ---- who gives a title's details ----
    The addons that describe it, in their order (as the official core picks them), and Cinemeta last for an IMDb id when
@@ -2546,14 +2571,83 @@ static void set_bool(cJSON *o, const char *k, int v) {
   cJSON_DeleteItemFromObjectCaseSensitive(o, k);
   cJSON_AddBoolToObject(o, k, v);
 }
-/* the year as the title's metadata gives it ("2019", "2019–2021"), when that metadata is at hand */
-static void meta_year(const Item *it, char *out, size_t cap) {
+static int label_ok(const char *s) { /* a year or a date: text, not the control bytes some addons send */
+  if (!s || !*s)
+    return 0;
+  for (; *s; s++)
+    if ((unsigned char)*s < 0x20 || *s == 0x7f)
+      return 0;
+  return 1;
+}
+/* the year as the title's page shows it ("2019", "2019–2021"): releaseInfo, else year; "" without that metadata */
+static void meta_year(const cJSON *m, char *out, size_t cap) {
   out[0] = 0;
-  const cJSON *m = sb_meta_cached(it->type, it->id), *y = cJSON_GetObjectItemCaseSensitive(m, "year");
-  if (cJSON_IsString(y) && y->valuestring)
+  const char *rel = js_str(m, "releaseInfo", "");
+  const cJSON *y = cJSON_GetObjectItemCaseSensitive(m, "year");
+  if (label_ok(rel))
+    copy_str(out, cap, rel);
+  else if (cJSON_IsString(y) && label_ok(y->valuestring))
     copy_str(out, cap, y->valuestring);
-  else if (cJSON_IsNumber(y))
+  else if (cJSON_IsNumber(y) && y->valuedouble >= 1800 && y->valuedouble <= 3000)
     snprintf(out, cap, "%d", (int)y->valuedouble);
+}
+/* what Nuvio's library rows also hold of a title (Stremio's records have no such fields and stay as they were): its
+   details, and the addon it was found in (it: may be NULL). Nothing empty replaces what is there. 1 when it changed */
+static int lib_nuvio_details(cJSON *l, const Item *it, const cJSON *m) {
+  if (!acct_is_nuvio())
+    return 0;
+  int changed = 0;
+  const char *d = js_str(m, "description", "");
+  if (!*d && it)
+    d = it->description;
+  if (*d && strcmp(js_str(l, "description", ""), d)) {
+    set_str(l, "description", d);
+    changed = 1;
+  }
+  if (it && it->addonBaseUrl[0] && strcmp(js_str(l, "addonBaseUrl", ""), it->addonBaseUrl)) {
+    set_str(l, "addonBaseUrl", it->addonBaseUrl);
+    changed = 1;
+  }
+  const cJSON *r = cJSON_GetObjectItemCaseSensitive(m, "imdbRating");
+  char *end = NULL;
+  double v = cJSON_IsNumber(r) ? r->valuedouble : cJSON_IsString(r) && r->valuestring ? strtod(r->valuestring, &end) : -1;
+  if ((!end || (end != r->valuestring && !*end)) && v >= 0 && v <= 10 && js_num(l, "imdbRating", -1) != v) {
+    cJSON_DeleteItemFromObjectCaseSensitive(l, "imdbRating");
+    cJSON_AddNumberToObject(l, "imdbRating", v);
+    changed = 1;
+  }
+  cJSON *g = cJSON_CreateArray();
+  const cJSON *x;
+  cJSON_ArrayForEach(x, js_arr(m, "genres"))
+    if (cJSON_IsString(x) && x->valuestring && x->valuestring[0])
+      cJSON_AddItemToArray(g, cJSON_CreateString(x->valuestring));
+  if (cJSON_GetArraySize(g) && !cJSON_Compare(js_arr(l, "genres"), g, 1)) {
+    cJSON_DeleteItemFromObjectCaseSensitive(l, "genres");
+    cJSON_AddItemToObject(l, "genres", g);
+    changed = 1;
+  } else
+    cJSON_Delete(g);
+  return changed;
+}
+/* a saved title's metadata came in (its page was opened): a Nuvio library gains the details its row was without. The
+   title was not changed by the viewer, so its time of change stays */
+static void lib_meta_enrich(const char *type, const char *id, const cJSON *m) {
+  if (!acct_is_nuvio())
+    return;
+  cJSON *l = lib_get(id);
+  if (!l || strcmp(js_str(l, "type", ""), type) || js_bool(l, "temp", 0) || js_bool(l, "removed", 1))
+    return;
+  char yr[96];
+  int changed = lib_nuvio_details(l, NULL, m);
+  meta_year(m, yr, sizeof yr);
+  if (yr[0] && strcmp(js_str(l, "year", ""), yr)) {
+    set_str(l, "year", yr);
+    changed = 1;
+  }
+  if (changed) {
+    store_touch_lazy();
+    nv_push_soon();
+  }
 }
 /* a video's or a channel's own shape, kept so that the entry is known for what it is; the player's items name none */
 static const char *lib_shape(const Item *it) {
@@ -2610,8 +2704,9 @@ void lib_toggle(const Item *it) {
   set_bool(l, "removed", 0);
   set_bool(l, "temp", 0);
   /* what the title page knows wins over what the item had */
-  char yr[32];
-  meta_year(it, yr, sizeof yr);
+  const cJSON *m = sb_meta_cached(it->type, it->id);
+  char yr[96];
+  meta_year(m, yr, sizeof yr);
   set_str(l, "name", it->name[0] ? it->name : js_str(l, "name", ""));
   set_str(l, "type", it->type[0] ? it->type : js_str(l, "type", ""));
   set_str(l, "poster", it->poster[0] ? it->poster : js_str(l, "poster", ""));
@@ -2619,6 +2714,7 @@ void lib_toggle(const Item *it) {
   set_str(l, "background", it->background[0] ? it->background : js_str(l, "background", ""));
   set_str(l, "logo", it->logo[0] ? it->logo : js_str(l, "logo", ""));
   set_str(l, "year", yr[0] ? yr : js_str(l, "year", ""));
+  lib_nuvio_details(l, it, m);
   lib_save(l);
 }
 static void item_from_lib(Item *out, const cJSON *l) {

@@ -2,9 +2,10 @@
    token, the data calls are RPCs under /rest/v1/rpc. The address and key come from the private keys file
    (tools/build.sh), never from the repo.
 
-   Sync rule: Nuvio replaces a profile's whole list on each push, so a sync always pulls first, merges what changed
-   on this TV into what came down, and pushes the merged whole. What came down last time is kept ("nvLibIds",
-   "nvW") so a removal on either side can be told from something the other side has not seen yet. */
+   Sync rule: a sync always pulls a profile's whole lists first and merges what changed on this TV into what came down.
+   The Library sends only its changes back (new titles, new details, removals by name); progress and watched titles go
+   through their own merge calls. What came down last time is kept (<profile>.keys.json) so a removal on either side can
+   be told from something the other side has not seen yet. */
 #include "core/nuvio.h"
 #include "core/stprof.h"
 #include "core/kidslock.h"
@@ -152,7 +153,7 @@ static void on_resp(int st, const unsigned char *b, size_t n, void *ud) {
                              again with the next account's token) */
     return;
   }
-  if ((st == 0 || st == 408 || st >= 500) && !r->fb && nvFallback[0]) {
+  if ((st == 0 || st == 408 || st >= 500) && !r->fb && nvFallback[0] && !once_only(r->path)) {
     r->fb = 1;
     send_req(r);
     return;
@@ -528,8 +529,10 @@ static int nuvio_kept(void) {
 int acct_other_kept(void) {
   return acct_is_nuvio() ? stremio_file() : nuvio_kept();
 }
+static void push_forget(void);
 static void acct_moved(void) {
   syncGen++;
+  push_forget();
   sb_account_moved();
   store_flush();
   lib_invalidate();
@@ -647,6 +650,8 @@ static void on_qr_session(int st, const cJSON *j, void *ud) {
   x->cb(1, NULL, x->ud);
   free(x);
 }
+/* the TV login (docs/nuvio-tv-login.md), not the newer device login: the same code and nonce start it, are polled and
+   are exchanged for the session */
 static void start_session(Box *x) {
   if (!make_nonce()) {
     x->cb(0, "Couldn\xe2\x80\x99t get a sign-in code", x->ud);
@@ -657,8 +662,7 @@ static void start_session(Box *x) {
   tv_login_url(page, sizeof page);
   cJSON *p = cJSON_CreateObject();
   cJSON_AddStringToObject(p, "p_device_nonce", qrNonce);
-  cJSON_AddStringToObject(p, "p_redirect_base_url", nvLinkBase);
-  cJSON_AddStringToObject(p, "p_device_type", "tv");
+  cJSON_AddStringToObject(p, "p_redirect_base_url", page);
   cJSON_AddStringToObject(p, "p_device_name", plat_device_name());
   post("/rest/v1/rpc/start_tv_login_session", p, BEAR_QR, on_qr_session, x);
 }
@@ -873,7 +877,7 @@ static void on_profiles(int st, const cJSON *j, void *ud) {
     cJSON_AddNumberToObject(p, "i", idx);
     cJSON_AddStringToObject(p, "name", nm);
     cJSON_AddNumberToObject(p, "color", hex_color(js_str(row, "avatar_color_hex", NULL)));
-    cJSON_AddBoolToObject(p, "pin", 0);
+    cJSON_AddBoolToObject(p, "pin", js_bool(row, "pin_enabled", 0));
     cJSON_AddBoolToObject(p, "pa", idx != 1 && js_bool(row, "uses_primary_addons", 0));
     const char *aid = js_str(row, "avatar_id", ""), *au = js_str(row, "avatar_url", "");
     if (*aid)
@@ -965,6 +969,7 @@ const char *nv_profile_name(void) {
 static void on_pin(int st, const cJSON *j, void *ud) {
   Box *x = ud;
   int ok = st == 200 && (cJSON_IsTrue(j) || (cJSON_IsArray(j) && cJSON_IsTrue(cJSON_GetArrayItem(j, 0))) ||
+                         js_bool(cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j, "unlocked", 0) ||
                          js_bool(cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j, "valid", 0) ||
                          js_bool(cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j, "verify_profile_pin", 0));
   x->cb(ok, ok ? NULL : st == 200 ? "Wrong PIN" : "Couldn\xe2\x80\x99t check the PIN", x->ud);
@@ -1277,7 +1282,7 @@ static void on_manifest(int st, const unsigned char *b, size_t n, void *ud) {
 static void addons_from_rows(AddReq *r, const cJSON *j) {
   /* in Nuvio's order (sort_order / position), each address as a manifest's; switched off in Nuvio: left out */
   const cJSON *rows[ADDONS_MAX];
-  int k = 0;
+  int k = 0, whole = 1;
   const cJSON *row;
   int force = addonsForce;
   addonsForce = 0;
@@ -1285,7 +1290,9 @@ static void addons_from_rows(AddReq *r, const cJSON *j) {
   cJSON_ArrayForEach(row, j) {
     const char *u = js_str(row, "url", js_str(row, "base_url", NULL));
     const cJSON *en = cJSON_GetObjectItemCaseSensitive(row, "enabled");
-    if (k < ADDONS_MAX && u && *u && !cJSON_IsFalse(en))
+    if (!u || !*u)
+      whole = 0;
+    else if (k < ADDONS_MAX && !cJSON_IsFalse(en))
       rows[k++] = row;
   }
   for (int a = 1; a < k; a++) {
@@ -1321,15 +1328,25 @@ static void addons_from_rows(AddReq *r, const cJSON *j) {
     if (dup)
       free(url);
     else {
-      const char *dn = js_str(rows[i], "display_name", js_str(rows[i], "custom_name", js_str(rows[i], "alias", "")));
+      static const char *const nk[4] = { "display_name", "custom_name", "alias", "name" };
+      const char *dn = "";
+      for (int c = 0; c < 4 && !*dn; c++)
+        dn = js_str(rows[i], nk[c], "");
       snprintf(r->names[r->n], 96, "%s", dn);
       r->urls[r->n++] = url;
     }
   }
-  if (!r->n) {
-    add_end(r, 0);
+  if (!r->n) { /* every addon removed, or switched off, in Nuvio: none here either. (Rows without an address: a fault) */
+    int had = cJSON_GetArraySize(sb_addons_account()), ch = 0;
+    addonsRetries = 0;
+    addonsRetryAt = 0;
+    if (whole && had && r->gen == syncGen && r->whose == addon_profile()) {
+      ch = store_set_node("addons", cJSON_CreateArray());
+      fprintf(stderr, "[nuvio] addons: %d -> 0 (none in the account)\n", had);
+    }
+    add_end(r, ch);
     return;
-  } /* an empty answer never wipes the list here */
+  }
   /* a manifest younger than a day is not asked for again: a start costs one small query, not one per addon */
   for (int i = 0; i < r->n; i++) {
     cJSON *e = old_entry(r->urls[i]);
@@ -1349,33 +1366,14 @@ static void addons_from_rows(AddReq *r, const cJSON *j) {
       net_get_bg(r->urls[i], 15000, on_manifest, o);
     }
 }
-static void on_addons_rpc(int st, const cJSON *j, void *ud) {
+static void on_addons(int st, const cJSON *j, void *ud) {
   AddReq *r = ud;
   if (st == 200 && cJSON_IsArray(j))
     addons_from_rows(r, j);
   else
     add_end(r, 0);
 }
-static void on_addons_tv(int st, const cJSON *j, void *ud) {
-  AddReq *r = ud;
-  if (st == 200 && cJSON_IsArray(j) && cJSON_GetArraySize(j)) {
-    addons_from_rows(r, j);
-    return;
-  }
-  cJSON *p = cJSON_CreateObject();
-  cJSON_AddNumberToObject(p, "p_profile_id", addon_profile());
-  rpc("sync_pull_addons", p, on_addons_rpc, r);
-}
-static void on_addons(int st, const cJSON *j, void *ud) {
-  AddReq *r = ud;
-  if (st == 200 && cJSON_IsArray(j) && cJSON_GetArraySize(j)) {
-    addons_from_rows(r, j);
-    return;
-  }
-  char q[300];
-  snprintf(q, sizeof q, "owner_id=eq.%s&select=*&order=position.asc", store_get("nvOwner", ""));
-  table_get("tv_addons", q, on_addons_tv, r);
-}
+
 /* the profile's saved keys (Nuvio's own apps keep them per profile): its TMDB key turns on the recommendations without
    anyone typing one. Only a few names come back: the rows hold other services' keys too, which are left alone */
 static int credsAsked; /* Settings > Keys asked for the account's key: say when none comes */
@@ -1385,7 +1383,8 @@ static void creds_forget(void) { /* another profile, or none: its keys are asked
   credsAsked = 0;
 }
 static void on_creds(int st, const cJSON *j, void *ud) {
-  (void)ud;
+  if ((int)(intptr_t)ud != syncGen)
+    return; /* (the keys of the profile that was in use) */
   int asked = credsAsked;
   credsAsked = 0;
   if (st != 200 || !cJSON_IsArray(j)) {
@@ -1502,13 +1501,14 @@ void nv_sync_addons(void (*cb)(int, void *), void *ud) {
    Pulled here (bodies copied, not parsed), the device library copied a few titles a frame, the rest on a thread:
    parsing, merging and building what goes back. The results come back a few titles a frame. No frame pays for it. */
 enum { J_PULL, J_SNAP, J_MERGE, J_APPLY };
+enum { LIB_PAGES = 12, WAT_PAGES = 12, PULLS_MAX = LIB_PAGES + 1 + WAT_PAGES }; /* 500 titles and 900 rows a page */
 typedef struct Job {
   void (*cb)(int, void *);
   void *ud;
   int phase, stage, off, page, gen, profile, libCapped, watCapped, changed, restarts, at, orphan;
   int unread; /* a pulled page could not be parsed: nothing merged, nothing pushed */
-  char *bodies[24];
-  int kind[24], nb;
+  char *bodies[PULLS_MAX];
+  int kind[PULLS_MAX], nb;
   cJSON *snap, *walk;
   unsigned libV;
   double startMs, last;
@@ -1524,14 +1524,32 @@ static void (*pendCb)(int, void *);
 static void *pendUd;
 static Uint32 syncT;
 static double pushAt, lastSyncDone;
+static int pushOut, pushGen; /* the pushes still out, and whose (syncGen) */
+static int syncFails;
+static void push_forget(void) { /* what was to be sent belongs to the account, or the profile, that is left */
+  pushAt = 0;
+  syncFails = 0;
+}
+/* the next sync waits for the last one's pushes, or it would read what they are changing */
+static int pushes_out(void) {
+  return pushOut > 0 && pushGen == syncGen;
+}
+/* a sync or a push that failed: again in a minute, then in 2, 4, 8 and every 15 */
+static void sync_retry(void) {
+  double wait = syncFails < 4 ? 60.0 * (1 << syncFails) : 900.0;
+  syncFails++;
+  if (nv_signed_in())
+    pushAt = SDL_GetTicks() / 1000.0 + wait;
+}
 static int fillDirty;
 static double fillAt;
 unsigned nv_lib_sync_age(void) {
   return syncT ? SDL_GetTicks() - syncT : 0xffffffffu;
 }
 void nv_push_soon(void) {
-  if (nv_signed_in() && !pushAt)
-    pushAt = SDL_GetTicks() / 1000.0 + 5;
+  double at = SDL_GetTicks() / 1000.0 + 5;
+  if (acct_is_nuvio() && nv_signed_in() && (!pushAt || pushAt > at))
+    pushAt = at;
 }
 static void job_free(Job *j) {
   for (int i = 0; i < j->nb; i++)
@@ -1549,6 +1567,8 @@ static void job_end(Job *j, int ok) {
   void (*cb)(int, void *) = j->cb;
   void *ud = j->ud;
   int ch = ok && j->changed;
+  if (!ok && j->gen == syncGen)
+    sync_retry();
   J = NULL;
   job_free(j);
   lastSyncDone = SDL_GetTicks() / 1000.0;
@@ -1576,7 +1596,7 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
     job_end(j, 0);
     return;
   }
-  if (st != 200 || !b || !n || *b != '[' || j->nb == 24) {
+  if (st != 200 || !b || !n || *b != '[' || j->nb == PULLS_MAX) {
     fprintf(stderr, "[nuvio] sync stopped at stage %d (HTTP %d)\n", j->stage, st);
     job_end(j, 0);
     return;
@@ -1593,7 +1613,7 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
   int rows = count_rows(c);
   if (j->stage == 0) {
     if (rows >= 500) {
-      if (j->off < 4500) {
+      if (j->off < (LIB_PAGES - 1) * 500) {
         j->off += 500;
         job_step(j);
         return;
@@ -1606,7 +1626,7 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
     j->page = 1;
   } else {
     if (rows >= 900) {
-      if (j->page < 10) {
+      if (j->page < WAT_PAGES) {
         j->page++;
         job_step(j);
         return;
@@ -1704,11 +1724,18 @@ static void *merge_thread(void *a) {
   return NULL;
 }
 void nv_sync_library(void (*cb)(int, void *), void *ud) {
-  if (!nv_signed_in() || !nv_profile_current()) {
+  if (!acct_is_nuvio() || !nv_signed_in() || !nv_profile_current()) {
     if (cb)
       cb(0, ud);
     return;
   }
+  if (pushes_out() && !J) {
+    if (!pushAt)
+      pushAt = SDL_GetTicks() / 1000.0 + 5;
+    if (cb)
+      cb(0, ud);
+    return;
+  } /* the last one's pushes are still out */
   if (J && J->gen == syncGen) {
     if (cb)
       cb(0, ud);
@@ -1789,12 +1816,15 @@ typedef struct {
 static void pushes_settle(Pushes *p) {
   if (--p->left > 0)
     return;
-  if (p->failed)
+  if (p->failed) {
     fprintf(stderr, "[nuvio] a push was not taken: the next sync starts from the previous one\n");
-  else if (p->gen == syncGen && atof(store_get("nvLastSync", "0")) < p->start) { /* (a later sync may have ended) */
+    if (p->gen == syncGen)
+      sync_retry();
+  } else if (p->gen == syncGen && atof(store_get("nvLastSync", "0")) < p->start) { /* (a later sync may have ended) */
     char t[32];
     snprintf(t, sizeof t, "%.0f", p->start);
     store_set("nvLastSync", t);
+    syncFails = 0;
   }
   free(p);
 }
@@ -1802,15 +1832,24 @@ static void on_pushed(int st, const unsigned char *b, size_t n, void *ud) {
   (void)b;
   (void)n;
   Pushes *p = ud;
-  if (st < 200 || st >= 300)
+  if (p->gen == pushGen)
+    pushOut--;
+  if (st < 200 || st >= 300) {
+    fprintf(stderr, "[nuvio] a push answered HTTP %d\n", st);
     p->failed = 1;
+  }
   pushes_settle(p);
 }
 static void send_body(const char *fn, char **body, int n, const char *what, Pushes *p) {
   if (!*body)
     return;
-  if (p)
+  if (p) {
     p->left++;
+    if (pushGen != p->gen)
+      pushOut = 0;
+    pushGen = p->gen;
+    pushOut++;
+  }
   rpc_body(fn, *body, p ? on_pushed : NULL, p);
   *body = NULL;
   if (n)
@@ -1886,14 +1925,17 @@ static void job_tick(Job *j) {
   if (j->at < o->nChanged)
     return;
   if (o->refusedShrink)
-    fprintf(stderr, "[nuvio] library push refused: it would have emptied most of the list\n");
+    fprintf(stderr, "[nuvio] library changes held back: they would have emptied most of the list\n");
   Pushes *ps = calloc(1, sizeof *ps);
   if (ps) {
     ps->left = 1; /* (held until every push is sent: one answered at once does not settle them) */
     ps->gen = j->gen;
     ps->start = j->startMs;
   }
-  send_body("sync_push_library", &o->pushLib, o->nLib, "library", ps);
+  for (int i = 0; i < o->nPushLib; i++)
+    send_body("sync_push_library_items", &o->pushLib[i], i ? 0 : o->nLib, "library", ps);
+  for (int i = 0; i < o->nDelLib; i++)
+    send_body("sync_delete_library_items", &o->delLib[i], i ? 0 : o->nLibDel, "library removals", ps);
   send_body("sync_delete_watch_progress", &o->delProg, 0, "", ps);
   send_body("sync_push_watch_progress", &o->pushProg, o->nProg, "progress", ps);
   send_body("sync_delete_watched_items", &o->delW, 0, "", ps);
@@ -1914,7 +1956,7 @@ void nv_tick(void) {
   double now = SDL_GetTicks() / 1000.0;
   if (J)
     job_tick(J);
-  if (pushAt > 0 && now >= pushAt && !J && (!player_open() || now - lastSyncDone >= 180)) {
+  if (pushAt > 0 && now >= pushAt && !J && !pushes_out() && (!player_open() || now - lastSyncDone >= 180)) {
     pushAt = 0;
     nv_sync_library(NULL, NULL);
   } /* (during a film at most every 3 minutes; stopping sends it at once) */

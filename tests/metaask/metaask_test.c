@@ -32,6 +32,8 @@ void store_set(const char *key, const char *value) {
 unsigned store_serial(void) {
   return 1;
 }
+void store_touch_lazy(void) {}
+void nv_push_soon(void) {}
 int anime_addon_is_local(const cJSON *ad) {
   (void)ad;
   return 0;

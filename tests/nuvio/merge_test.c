@@ -76,7 +76,7 @@ static void t_pull_new_title(void) {
   CHECK(l && !js_bool(l, "removed", 1), "a saved title comes down visible");
   CHECK(has_changed(&o, "tt1"), "and is reported");
   CHECK(!strcmp(js_str(l, "poster", ""), "p"), "with its poster");
-  CHECK(o.pushLib == NULL, "nothing to send back");
+  CHECK(!o.nPushLib && !o.nDelLib, "nothing to send back");
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(rl);
@@ -92,7 +92,9 @@ static void t_removed_here_stays(void) {
   NmOut o;
   nm_merge(&in, &o);
   CHECK(js_bool(cJSON_GetObjectItem(lib, "tt1"), "removed", 0), "removed on the TV stays removed");
-  CHECK(!o.pushLib || !strstr(o.pushLib, "tt1"), "and the push drops it");
+  CHECK(!o.nPushLib, "nothing to save there");
+  CHECK(o.nDelLib == 1 && strstr(o.delLib[0], "\"tt1\"") && strstr(o.delLib[0], "\"movie\""), "it is removed there by name");
+  CHECK(o.nDelLib && strstr(o.delLib[0], "\"p_origin_client_id\":\"c1\""), "and the request says which device asks");
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(rl);
@@ -104,11 +106,11 @@ static void t_unconfirmed_save(void) {
   NmIn in = base(lib, empty, empty, empty);
   NmOut first, next;
   nm_merge(&in, &first);
-  CHECK(first.pushLib && strstr(first.pushLib, "tt1"), "send the local addition");
+  CHECK(first.nPushLib && strstr(first.pushLib[0], "tt1"), "send the local addition");
   in.prevIds = first.libIds; /* push failed or the next pull still has the old list */
   nm_merge(&in, &next);
   CHECK(!js_bool(cJSON_GetObjectItem(lib, "tt1"), "removed", 1), "unconfirmed save stays saved");
-  CHECK(next.pushLib && strstr(next.pushLib, "tt1"), "retry the addition");
+  CHECK(next.nPushLib && strstr(next.pushLib[0], "tt1"), "retry the addition");
   nm_out_free(&next);
   nm_out_free(&first);
   cJSON_Delete(lib);
@@ -126,7 +128,7 @@ static void t_remove_before_confirmation(void) {
   in.rLib = remote;
   nm_merge(&in, &next);
   CHECK(js_bool(cJSON_GetObjectItem(lib, "tt1"), "removed", 0), "remove before upload confirmation wins");
-  CHECK(next.pushLib && !next.nLib, "propagate local removal");
+  CHECK(next.nDelLib == 1 && !next.nLib, "propagate local removal");
   nm_out_free(&next);
   nm_out_free(&first);
   cJSON_Delete(remote);
@@ -178,7 +180,7 @@ static void t_shrink_refused(void) {
   in.prevIds = ids;
   NmOut o;
   nm_merge(&in, &o);
-  CHECK(o.refusedShrink && !o.pushLib, "a push that empties most of the list is not sent");
+  CHECK(o.refusedShrink && !o.nPushLib && !o.nDelLib, "a push that empties most of the list is not sent");
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(rl);
@@ -192,7 +194,7 @@ static void t_capped_no_push(void) {
   in.libCapped = 1;
   NmOut o;
   nm_merge(&in, &o);
-  CHECK(!o.pushLib, "a partly fetched library is never pushed");
+  CHECK(!o.nPushLib && !o.nDelLib, "a partly fetched library is never pushed");
   CHECK(!js_bool(cJSON_GetObjectItem(lib, "tt9"), "removed", 0), "nor anything inferred from it");
   nm_out_free(&o);
   cJSON_Delete(lib);
@@ -351,6 +353,145 @@ static void t_watched_push_failed(void) {
   cJSON_Delete(lib);
   cJSON_Delete(e);
 }
+/* a removal here whose request failed: the next sync asks again instead of bringing the title back */
+static void t_removal_retried(void) {
+  cJSON *lib = obj_with(item("tt1", "movie", 1, NEW, OLD, 0, 0, "")), *e = J("[]"), *ids = J("[\"tt1\"]"),
+        *rl = J("[{\"content_id\":\"tt1\",\"content_type\":\"movie\"}]");
+  NmIn in = base(lib, rl, e, e);
+  in.prevIds = in.prevLocalIds = ids;
+  NmOut first, next;
+  nm_merge(&in, &first);
+  CHECK(first.nLibDel == 1, "the removal is sent");
+  in.prevIds = first.libIds;
+  in.prevLocalIds = first.libLocalIds;
+  nm_merge(&in, &next);
+  CHECK(js_bool(cJSON_GetObjectItem(lib, "tt1"), "removed", 0) && next.nLibDel == 1, "and sent again while it is there");
+  nm_out_free(&first);
+  nm_out_free(&next);
+  cJSON_Delete(lib);
+  cJSON_Delete(rl);
+  cJSON_Delete(e);
+  cJSON_Delete(ids);
+}
+static void t_unwatched_retried(void) {
+  cJSON *lib = obj_with(item("tt1", "movie", 0, NEW, OLD, 0, 0, "")), *e = J("[]"), *keys = J("[\"tt1\"]"),
+        *rl = J("[{\"content_id\":\"tt1\",\"content_type\":\"movie\"}]"),
+        *rw = J("[{\"content_id\":\"tt1\",\"content_type\":\"movie\",\"watched_at\":1}]");
+  NmIn in = base(lib, rl, e, rw);
+  in.prevW = keys;
+  NmOut first, next;
+  nm_merge(&in, &first);
+  CHECK(first.delW && strstr(first.delW, "p_origin_client_id"), "unwatched here goes there");
+  in.prevW = first.wKeys;
+  nm_merge(&in, &next);
+  CHECK(next.delW && !js_num(cJSON_GetObjectItem(cJSON_GetObjectItem(lib, "tt1"), "state"), "timesWatched", 0),
+        "asked again after a failure, not marked watched here");
+  nm_out_free(&first);
+  nm_out_free(&next);
+  cJSON_Delete(lib);
+  cJSON_Delete(rl);
+  cJSON_Delete(rw);
+  cJSON_Delete(e);
+  cJSON_Delete(keys);
+}
+static void t_watched_capped(void) {
+  cJSON *lib = cJSON_CreateObject(), *e = J("[]"), *old = J("[\"tt-old|1|2\"]");
+  NmIn in = base(lib, e, e, e);
+  in.prevW = old;
+  in.watCapped = 1;
+  NmOut o;
+  nm_merge(&in, &o);
+  CHECK(cJSON_GetArraySize(o.wKeys) == 1 && !strcmp(cJSON_GetArrayItem(o.wKeys, 0)->valuestring, "tt-old|1|2"),
+        "a partial watched pull keeps the last whole list");
+  CHECK(!o.pushW && !o.delW, "and nothing is sent from it");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(e);
+  cJSON_Delete(old);
+}
+static int count_in(char *const *bodies, int n, const char *key) { /* the rows of all bodies, -1 when one is too big */
+  int all = 0;
+  for (int i = 0; i < n; i++) {
+    cJSON *b = J(bodies[i]);
+    int k = cJSON_GetArraySize(js_arr(b, key));
+    all = all < 0 || k > NM_LIB_BATCH || strcmp(js_str(b, "p_origin_client_id", ""), "c1") ? -1 : all + k;
+    cJSON_Delete(b);
+  }
+  return all;
+}
+static void t_library_batches(void) {
+  cJSON *lib = cJSON_CreateObject(), *e = J("[]"), *remote = cJSON_CreateArray();
+  for (int i = 0; i < 1001; i++) {
+    char id[32];
+    snprintf(id, sizeof id, "add-%d", i);
+    cJSON_AddItemToObject(lib, id, item(id, "movie", 0, OLD, OLD, 0, 0, ""));
+  }
+  for (int i = 0; i < 1200; i++) {
+    char id[32], row[160];
+    snprintf(id, sizeof id, "both-%d", i);
+    snprintf(row, sizeof row, "{\"content_id\":\"%s\",\"content_type\":\"movie\"}", id);
+    cJSON_AddItemToArray(remote, J(row));
+    cJSON_AddItemToObject(lib, id, item(id, "movie", i >= 600, i >= 600 ? NEW : OLD, OLD, 0, 0, ""));
+  }
+  cJSON *ids = cJSON_CreateArray();
+  for (int i = 0; i < 1200; i++) {
+    char id[32];
+    snprintf(id, sizeof id, "both-%d", i);
+    cJSON_AddItemToArray(ids, cJSON_CreateString(id));
+  }
+  NmIn in = base(lib, remote, e, e);
+  in.prevIds = ids;
+  NmOut o;
+  nm_merge(&in, &o);
+  CHECK(o.nPushLib == 3 && count_in(o.pushLib, o.nPushLib, "p_items") == 1001,
+        "only the new titles go up, 500 a request, each with the device's id");
+  CHECK(o.nDelLib == 2 && o.nLibDel == 600 && count_in(o.delLib, o.nDelLib, "p_keys") == 600,
+        "the removals too, and never the rows that are the same on both sides");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(remote);
+  cJSON_Delete(ids);
+  cJSON_Delete(e);
+}
+static cJSON *detailed(const char *id) {
+  cJSON *l = item(id, "movie", 0, OLD, OLD, 0, 0, "");
+  cJSON_AddStringToObject(l, "description", "Ours");
+  cJSON_DeleteItemFromObject(l, "year");
+  cJSON_AddStringToObject(l, "year", "2026");
+  cJSON_AddNumberToObject(l, "imdbRating", 9.2);
+  cJSON_AddItemToObject(l, "genres", J("[\"Action\",\"Thriller\"]"));
+  cJSON_AddStringToObject(l, "addonBaseUrl", "https://a.example");
+  return l;
+}
+static void t_library_details(void) { /* an empty or broken detail there is filled from here; a good one stays */
+  cJSON *lib = obj_with(detailed("tt1")), *e = J("[]"),
+        *remote = J("[{\"content_id\":\"tt1\",\"content_type\":\"movie\",\"name\":\"T\",\"description\":\"\","
+                    "\"release_info\":\"\\u0003\\u0001\\u00FA\",\"imdb_rating\":null,\"genres\":[],"
+                    "\"addon_base_url\":null,\"added_at\":1700000000000}]");
+  NmIn in = base(lib, remote, e, e);
+  NmOut o;
+  nm_merge(&in, &o);
+  CHECK(o.nLib == 1, "a row without its details is sent");
+  cJSON *b = o.nPushLib ? J(o.pushLib[0]) : NULL;
+  const cJSON *r = cJSON_GetArrayItem(js_arr(b, "p_items"), 0);
+  CHECK(!strcmp(js_str(r, "description", ""), "Ours") && !strcmp(js_str(r, "release_info", ""), "2026") &&
+            js_num(r, "imdb_rating", 0) == 9.2 && cJSON_GetArraySize(js_arr(r, "genres")) == 2 &&
+            !strcmp(js_str(r, "addon_base_url", ""), "https://a.example"),
+        "with every detail known here");
+  CHECK(js_num(r, "added_at", 0) == 1700000000000., "and the time it was saved there");
+  cJSON_Delete(b);
+  nm_out_free(&o);
+  cJSON_Delete(remote);
+  remote = J("[{\"content_id\":\"tt1\",\"content_type\":\"movie\",\"name\":\"T\",\"description\":\"Theirs\","
+             "\"release_info\":\"2021\",\"imdb_rating\":8.1,\"genres\":[\"Drama\"],\"addon_base_url\":\"https://b.example\"}]");
+  in = base(lib, remote, e, e);
+  nm_merge(&in, &o);
+  CHECK(!o.nPushLib, "a complete row is left as it is");
+  nm_out_free(&o);
+  cJSON_Delete(remote);
+  cJSON_Delete(lib);
+  cJSON_Delete(e);
+}
 static void t_big(void) { /* linear: 20000 rows against a library of 20000 */
   cJSON *lib = cJSON_CreateObject(), *rl = cJSON_CreateArray(), *e = J("[]");
   for (int i = 0; i < 20000; i++) {
@@ -488,6 +629,11 @@ int main(void) {
   t_watched();
   t_watched_up();
   t_watched_push_failed();
+  t_removal_retried();
+  t_unwatched_retried();
+  t_watched_capped();
+  t_library_batches();
+  t_library_details();
   t_big();
   t_absurd();
   t_pages();
