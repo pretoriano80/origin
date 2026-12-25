@@ -936,8 +936,18 @@ static void my_list_items(ItemList *out, int series, int movies, int anime, int 
   }
   if (n) {
     qsort(pk, (size_t)n, sizeof pk[0], cw_cmp);
-    if (n > max)
-      n = max;
+    LibGroups *g = lib_groups_new(n);
+    unsigned char *had = calloc((size_t)n, 1);
+    int m = 0;
+    for (int i = 0; i < n && m < max; i++) { /* a title saved under two catalogues' ids: once, the newest of them */
+      int k = had ? lib_group(g, js_str(pk[i].it, "type", ""), js_str(pk[i].it, "_id", "")) : -1;
+      if (k >= 0 && had[k]++)
+        continue;
+      pk[m++] = pk[i];
+    }
+    n = m;
+    free(had);
+    lib_groups_free(g);
     ItemList l = { calloc((size_t)n, sizeof(Item)), 0, 0 };
     for (int i = 0; i < n && l.items; i++) {
       Item *o = &l.items[l.n++];

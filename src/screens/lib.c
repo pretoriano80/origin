@@ -26,7 +26,8 @@
 
 #define CHANNELS 6
 #define NF 7
-#define NB (NF + 1) /* the categories, then the sort */
+#define NB (NF + 2) /* the categories, then the type, then the sort */
+#define TYB NF /* the type: All, Movies or Shows, with the filters that are not a type themselves */
 #define COLS 5
 #define REM_MAX 200 /* the most titles the grid looks through to find the one just taken out (its fade) */
 #define LW 300.0f /* the posters */
@@ -38,6 +39,9 @@
 #define RAIL_Y 212.0f
 #define PILL_H 60.0f /* as the top bar's */
 static const char *F_LB[NF] = { "All", "Movies", "Shows", "In progress", "Watched", "Not watched", "TV Channels" };
+static const char *T_KEY[3] = { "all", "movie", "series" };
+static const char *T_LB[3] = { "All", "Movies", "Shows" };
+static const char *T_IC[3] = { "lib_all", "lib_movie", "lib_series" };
 static const char *S_KEY[4] = { "added", "watched", "az", "year" };
 static const char *S_LB[4] = { "Recently added", "Recently watched", "A\xe2\x80\x93Z", "Newest" };
 
@@ -46,6 +50,8 @@ typedef struct {
   int year, cw, done, caught; /* caught: a series still going, every aired episode seen (with Continue) */
   int going, hist; /* going: In progress (part played, caught up, or a series begun and not seen to its end); hist:
                       played but never saved, shown only under In progress and Watched */
+  int off, group; /* off: dismissed from Continue Watching, so not In progress either; group: the title it is, the same
+                     for one saved under two catalogues' ids (-1: its own) */
   double added, seen;
   float pct, left;
   char poster[512];
@@ -82,7 +88,7 @@ static struct {
   float lw[NB];
   char lbl[NB][96], cnt[NF][12];
   Tween bx[NB], la[NB], bw[NB]; /* bw: each button's width, gliding as it opens into a pill with its name */
-  Pill pc, ps, pf;
+  Pill pc, ps, pf, pt;
   Timer1 press;
   Nudge nudge;
   int laid;
@@ -155,6 +161,9 @@ static void load(void) {
   if (!cap)
     return;
   L.all = calloc(cap, sizeof *L.all);
+  if (!L.all)
+    return;
+  LibGroups *groups = lib_groups_new(cap);
   const cJSON *x;
   cJSON_ArrayForEach(x, lib) {
     if (!js_str(x, "name", "")[0] || iptv_hidden(js_str(x, "_id", "")))
@@ -204,19 +213,33 @@ static void load(void) {
     /* a series between two episodes is in progress too (it was filed under Not watched) */
     o->going = !o->done && (o->cw || o->caught || begun || (movie && playing(st)));
     o->hist = hist;
+    o->off = o->going && lib_cw_dismissed(x);
+
     if (hist && !o->done && !o->going) {
       L.nall--; /* (a film played to its very end without being marked: as Continue Watching, not shown) */
       continue;
     }
+    o->group = lib_group(groups, it->type, it->id);
     sb_poster_of(it, o->poster, sizeof o->poster);
   }
+  lib_groups_free(groups);
 }
+static int type_key(void) {
+  const char *s = store_get("libType", "all");
+  for (int i = 0; i < 3; i++)
+    if (!strcmp(s, T_KEY[i]))
+      return i;
+  return 0;
+}
+static int g_ty; /* the type chosen (the Movies, Shows and TV Channels filters say theirs themselves) */
 static int pass(const LibIt *o, int f) {
   int tv = card_is_channel(&o->it) && !o->it.video; /* (a video site's channel goes with the videos) */
   if (f == CHANNELS || tv)
     return f == CHANNELS && tv;
   if (o->hist && f != 3 && f != 4)
     return 0; /* played, never saved: My List itself is what was saved */
+  if (g_ty && f != 1 && f != 2 && strcmp(o->it.type, T_KEY[g_ty]))
+    return 0;
   switch (f) {
   case 0:
     return 1;
@@ -225,12 +248,30 @@ static int pass(const LibIt *o, int f) {
   case 2:
     return !strcmp(o->it.type, "series");
   case 3:
-    return o->going;
+    return o->going && !o->off;
   case 4:
     return o->done;
   default:
-    return !o->done && !o->going;
+    return !o->done && !o->caught; /* (one begun and not finished is here too, as well as In progress) */
   }
+}
+/* the titles of a filter into out, each once: one saved under two catalogues' ids shows the entry added last */
+static int filtered(int f, int *out, int *best) {
+  int n = 0;
+  for (int i = 0; best && i < L.nall; i++)
+    best[i] = -1;
+  for (int j = 0; j < L.nall; j++) {
+    if (!pass(&L.all[j], f))
+      continue;
+    int g = L.all[j].group;
+    if (!best || g < 0 || g >= L.nall || best[g] < 0) {
+      if (best && g >= 0 && g < L.nall)
+        best[g] = n;
+      out[n++] = j;
+    } else if (L.all[j].added > L.all[out[best[g]]].added)
+      out[best[g]] = j;
+  }
+  return n;
 }
 static int sort_key(void) {
   const char *s = store_get("libSort", "added");
@@ -253,31 +294,35 @@ static int cmp(const void *a, const void *b) {
   return d > 0 ? 1 : d < 0 ? -1 : 0;
 }
 static void head_want(void);
-static void render(void) {
+static void render_list(int rise) {
   free(L.items);
   L.items = NULL;
   L.n = 0;
   g_sk = sort_key();
+  g_ty = type_key();
+  size_t cap = (size_t)(L.nall ? L.nall : 1);
+  int *tmp = malloc(cap * sizeof *tmp), *best = malloc(cap * sizeof *best), m = 0;
   for (int t = 0; t < NF; t++) {
-    L.counts[t] = 0;
-    for (int j = 0; j < L.nall; j++)
-      if (pass(&L.all[j], t))
-        L.counts[t]++;
+    L.counts[t] = tmp ? filtered(t, tmp, best) : 0;
     snprintf(L.cnt[t], sizeof L.cnt[t], "%d", L.counts[t]);
   }
-  int *tmp = malloc((L.nall ? L.nall : 1) * sizeof *tmp), m = 0;
-  for (int j = 0; j < L.nall; j++)
-    if (pass(&L.all[j], L.tab))
-      tmp[m++] = j;
-  qsort(tmp, m, sizeof *tmp, cmp);
+  if (tmp)
+    m = filtered(L.tab, tmp, best);
+  free(best);
+  if (m)
+    qsort(tmp, (size_t)m, sizeof *tmp, cmp);
   L.n = m; /* (every one: the watch history can run past a few hundred; only the rows in view are drawn) */
   L.items = tmp;
   if (L.idx > L.n - 1)
     L.idx = L.n ? L.n - 1 : 0;
-  timer_start(&L.gridIn, 0.3f + 0.12f);
+  if (rise)
+    timer_start(&L.gridIn, 0.3f + 0.12f);
   /* (the pill row keeps its motion: a filter applied on the move must not snap it) */ /* a new filter or order: the
                                                                                           cards rise into place one
                                                                                           column after another */
+}
+static void render(void) {
+  render_list(1);
 }
 static const LibIt *at(int i) {
   return i >= 0 && i < L.n ? &L.all[L.items[i]] : NULL;
@@ -290,11 +335,11 @@ static void rail_labels(void) {
       snprintf(L.lbl[i], sizeof L.lbl[i], "%s", T(F_LB[i]));
       L.lw[i] = 28 + text_width(L.lbl[i], 26, 500, 0) + 10 + text_width(L.cnt[i], 26, 500, 0) + 28;
     } else {
-      snprintf(L.lbl[i], sizeof L.lbl[i], "%s", T(S_LB[sort_key()]));
+      snprintf(L.lbl[i], sizeof L.lbl[i], "%s", T(i == TYB ? T_LB[type_key()] : S_LB[sort_key()]));
       L.lw[i] = 24 + 30 + 10 + text_width(L.lbl[i], 26, 500, 0) + 28;
     }
-  } /* (the sort: its icon, then the order in words) */
-  float room = SB_W - 2 * RAIL_X - L.lw[NF] - NF * 16, total = 0;
+  } /* (the type and the sort: an icon, then the choice in words) */
+  float room = SB_W - 2 * RAIL_X - L.lw[TYB] - L.lw[NB - 1] - (NB - 1) * 16, total = 0;
   for (int i = 0; i < NF; i++)
     total += L.lw[i];
   if (total > room && room > 0)
@@ -317,6 +362,8 @@ static void rail_paint(int snap) {
     float w = btn_w(i);
     if (i == NB - 1)
       x = SB_W - 2 * RAIL_X - w; /* the order sits apart at the far end: it sorts, it does not filter */
+    else if (i == TYB)
+      x = SB_W - 2 * RAIL_X - L.lw[NB - 1] - 16 - w; /* the type sits just before it */
     px[i] = x;
     pw[i] = w;
     if (snap || !L.laid) {
@@ -340,6 +387,10 @@ static void rail_paint(int snap) {
     pill_to(&L.ps, px[NB - 1], RAIL_Y, pw[NB - 1], PILL_H);
   else
     pill_hide(&L.ps);
+  if (fi != TYB)
+    pill_to(&L.pt, px[TYB], RAIL_Y, pw[TYB], PILL_H);
+  else
+    pill_hide(&L.pt);
   if (fi >= 0)
     pill_to(&L.pf, px[fi], RAIL_Y, pw[fi], PILL_H);
   else
@@ -389,7 +440,7 @@ static void enter(const void *p) {
     load();
     render();
   }
-  L.pc.dur = L.ps.dur = L.pf.dur = GLIDE_DUR;
+  L.pc.dur = L.ps.dur = L.pf.dur = L.pt.dur = GLIDE_DUR;
   bg_set(NULL, 0, NULL); /* no backdrop behind My List */
   L.cur.on = L.cur.on && L.shownId[0];
   L.prev.on = 0;
@@ -480,7 +531,16 @@ static int key(int k) {
       topnav_focus();
       rail_paint(0);
       return 1;
-    } else if (k == K_OK && L.ri == NB - 1) {
+    } else if (k == K_OK && L.ri == TYB) {
+      store_set("libType", T_KEY[(type_key() + 1) % 3]);
+      sound_play(SND_FILTER);
+      L.idx = 0;
+      timer_start(&L.press, 0.25f);
+      render();
+      paint();
+      return 1;
+    } /* OK on the type: the next one */
+    else if (k == K_OK && L.ri == NB - 1) {
       int si = (sort_key() + 1) % 4;
       store_set("libSort", S_KEY[si]);
       sound_play(SND_FILTER);
@@ -584,11 +644,16 @@ static void lib_series_warm(void) {
   if (!L.built || app_now() - at < 2)
     return;
   at = app_now();
-  int n = 0;
-  for (int q = 0; q < L.nall && n < 2; q++) {
-    int i = (from + q) % L.nall;
+  int n = 0, looked = 0;
+  for (int q = 0, first = from; q < L.nall && n < 2; q++) {
+    int i = (first + q) % L.nall;
     const Item *it = &L.all[i].it;
-    if (strcmp(it->type, "series") || sb_meta_cached("series", it->id))
+    if (strcmp(it->type, "series"))
+      continue;
+    if (++looked > 32)
+      break; /* (the rest next time: each one's marks are read) */
+    from = i + 1;
+    if (sb_meta_cached("series", it->id) || lib_series_fresh(it->id))
       continue;
     int k = -1;
     for (int j = 0; j < nt && k < 0; j++)
@@ -601,7 +666,6 @@ static void lib_series_warm(void) {
     snprintf(tried[k].id, sizeof tried[k].id, "%s", it->id);
     tried[k].at = app_now();
     sb_meta_warm("series", it->id);
-    from = i + 1;
     n++;
   }
 }
@@ -617,7 +681,7 @@ static void tick(float dt) {
       for (int i = 0; i < nw; i++)
         was[i] = *at(i); /* the grid as it was, to find one taken out */
     load();
-    render();
+    render_list(0); /* (the same page brought up to date: the cards stay where they are) */
     if (was && L.n == nw - 1)
       for (int i = 0; i < nw; i++) {
         int in = 0;
@@ -644,6 +708,7 @@ static void tick(float dt) {
   }
   pill_tick(&L.pc, dt);
   pill_tick(&L.ps, dt);
+  pill_tick(&L.pt, dt);
   pill_tick(&L.pf, dt);
   timer_tick(&L.press, dt);
   nudge_tick(&L.nudge, dt);
@@ -760,8 +825,8 @@ static void draw(void) {
   float nx = L.zone == 0 ? nudge_x(&L.nudge) : 0, ny = L.zone == 0 ? nudge_y(&L.nudge) : 0;
 #define RX(px, w) (rtl ? SB_W - RAIL_X - (px) - (w) : RAIL_X + (px))
   {
-    const Pill *ps[2] = { &L.pc, &L.ps };
-    for (int k = 0; k < 2; k++) {
+    const Pill *ps[3] = { &L.pc, &L.ps, &L.pt };
+    for (int k = 0; k < 3; k++) {
       const Pill *p = ps[k];
       if (p->a.v > 0.001f) {
         gfx_opacity_push(p->a.v);
@@ -789,8 +854,9 @@ static void draw(void) {
     uint32_t fg = f ? RGB(0x14, 0x14, 0x14) : WHITE_A(235);
     float pad = i < NF ? fmaxf(4, (w - text_width(L.lbl[i], 26, 500, 0) - 10 - text_width(L.cnt[i], 26, 500, 0)) / 2) : 28;
     float ty = RAIL_Y + PILL_H / 2 - text_line_height(26) / 2.0f + byn;
-    if (i == NB - 1) { /* the sort: its icon, then the order in words (OK moves to the next order) */
-      icon_draw("lib_sort", (rtl ? x + w - 24 - 30 : x + 24) + bxn, RAIL_Y + 15 + byn, 30, fg);
+    if (i >= NF) { /* the type and the sort: an icon, then the choice in words (OK moves to the next one) */
+      icon_draw(i == TYB ? T_IC[type_key()] : "lib_sort", (rtl ? x + w - 24 - 30 : x + 24) + bxn, RAIL_Y + 15 + byn, 30,
+                fg);
       pad = 24 + 30 + 10;
     }
     gfx_clip_push(x, RAIL_Y, w, PILL_H);
