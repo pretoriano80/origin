@@ -6,7 +6,7 @@ import gzip, hashlib, io, json, os, shutil, subprocess, sys, tarfile, tempfile, 
 ROOT, BIN, O, OUT = sys.argv[1:5]
 ID = os.environ.get('APPID') or 'io.github.betterstremio.origin'
 OLD = os.listdir(O + '/data/usr/palm/applications')[0]   # the official package's id: another APPID renames it while staging
-S = tempfile.mkdtemp(prefix='ipkstage-', dir=os.path.expanduser('~'))
+S = tempfile.mkdtemp(prefix='ipkstage-', dir=os.path.dirname(os.path.abspath(BIN)))   # the build folder
 try:
     shutil.rmtree(S); shutil.copytree(O + '/data', S + '/data', symlinks=True)
     if ID != OLD:

@@ -39,7 +39,7 @@ tools/release.sh tvos X.Y.Z                    # on a Mac, the same commit: the 
 
 To publish from GitHub, open **Actions → Release → Run workflow** on `main`. Leave the version blank and select the bump (patch by default), then turn on **Make a release**. The workflow writes the new `VERSION` into the tagged source and generates notes from the previous published release. Approve the `release` environment after checking the build summary. For a dry run, leave **Make a release** off. **Try the signing** is a dry run whose Windows files get SignPath's test certificate; enter the version that is on `main` for it. Enter a version explicitly to use an already prepared `VERSION` and release notes from `main`.
 
-Keys: the app's own service keys (Nuvio's server address and anon key, and the Trakt, TMDB and TV-login ones) are not in the repo. `tools/build.sh` reads them from the private file `$KEYS` (`~/origin-build/keys.env` by default, see `tools/paths.sh`), plain `NAME=value` lines, and `tools/sbkeys.py` turns them into `build/<target>/sbkeys.h`:
+Keys: the app's own service keys (Nuvio's server address and anon key, and the Trakt, TMDB and TV-login ones) are not in the repo. `tools/build.sh` reads them from the private file `$KEYS` (`origin-build/keys.env` in the folder beside this checkout by default, or in `~/origin-build` if you already have that one; see `tools/paths.sh`), plain `NAME=value` lines, and `tools/sbkeys.py` turns them into `build/<target>/sbkeys.h`:
 
 ```
 NUVIO_SUPABASE_URL=...

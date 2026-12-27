@@ -2,7 +2,7 @@
 case "$(uname -s)-$(uname -m)" in Darwin-arm64) ZIGHOST=aarch64-macos;; Linux-aarch64) ZIGHOST=aarch64-linux;; *) ZIGHOST=x86_64-linux;; esac
 ZIG="${ZIG:-$ORIGIN_BUILD/zig-$ZIGHOST-0.17.0/zig}"
 SDK="${SDK:-$ORIGIN_BUILD/sdk/arm-webos-linux-gnueabi_sdk-buildroot/arm-webos-linux-gnueabi/sysroot}"
-export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$HOME/.zigcache}"
+export ZIG_GLOBAL_CACHE_DIR="${ZIG_GLOBAL_CACHE_DIR:-$ORIGIN_BUILD/zigcache}"
 ZT="-target arm-linux-gnueabi.2.12"
 CC="$ZIG cc $ZT -mcpu=cortex_a9 -mfloat-abi=softfp"
 WEBPCC="$ZIG cc $ZT -mcpu=cortex_a9-neon -mfloat-abi=softfp"   # libwebp's NEON paths break this compiler's backend: plain C there

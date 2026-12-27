@@ -1,6 +1,8 @@
 # Where things are, for every build and packaging script. Sourced, not run. Each one can be set from outside.
 #   ROOT          this checkout
-#   ORIGIN_BUILD  private folder outside the repo: toolchains, SDK, keys, the official IPK's unpacked files
+#   ORIGIN_BUILD  private folder outside the repo: toolchains, SDK, keys, the official IPK's unpacked files. It is
+#                 origin-build beside this checkout. One made earlier in the home folder is used while there is none beside it;
+#                 a checkout on a Windows drive (WSL) keeps it in the home folder, on the Linux side
 #   KEYS          the private keys file (see tools/sbkeys.py)
 #   AB            what every Android build shares: dependencies, P2P engine, Gradle, test media
 #   WB            the same for the Windows build
@@ -9,7 +11,12 @@
 #   BUILD_ROOT    objects and outputs of this checkout. A checkout on a Windows drive (WSL) builds on the Linux side, one
 #                 folder per checkout, so two worktrees never link each other's objects
 ROOT="${ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
-ORIGIN_BUILD="${ORIGIN_BUILD:-$HOME/origin-build}"
+if [ -z "${ORIGIN_BUILD:-}" ]; then
+  ORIGIN_BUILD="$(dirname "$ROOT")/origin-build"
+  if [ ! -d "$ORIGIN_BUILD" ]; then
+    case "$ROOT" in /mnt/[a-z]/*) ORIGIN_BUILD="$HOME/origin-build";; *) [ ! -d "$HOME/origin-build" ] || ORIGIN_BUILD="$HOME/origin-build";; esac
+  fi
+fi
 KEYS="${KEYS:-$ORIGIN_BUILD/keys.env}"
 AB="${AB:-$HOME/abuild}"
 WB="${WB:-$HOME/wbuild}"   # the Windows build's dependencies (tools/windows/build-deps.sh)
