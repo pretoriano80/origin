@@ -12,9 +12,10 @@ int hproxy_url(const char *url, const char *reqHdrs, const char *respHdrs, char 
 int hproxy_base(char *out, size_t cap);
 enum { HPROXY_CACHE_OFF, HPROXY_CACHE_TEMPORARY, HPROXY_CACHE_PERSISTENT };
 /* Like hproxy_url, with an optional USB-backed cache for addon-verified debrid links. cacheIdentity should be
-   stable across refreshed signed URLs when the addon supplies a content hash. */
+   stable across refreshed signed URLs when the addon supplies a content hash. size: what the addon says the file is, 0
+   when it does not; a much shorter answer (a host's "link expired" clip) is neither kept nor played from the cache */
 int hproxy_url_ex(const char *url, const char *reqHdrs, const char *respHdrs, int cacheMode,
-                  const char *cacheIdentity, char *out, size_t cap);
+                  const char *cacheIdentity, double size, char *out, size_t cap);
 void hproxy_cache_playback_end(void); /* discard the current temporary cache after the player unloads */
 int hproxy_cache_clear_persistent(const char *driveId); /* clear only this drive's app-owned Debrid cache */
 void hproxy_cache_maintenance(void); /* schedule idle-content expiration; cheap to call from the main tick */

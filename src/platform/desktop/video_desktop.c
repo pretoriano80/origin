@@ -1,8 +1,8 @@
 /* The Mac preview has no TV pipeline: playback is simulated (a clock that runs) so the player's
-   screens can be worked on. For testing: a URL with "fail" in it errors 1.2 s after loading; SB_VID_SIZE=1920x1080
-   sets the picture's size (1920x800 otherwise), SB_VID_DUR its length in seconds, SB_VID_START where the first load
-   starts, SB_VID_SUBS=1 adds two subtitle tracks in the file. SB_VID_LIVE=900: a live stream whose last 900 seconds
-   can be watched. */
+   screens can be worked on. For testing: a URL with "fail" in it errors 1.2 s after loading, one with "clip" in it
+   lasts SB_VID_CLIP seconds (a host's notice in the title's place); SB_VID_SIZE=1920x1080 sets the picture's size
+   (1920x800 otherwise), SB_VID_DUR its length in seconds, SB_VID_START where the first load starts, SB_VID_SUBS=1 adds
+   two subtitle tracks in the file. SB_VID_LIVE=900: a live stream whose last 900 seconds can be watched. */
 #include "core/video.h"
 #include "core/logurl.h"
 #include <SDL2/SDL.h>
@@ -39,6 +39,11 @@ void video_load(const char *u) {
   pos = 0;
   live = 0;
   fails = strstr(u, "fail") != NULL;
+  static double whole;
+  if (!whole)
+    whole = dur;
+  if (getenv("SB_VID_CLIP"))
+    dur = strstr(u, "clip") ? atof(getenv("SB_VID_CLIP")) : whole;
   char logHost[160];
   fprintf(stderr, "[video] load %s\n", log_url(u, logHost, sizeof logHost));
 }

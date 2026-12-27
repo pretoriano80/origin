@@ -70,6 +70,20 @@ int main(void) {
   Stream pk3 = pk1;
   pk3.cache = STREAM_CACHE_PENDING;
   CHECK(sb_stream_refresh_first(&pk3, dup, 2) && !strcmp(pk3.title, "z")); /* first listing wins */
+  /* a remembered link: how old it is decides, a P2P one never lapses */
+  Stream o = a;
+  double clock = 1800000000000.0;
+  CHECK(!sb_stream_stale(&o, clock)); /* just picked, not a remembered one */
+  o.savedAt = 1;
+  CHECK(sb_stream_stale(&o, clock));
+  o.savedAt = clock - 3600e3;
+  CHECK(!sb_stream_stale(&o, clock));
+  o.savedAt = clock - 3 * 86400e3;
+  CHECK(sb_stream_stale(&o, clock));
+  o.savedAt = clock + 86400e3;
+  CHECK(sb_stream_stale(&o, clock));
+  p.savedAt = 1;
+  CHECK(!sb_stream_stale(&p, clock));
   char ih[41];
   CHECK(sb_magnet_hash("c12fe1c06bba254a9dc9f519b335aa7c1367a88a&dn=x", ih) &&
         !strcmp(ih, "c12fe1c06bba254a9dc9f519b335aa7c1367a88a"));

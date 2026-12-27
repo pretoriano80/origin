@@ -31,6 +31,7 @@
 #include "core/wetrakr.h"
 #include "core/anime_map.h"
 #include "core/store.h"
+#include "core/streamid.h"
 #include "core/subs.h"
 #include "core/subpick.h"
 #include "core/subretry.h"
@@ -1243,14 +1244,18 @@ static Item lib_item(void) {
   snprintf(it.logo, sizeof it.logo, "%s", P.logo);
   return it;
 }
-/* A remembered debrid link that has gone stale often plays a short notice clip ("link expired", 20 to 60 s) instead of
- * the title. A link the addon reports as debrid (behaviorHints.cached, not P2P, not a plain file) of a film or a
+/* A remembered debrid link that has gone stale often plays a short notice clip ("link expired", 20 s to 2 min) instead
+ * of the title. A link the addon reports as debrid (behaviorHints.cached, not P2P, not a plain file) of a film or a
  * series that plays for less than SHORT_CLIP_SEC is taken for such a clip when the film's or the episode's own
  * runtime is known and is SHORT_CLIP_MIN_RUNTIME_MIN or more (an episode with none of its own is not given the
  * series'): with no runtime, or a short one, the length played is believed (a real short film, short episodes). A clip
- * is never saved as progress or as "watched", and it does not start the next episode. */
+ * is never saved as progress or as "watched", and it does not start the next episode. Not every addon says its links
+ * are debrid, and some clips run longer: any link that plays for less than CLIP_SEC and CLIP_PART of that runtime is
+ * one. */
 #define SHORT_CLIP_SEC 90
 #define SHORT_CLIP_MIN_RUNTIME_MIN 10
+#define CLIP_SEC 360
+#define CLIP_PART 0.2
 static int runtime_of(const cJSON *o) {
   const cJSON *rt = o ? cJSON_GetObjectItemCaseSensitive(o, "runtime") : NULL;
   char b[64] = "";
@@ -1295,26 +1300,29 @@ static int debrid_cache_mode(const Stream *s, char *identity, size_t cap) {
   int m = !strcmp(mode, "temporary")    ? HPROXY_CACHE_TEMPORARY
           : !strcmp(mode, "persistent") ? HPROXY_CACHE_PERSISTENT
                                         : HPROXY_CACHE_OFF;
-  if (m && s->hash[0])
+  /* (without a size, a notice clip in the file's place could not be told from it and would be kept as the film) */
+  if (m && s->hash[0] && s->size > 0)
     snprintf(identity, cap, "%.60s|%.76s|%.90s|%.23s|%.0f|%.220s", P.id, P.vid, s->addon, s->hash, s->size,
              s->filename[0] ? s->filename : s->name);
   return m;
 }
 static int short_clip(void) {
   double d = dur();
-  if (!(d > 0 && d < SHORT_CLIP_SEC) || P.isTrailer)
+  if (!(d > 0 && d < CLIP_SEC) || P.isTrailer || P.downloadKey || P.st.p2p || strncmp(P.st.url, "http", 4))
     return 0;
   if (strcmp(P.type, "movie") && strcmp(P.type, "series"))
     return 0; /* channels, trailers and the like can be that short */
-  return debrid_link() && meta_runtime_min() >= SHORT_CLIP_MIN_RUNTIME_MIN;
+  int film = meta_runtime_min();
+  return film >= SHORT_CLIP_MIN_RUNTIME_MIN && (d < film * 60 * CLIP_PART || (debrid_link() && d < SHORT_CLIP_SEC));
 }
 static int short_clip_undecided(void) {
   double d = dur();
-  if (!(d > 0 && d < SHORT_CLIP_SEC) || P.isTrailer || P.meta)
+  if (!(d > 0 && d < CLIP_SEC) || P.isTrailer || P.downloadKey || P.meta)
     return 0;
   if (strcmp(P.type, "movie") && strcmp(P.type, "series"))
     return 0;
-  return debrid_link(); /* (a short debrid play whose runtime has not arrived: it may be a notice clip) */
+  return debrid_link() || debrid_cache_link() ||
+         P.st.savedAt > 0; /* (a short debrid play whose runtime has not arrived: it may be a notice clip) */
 }
 static int clip_suspect(void) {
   return short_clip() || short_clip_undecided();
@@ -1423,7 +1431,7 @@ static void try_resume(void) {
   if (P.didResume || P.isTrailer)
     return;
   double d = dur();
-  if (debrid_link() && (!isfinite(d) || d <= 0 || (d < SHORT_CLIP_SEC && !P.meta)) && now_() - P.liveT0 < 10)
+  if (((debrid_link() && (!isfinite(d) || d <= 0)) || short_clip_undecided()) && now_() - P.liveT0 < 10)
     return; /* (the clip check can't decide yet: tried again on the next frame) */
   P.didResume = 1;
   if (short_clip())
@@ -7851,7 +7859,10 @@ static void hand_draw(void) {
 static unsigned bestTok, bestSess, nsrcSess;
 /* the choice of a stream that is out ends without an answer: something else was picked, or the player closes. "Finding
    the next source" goes with it */
+static unsigned freshTok; /* an old link's fresh one being asked for (fresh_ask) */
+static double freshBy;
 static void best_drop(void) {
+  freshBy = 0;
   if (!bestTok)
     return;
   best_choose_cancel(bestTok);
@@ -8055,7 +8066,7 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   char cacheIdentity[512] = "";
   int cacheMode = debrid_cache_mode(s, cacheIdentity, sizeof cacheIdentity);
   if ((s->hdrs[0] || s->rhdrs[0] || cacheMode) && !strncmp(s->url, "http", 4)) {
-    hproxy_url_ex(s->url, s->hdrs, s->rhdrs, cacheMode, cacheIdentity, P.url, sizeof P.url);
+    hproxy_url_ex(s->url, s->hdrs, s->rhdrs, cacheMode, cacheIdentity, s->size, P.url, sizeof P.url);
     char logHost[160];
     fprintf(stderr, "[player] the stream wants %s: through %s\n", cacheMode ? "the USB cache" : "its own headers",
             log_url(P.url, logHost, sizeof logHost));
@@ -8307,17 +8318,75 @@ static void channel_again(void) {
   snprintf(vid, sizeof vid, "%s", P.vid);
   play_stream(&again, vid, 0);
 }
+/* A remembered link lapses at its host after a while (some then play a "link expired" clip): the addon it came from is
+   asked for the same file again, behind the title art. No answer: the old link after all. The file gone from its list,
+   or the old link seen to fail: the best of the streams, as for a title begun now */
+#define FRESH_WAIT_SEC 10
+static Stream freshOld, freshNew;
+static int freshFailed; /* the old link was tried already */
+static void choose_best_again(void) {
+  prepare(P.vid, 0, 0);
+  set_status(T("Choosing the best stream"));
+  bestSess++;
+  bestTok = best_choose_ex(P.type, P.vid, best_runtime(P.meta), on_best_status, on_best_done,
+                           (void *)(uintptr_t)bestSess, NULL, kids_active());
+}
+static void fresh_part(StreamGroup *g, int gi, void *ud) {
+  (void)gi;
+  if (freshBy > 0 && (unsigned)(uintptr_t)ud == freshTok)
+    for (int i = 0; i < g->n && !freshNew.url[0]; i++)
+      if (sb_stream_same(&freshOld, &g->items[i]) && !(freshFailed && !strcmp(freshOld.url, g->items[i].url)))
+        freshNew = g->items[i];
+  free(g->items);
+}
+static void fresh_done(int total, void *ud) {
+  if (freshBy <= 0 || (unsigned)(uintptr_t)ud != freshTok || !P.open || P.closing || P.started)
+    return;
+  freshBy = 0;
+  Stream s = freshNew.url[0] ? freshNew : freshOld;
+  s.savedAt = 0; /* (asked once: its age counts from now) */
+  if (freshNew.url[0])
+    fprintf(stderr, "[resume] a fresh link for the same file\n");
+  else if (freshFailed || total > 0) {
+    fprintf(stderr, "[resume] the same file is not listed any more: choosing again\n");
+    choose_best_again();
+    return;
+  } else
+    fprintf(stderr, "[resume] no answer from %s: the remembered link as it is\n", freshOld.addon);
+  play_stream(&s, P.vid, autoFromStart ? -1 : 0);
+}
+static int fresh_ask(const Stream *old, const char *vid, int failed) {
+  StreamAddon ad[64];
+  int n = sb_stream_addons(P.type, vid, ad, 64), at = -1;
+  for (int i = 0; i < n && at < 0; i++)
+    if (old->addonKey && ad[i].key ? ad[i].key == old->addonKey : !strcmp(ad[i].name, old->addon))
+      at = i;
+  if (at < 0)
+    return 0;
+  char v[80];
+  snprintf(v, sizeof v, "%s", vid);
+  Stream o = *old;
+  prepare(v, 0, 0);
+  freshOld = o;
+  memset(&freshNew, 0, sizeof freshNew);
+  freshFailed = failed;
+  freshBy = now_() + FRESH_WAIT_SEC;
+  freshTok++;
+  fprintf(stderr, "[resume] %s: asking %s for a fresh link\n",
+          failed ? "the remembered link did not play" : "an old link", o.addon);
+  set_status(T("Finding the closest source\xe2\x80\xa6"));
+  sb_streams_one(P.type, P.vid, at, fresh_part, fresh_done, (void *)(uintptr_t)freshTok);
+  return 1;
+}
 /* after a failure: the best of the other streams, behind the same art (the failed one is left out) */
 static void try_next(void) {
   fprintf(stderr, "[player] trying the next stream\n");
   P.autoNextAt = 0;
   if (autoPick)
     autoTries++; /* (OK during the wait counts as the try the wait was for) */
-  prepare(P.vid, 0, 0);
-  set_status(T("Choosing the best stream"));
-  bestSess++;
-  bestTok = best_choose_ex(P.type, P.vid, best_runtime(P.meta), on_best_status, on_best_done,
-                           (void *)(uintptr_t)bestSess, NULL, kids_active());
+  if (autoPick && P.st.savedAt > 0 && !P.st.p2p && !strncmp(P.st.url, "http", 4) && fresh_ask(&P.st, P.vid, 1))
+    return;
+  choose_best_again();
 }
 /* Next source: the film plays on while the next one is found, then that one plays from the same place (a debrid
    notice clip from the library's place); one that fails before its picture runs leads on to the next by itself */
@@ -8437,6 +8506,9 @@ void player_play(const Stream *s, const char *type, const char *id, const char *
   autoTries = 0;
   autoFromStart = fromStart;
   open_title(type, id, 0);
+  if (autoPick && !live_channel() && kids_playable(type, id, vid) && sb_stream_stale(s, (double)time(NULL) * 1000) &&
+      fresh_ask(s, vid, 0))
+    return;
   play_stream(s, vid, fromStart ? -1 : 0);
 }
 int player_play_download(int key) {
@@ -9578,6 +9650,17 @@ void player_tick(float dt) {
       start_video();
   }
   VidState vs = video_state();
+  if (freshBy > 0 && now_() >= freshBy)
+    fresh_done(0, (void *)(uintptr_t)freshTok);
+  if (P.started && !P.failed && autoPick && video_live() && short_clip()) {
+    /* the app's pick is a notice clip: the next one at once (a clip the viewer picked plays: it may say what to do) */
+    fprintf(stderr, "[player] a clip of %.0f s in the title's place\n", dur());
+    sb_forget_stream(P.id, P.vid);
+    streams_invalidate_cache();
+    P.pictured = 0;
+    fail(T("That link played only a short clip. Pick another source"));
+    return;
+  }
   if (P.started && !P.failed && !P.pictured && video_live()) {
     P.pictured = 1;
     autoFromStart = 0; /* (it began from the start: a later retry resumes from where it got to) */

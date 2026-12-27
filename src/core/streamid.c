@@ -40,6 +40,11 @@ int sb_stream_same(const Stream *a, const Stream *b) {
   size_t n = path_len(a->url);
   return n && n == path_len(b->url) && !strncmp(a->url, b->url, n);
 }
+int sb_stream_stale(const Stream *s, double now) {
+  if (s->savedAt <= 0 || !sb_stream_is_debrid_link(s) || strncmp(s->url, "http", 4))
+    return 0;
+  return s->savedAt <= 1 || now - s->savedAt > SB_LINK_FRESH_MS || s->savedAt > now + 3600e3; /* (a clock put back) */
+}
 int sb_stream_refresh(Stream *old, const Stream *fresh) {
   if (!sb_stream_same(old, fresh))
     return 0;

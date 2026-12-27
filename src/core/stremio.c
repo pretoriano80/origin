@@ -4934,6 +4934,7 @@ static void stream_from_saved(Stream *out, const cJSON *s) {
   copy_str(out->hash, sizeof out->hash, js_str(s, "hash", ""));
   out->size = sane_size(js_num(s, "size", 0));
   copy_str(out->usenet, sizeof out->usenet, js_str(s, "usenet", ""));
+  out->savedAt = js_num(s, "at", 0) > 1 ? js_num(s, "at", 0) : 1;
 }
 static void stream_to_saved(const Stream *s, cJSON *o) {
   cJSON_AddStringToObject(o, "url", s->url);
@@ -4964,6 +4965,8 @@ static void stream_to_saved(const Stream *s, cJSON *o) {
     cJSON_AddNumberToObject(o, "size", s->size);
   if (s->usenet[0])
     cJSON_AddStringToObject(o, "usenet", s->usenet);
+  if (s->savedAt > 1)
+    cJSON_AddNumberToObject(o, "at", s->savedAt);
 }
 static unsigned resumeVer;
 unsigned sb_resume_version(void) {
@@ -5378,7 +5381,10 @@ void sb_remember_stream(const char *id, const char *vid, const Stream *s) {
   snprintf(k, sizeof k, "%s_%s", id, vid);
   cJSON_DeleteItemFromObjectCaseSensitive(all, k);
   cJSON *o = cJSON_CreateObject();
-  stream_to_saved(s, o);
+  Stream kept = *s;
+  if (kept.savedAt <= 0)
+    kept.savedAt = (double)time(NULL) * 1000; /* (one played again keeps the age of its link) */
+  stream_to_saved(&kept, o);
   cJSON_AddStringToObject(o, "acct", sb_user_id()); /* whose it is */
   cJSON_AddItemToObject(all, k, o);
   if (cJSON_GetArraySize(all) > 60)

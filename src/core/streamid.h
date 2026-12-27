@@ -17,4 +17,7 @@ int sb_stream_refresh_first(Stream *old, const Stream *items, int n);
 /* the info hash a magnet link starts with (after "xt=urn:btih:"), as 40 hex digits: written so, or as the 32 letters
    and digits of base32. 0 when it is neither */
 int sb_magnet_hash(const char *x, char out[41]);
+/* a remembered link old enough that its host may have let it lapse: a fresh one is asked for first (now in ms) */
+#define SB_LINK_FRESH_MS (6 * 3600e3)
+int sb_stream_stale(const Stream *s, double now);
 #endif

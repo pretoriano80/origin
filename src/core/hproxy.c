@@ -48,6 +48,7 @@ typedef struct {
   int cacheMode;
   uint32_t cacheGeneration;
   char url[4096], req[512], resp[256], cacheIdentity[512], cacheDir[1024];
+  uint64_t minTotal; /* a file shorter than this is not the one the identity names: a notice clip in its place */
 } Ent;
 static Ent ents[NENT];
 static int entAt;
@@ -797,7 +798,7 @@ int hproxy_cache_test_entry_covers(uint64_t entryStart, uint64_t entryEnd, uint6
 }
 #endif
 static int cache_try_entry(int fd, const char *metaPath, const char *dataPath, const char *range,
-                           const unsigned char baseKey[32], int trackRead) {
+                           const unsigned char baseKey[32], uint64_t minTotal, int trackRead) {
   char oldData[1280], oldMeta[1280];
   struct stat backup;
   if (snprintf(oldData, sizeof oldData, "%s.old", dataPath) < (int)sizeof oldData &&
@@ -818,7 +819,7 @@ static int cache_try_entry(int fd, const char *metaPath, const char *dataPath, c
   fclose(mf);
   if (got != sizeof m || memcmp(m.magic, "ORIGDC1", 7) || m.version != 2 ||
       (m.status != 200 && m.status != 206) || !memchr(m.headers, 0, sizeof m.headers) ||
-      memcmp(m.baseKey, baseKey, 32) || !(m.flags & CACHE_HAS_RANGE) || !m.totalLen ||
+      memcmp(m.baseKey, baseKey, 32) || !(m.flags & CACHE_HAS_RANGE) || !m.totalLen || m.totalLen < minTotal ||
       m.rangeEnd < m.rangeStart || m.rangeEnd >= m.totalLen ||
       m.bodyLen != m.rangeEnd - m.rangeStart + 1 || m.bodyLen > CACHE_ENTRY_MAX ||
       lstat(dataPath, &st) || !S_ISREG(st.st_mode) || S_ISLNK(st.st_mode) || (uint64_t)st.st_size != m.bodyLen)
@@ -832,6 +833,11 @@ static int cache_try_entry(int fd, const char *metaPath, const char *dataPath, c
     return 0;
   return cache_send_file(fd, dataPath, &m, 1, reqStart, reqEnd, trackRead);
 }
+#ifdef HPROXY_CACHE_TEST
+int hproxy_cache_test_try(int fd, const char *meta, const char *data, const unsigned char key[32], uint64_t minTotal) {
+  return cache_try_entry(fd, meta, data, "bytes=100-104", key, minTotal, 0);
+}
+#endif
 static int cache_read_hit(int fd, const Ent *e, const char *range, int head) {
   if (!e->cacheMode || head || __atomic_load_n(&cacheClearing, __ATOMIC_ACQUIRE) ||
       (e->cacheMode == HPROXY_CACHE_PERSISTENT &&
@@ -855,11 +861,11 @@ static int cache_read_hit(int fd, const Ent *e, const char *range, int head) {
   if (range && *range && fullKey[0] &&
       snprintf(exactMeta, sizeof exactMeta, "%s/%s.meta", baseDir, fullKey) < (int)sizeof exactMeta &&
       snprintf(exactData, sizeof exactData, "%s/%s.dat", baseDir, fullKey) < (int)sizeof exactData &&
-      cache_try_entry(fd, exactMeta, exactData, range, baseKey, e->cacheMode == HPROXY_CACHE_PERSISTENT))
+      cache_try_entry(fd, exactMeta, exactData, range, baseKey, e->minTotal, e->cacheMode == HPROXY_CACHE_PERSISTENT))
     return 1;
   if (exactKey[0] && snprintf(exactMeta, sizeof exactMeta, "%s/%s.meta", baseDir, exactKey) < (int)sizeof exactMeta &&
       snprintf(exactData, sizeof exactData, "%s/%s.dat", baseDir, exactKey) < (int)sizeof exactData &&
-      cache_try_entry(fd, exactMeta, exactData, range, baseKey, e->cacheMode == HPROXY_CACHE_PERSISTENT))
+      cache_try_entry(fd, exactMeta, exactData, range, baseKey, e->minTotal, e->cacheMode == HPROXY_CACHE_PERSISTENT))
     return 1;
   DIR *d = opendir(baseDir);
   if (!d)
@@ -877,7 +883,7 @@ static int cache_read_hit(int fd, const Ent *e, const char *range, int head) {
     size_t z = strlen(metaPath);
     memcpy(dataPath, metaPath, z - 5);
     strcpy(dataPath + z - 5, ".dat");
-    hit = cache_try_entry(fd, metaPath, dataPath, range, baseKey, e->cacheMode == HPROXY_CACHE_PERSISTENT);
+    hit = cache_try_entry(fd, metaPath, dataPath, range, baseKey, e->minTotal, e->cacheMode == HPROXY_CACHE_PERSISTENT);
   }
   closedir(d);
   return hit;
@@ -1353,7 +1359,7 @@ static void cache_finish(Conn *c, int httpStatus) {
     }
   }
 
-  if (!complete && !partial) {
+  if ((!complete && !partial) || c->cache.totalLen < c->e->minTotal) {
     cache_abort(&c->cacheFile, c->cachePart, c->cacheMetaPart);
     return;
   }
@@ -2726,7 +2732,7 @@ int hproxy_base(char *out, size_t cap) {
   return 1;
 }
 int hproxy_url_ex(const char *url, const char *req, const char *resp, int cacheMode, const char *cacheIdentity,
-                  char *out, size_t cap) {
+                  double size, char *out, size_t cap) {
   if (!url || !out || !cap)
     return 0;
   if (cacheMode < HPROXY_CACHE_OFF || cacheMode > HPROXY_CACHE_PERSISTENT)
@@ -2757,6 +2763,7 @@ int hproxy_url_ex(const char *url, const char *req, const char *resp, int cacheM
     snprintf(e->resp, sizeof e->resp, "%s", resp ? resp : "");
     snprintf(e->cacheIdentity, sizeof e->cacheIdentity, "%s", cacheIdentity ? cacheIdentity : "");
   }
+  e->minTotal = size > 0 && size < 1e15 ? (uint64_t)(size / 2) : 0; /* (half: an addon may round it) */
   e->cacheMode = cacheMode;
   e->cacheGeneration = cacheMode == HPROXY_CACHE_PERSISTENT
                            ? __atomic_load_n(&cacheGeneration, __ATOMIC_ACQUIRE)
@@ -2775,5 +2782,5 @@ int hproxy_url_ex(const char *url, const char *req, const char *resp, int cacheM
   return 1;
 }
 int hproxy_url(const char *url, const char *req, const char *resp, char *out, size_t cap) {
-  return hproxy_url_ex(url, req, resp, HPROXY_CACHE_OFF, NULL, out, cap);
+  return hproxy_url_ex(url, req, resp, HPROXY_CACHE_OFF, NULL, 0, out, cap);
 }

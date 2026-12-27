@@ -40,6 +40,8 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
 ## Watching
 - **Settings > Preferences > Secondary Audio Language** and **Second subtitle language** are used when a film has nothing in the first ones. Romanian is in the short language list.
 - **Settings > Subtitles > Subtitles only if needed** (off by default): no subtitles come on by themselves when the audio that plays is in your Preferred Audio Language. Audio in the secondary language still gets them, and forced subtitles work as before.
+- **Resuming a title after a while** asks its addon for a fresh link to the same file when the saved one is over 6 hours old. Without an answer in 10 seconds the saved link is used; if the file is gone, another source is picked.
+- **"Link expired" clips:** when a link picked by the app plays something far shorter than the title, Origin looks for a fresh link or another source. Such a clip is never saved as your place or as watched, nor kept in the USB cache when the addon gives the file's size.
 - **Settings > Playback > Trailer quality:** Auto starts with the MP4, which is quicker. High starts with the HLS stream, which seeks better. One that shows no picture in 15 seconds gives way to the MP4.
 
 ## Performance and storage

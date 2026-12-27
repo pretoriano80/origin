@@ -1,3 +1,4 @@
+#include <sys/socket.h>
 #include "core/usb.h"
 #include "core/hproxy.h"
 #include <assert.h>
@@ -19,6 +20,7 @@ static char testDriveId[96] = "drive-test";
 static const char *testExpiry = "7";
 int hproxy_cache_test_reader_enter(const char *data);
 void hproxy_cache_test_reader_leave(const char *data);
+int hproxy_cache_test_try(int fd, const char *meta, const char *data, const unsigned char key[32], uint64_t minTotal);
 int hproxy_cache_test_entry_covers(uint64_t entryStart, uint64_t entryEnd, uint64_t total, const char *range);
 int hproxy_cache_test_recover(const char *data, const char *meta);
 int hproxy_cache_test_existing_covers_partial(const char *data, const char *meta, const unsigned char baseKey[32],
@@ -147,6 +149,15 @@ int main(int argc, char **argv) {
   write_meta_range(prefixMeta, 10, 100, 1000, prefixKey);
   assert(hproxy_cache_test_existing_covers_partial(prefixData, prefixMeta, prefixKey, 1000, 100, 104));
   assert(!hproxy_cache_test_existing_covers_partial(prefixData, prefixMeta, prefixKey, 1000, 100, 119));
+
+  /* a file far shorter than the addon says is a notice clip kept in the film's place: not played from the cache */
+  int pair[2];
+  assert(!socketpair(AF_UNIX, SOCK_STREAM, 0, pair));
+  assert(!hproxy_cache_test_try(pair[0], prefixMeta, prefixData, prefixKey, 1001));
+  assert(hproxy_cache_test_try(pair[0], prefixMeta, prefixData, prefixKey, 1000));
+  assert(hproxy_cache_test_try(pair[0], prefixMeta, prefixData, prefixKey, 0));
+  close(pair[0]);
+  close(pair[1]);
 
   /* A whole content directory expires when every cached range has been idle for more than seven days. */
   snprintf(expired, sizeof expired, "%s/%064d", root, 1);

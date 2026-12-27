@@ -316,6 +316,7 @@ typedef struct {
   unsigned long long addonKey;
   StreamCache cache;
   int debridVerified; /* the addon said so itself (behaviorHints.cached), not a label's guess */
+  double savedAt; /* a remembered stream: when its link came from the addon, in ms (1: not known); else 0 */
   char usenet[512]; /* an NZB source ("nzb:<address>"): the addon's servers and file rule (core/usenet.h) */
 } Stream;
 typedef struct {
