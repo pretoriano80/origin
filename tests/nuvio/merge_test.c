@@ -260,11 +260,28 @@ static void t_progress_up(void) {
   NmIn in = base(lib, e, rp, e);
   NmOut o;
   nm_merge(&in, &o);
-  CHECK(o.pushProg && strstr(o.pushProg, "\"tt6\"") && strstr(o.pushProg, "\"tt7\""),
-        "the whole set goes back, ours included");
+  CHECK(o.pushProg && strstr(o.pushProg, "\"tt6\"") && !strstr(o.pushProg, "tt7") && o.nProg == 1,
+        "only what was watched here goes up, not the rows another device sent");
   CHECK(o.pushProg && strstr(o.pushProg, "\"p_profile_id\":2") && strstr(o.pushProg, "\"p_origin_client_id\":\"c1\""),
         "for this profile");
   CHECK(o.pushProg && !strstr(o.pushProg, "position_ms"), "only Nuvio's fields");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(e);
+  cJSON_Delete(rp);
+}
+/* a film finished on the phone (its row at 95%) and unmarked here: playing another must not send that row again, or
+   Nuvio marks the film watched once more */
+static void t_unwatched_stays(void) {
+  cJSON *film = item("tt9", "movie", 1, NEW, OLD, 5700000, 6000000, "tt9"), *lib = obj_with(film), *e = J("[]"),
+        *rp = J("[{\"content_id\":\"tt9\",\"content_type\":\"movie\",\"video_id\":\"tt9\",\"position\":5700000,"
+                "\"duration\":6000000,\"last_watched\":1000,\"progress_key\":\"tt9\"}]");
+  cJSON_AddItemToObject(lib, "tt6", item("tt6", "movie", 1, NEW, NEW, 7000, 120000, "tt6"));
+  NmIn in = base(lib, e, rp, e);
+  NmOut o;
+  nm_merge(&in, &o);
+  CHECK(o.nProg == 1 && strstr(o.pushProg, "\"tt6\"") && !strstr(o.pushProg, "tt9"), "the old finished row stays home");
+  CHECK(!o.delProg && !o.pushW, "and nothing else about it is sent");
   nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(e);
@@ -682,6 +699,7 @@ int main(void) {
   t_capped_no_push();
   t_progress_down();
   t_progress_up();
+  t_unwatched_stays();
   t_progress_anime();
   t_hidden_goes_up();
   t_progress_finished();

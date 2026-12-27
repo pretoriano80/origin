@@ -131,7 +131,8 @@ static double now_ms(void) {
   "This build has no Nuvio keys, so it cannot sign in to Nuvio. Use the official release or add your keys (docs/building.md)"
 #define NV_NO_ROUTE \
   "Can\xe2\x80\x99t reach Nuvio from this network. Check the connection or try another network, then try again"
-#define NV_LOGOUT "/auth/v1/logout"
+/* (this TV's session only: without a scope the server ends every one the account has, the phone's too) */
+#define NV_LOGOUT "/auth/v1/logout?scope=local"
 enum { BEAR_KEY, BEAR_USER, BEAR_QR };
 typedef void (*RawCb)(int st, const cJSON *j, void *ud);
 typedef void (*BodyCb)(int st, const unsigned char *b, size_t n,

@@ -572,14 +572,14 @@ static void merge_prog(Cx *c) {
     mark(c, l);
   }
   map_free(&newest);
-  /* what this device watched since: its row replaced (or a finished one deleted), the rest sent as they came */
-  cJSON *entries = cJSON_CreateArray(), *del = cJSON_CreateArray(), *grave = cJSON_CreateArray();
-  int diff = 0;
+  /* only what this device watched since goes up (a finished one's row is deleted). Nuvio keeps the rows a push leaves
+     out, and one at 90% or more marks its title watched: another's, sent back, would undo an "unwatched" made since */
+  cJSON *theirs = cJSON_CreateArray(), *up = cJSON_CreateArray(), *del = cJSON_CreateArray();
   Map byKey;
   map_init(&byKey, in->rProg ? (unsigned)cJSON_GetArraySize(in->rProg) + 16 : 16);
   cJSON_ArrayForEach(row, in->rProg) {
     cJSON *e = cJSON_Duplicate(row, 1);
-    cJSON_AddItemToArray(entries, e);
+    cJSON_AddItemToArray(theirs, e);
     const char *pk = js_str(e, "progress_key", NULL);
     if (!pk) {
       char key[260];
@@ -619,17 +619,15 @@ static void merge_prog(Cx *c) {
       if (was) {
         map_put(&byKey, js_str(was, "progress_key", ""), NULL);
         cJSON_AddItemToArray(del, cJSON_CreateString(old));
-        cJSON_AddItemToArray(grave, cJSON_DetachItemViaPointer(entries, was));
       }
     }
     if (off <= 0) {
       if (ex) {
         map_put(&byKey, js_str(ex, "progress_key", ""), NULL);
         cJSON_AddItemToArray(del, cJSON_CreateString(key));
-        cJSON_AddItemToArray(grave, cJSON_DetachItemViaPointer(entries, ex));
       }
       continue;
-    } /* (kept until the map goes: it holds the key's text) */
+    }
     if (dur > 0 && dur < 60000)
       continue; /* (clips and trailers stay here) */
     cJSON *r = cJSON_CreateObject();
@@ -647,17 +645,11 @@ static void merge_prog(Cx *c) {
     cJSON_AddNumberToObject(r, "duration", (double)clamp_ll(dur));
     cJSON_AddNumberToObject(r, "last_watched", lt);
     cJSON_AddStringToObject(r, "progress_key", key);
-    if (ex) {
-      map_put(&byKey, js_str(r, "progress_key", ""), r);
-      cJSON_ReplaceItemViaPointer(entries, ex, r);
-    } else {
-      cJSON_AddItemToArray(entries, r);
-      map_put(&byKey, js_str(r, "progress_key", ""), r);
-    }
-    diff = 1;
+    cJSON_AddItemToArray(up, r);
+    map_put(&byKey, js_str(r, "progress_key", ""), r);
   }
   map_free(&byKey);
-  cJSON_Delete(grave);
+  cJSON_Delete(theirs); /* (the map held their keys' text) */
   if (cJSON_GetArraySize(del)) {
     cJSON *p = params(in);
     cJSON_AddItemToObject(p, "p_keys", del);
@@ -665,31 +657,14 @@ static void merge_prog(Cx *c) {
     o->delProg = body_of(p);
   } else
     cJSON_Delete(del);
-  int n = cJSON_GetArraySize(entries);
-  if (diff && n) { /* the rows as Nuvio takes them: only its own fields */
-    static const char *const f[] = { "content_id", "content_type", "video_id",     "season",      "episode",
-                                     "position",   "duration",     "last_watched", "progress_key" };
-    cJSON *clean = cJSON_CreateArray();
-    cJSON *e;
-    cJSON_ArrayForEach(e, entries) {
-      cJSON *r = cJSON_CreateObject();
-      for (unsigned i = 0; i < sizeof f / sizeof *f; i++) {
-        const cJSON *v = fld(e, f[i]);
-        if (!v && !strcmp(f[i], "position"))
-          v = fld(e, "position_ms");
-        if (!v && !strcmp(f[i], "duration"))
-          v = fld(e, "duration_ms");
-        cJSON_AddItemToObject(r, f[i], v ? cJSON_Duplicate(v, 1) : cJSON_CreateNull());
-      }
-      cJSON_AddItemToArray(clean, r);
-    }
-    cJSON *p = params(in);
-    cJSON_AddItemToObject(p, "p_entries", clean);
-    cJSON_AddStringToObject(p, "p_origin_client_id", in->client ? in->client : "");
+  int n = cJSON_GetArraySize(up);
+  if (n) {
+    cJSON *p = params_as_client(in);
+    cJSON_AddItemToObject(p, "p_entries", up);
     o->pushProg = body_of(p);
     o->nProg = n;
-  }
-  cJSON_Delete(entries);
+  } else
+    cJSON_Delete(up);
 }
 
 /* ---- watched: movies by timesWatched, episodes by state.nvEps ("S:E") ---------------------------- */

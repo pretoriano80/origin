@@ -118,6 +118,7 @@ static void signed_out(void) {
   answer("grant_type=refresh_token", 200, AGAIN);
   CHECK(!nv_signed_in() && !store_get("nvAccess", NULL) && !store_get("nvRefresh", NULL));
   int i = asked("/logout"); /* that session is still ended on the server */
+  CHECK(strstr(q[i].url, "/auth/v1/logout?scope=local")); /* that one alone: the phone stays signed in */
   CHECK(i >= 0 && !strcmp(q[i].bearer, "at-new"));
   answer("/logout", 204, "");
 }
