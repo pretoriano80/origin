@@ -27,6 +27,7 @@ int prof_kept(int index) {
 void prof_select(int index) {
   if (!prof_local()) {
     nv_profile_select(index);
+    acct_log("profile chosen");
     return;
   }
   if (index == sp_current())
@@ -35,6 +36,7 @@ void prof_select(int index) {
   sb_account_moved(); /* (anything still out for the old profile is dropped) */
   lib_invalidate();
   recs_account_changed();
+  acct_log("profile chosen");
 }
 int prof_can_add(void) {
   return prof_local() ? sp_count() < SP_MAX : nv_profile_count() < 6; /* (Nuvio's limit) */

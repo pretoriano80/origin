@@ -1,4 +1,5 @@
 #include "core/hproxy.h"
+#include "core/debuglog.h"
 #include "core/hlsrw.h"
 #include "core/convstat.h"
 #include "core/net.h"
@@ -306,6 +307,7 @@ void hproxy_cache_playback_end(void) {
   pthread_mutex_unlock(&mu);
   if (!old[0] || stat(old, &st) || st.st_dev != sessionDev || st.st_ino != sessionIno)
     return; /* never clean a replacement device mounted at the same path */
+  SB_DEBUG_LOG("[usb-cache] playback over: its temporary parts go\n");
   snprintf(gone, sizeof gone, "%s.ending", old);
   const char *cleanup = !rename(old, gone) ? gone : old; /* detach it from the next playback's session path */
   CacheCleanup *c = calloc(1, sizeof *c);
@@ -330,6 +332,7 @@ typedef struct {
   ino_t ino;
   time_t cutoff;
   unsigned configSerial;
+  int days; /* for the log */
 } CacheExpire;
 static unsigned cacheClearSerial;
 
@@ -364,6 +367,31 @@ static int cache_hash_dir(const char *name) {
     if (!((name[i] >= '0' && name[i] <= '9') || (name[i] >= 'a' && name[i] <= 'f')))
       return 0;
   return 1;
+}
+/* one title's kept parts, for the debug log: their size, and when they were last used */
+static uint64_t cache_measure(const char *dir, time_t *used) {
+  uint64_t bytes = 0;
+  struct stat st;
+  *used = lstat(dir, &st) ? 0 : st.st_mtime;
+  DIR *d = opendir(dir);
+  if (!d)
+    return 0;
+  struct dirent *e;
+  while ((e = readdir(d))) {
+    char p[1400];
+    if (e->d_name[0] == '.' || snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p || lstat(p, &st) ||
+        !S_ISREG(st.st_mode))
+      continue;
+    bytes += (uint64_t)st.st_size;
+    if (st.st_mtime > *used)
+      *used = st.st_mtime;
+  }
+  closedir(d);
+  return bytes;
+}
+#define MB(b) ((unsigned long long)((b) >> 20))
+static double cache_hours(time_t since) {
+  return difftime(time(NULL), since) / 3600;
 }
 static int cache_content_expired_locked(const char *dir, dev_t dev, time_t cutoff, time_t now) {
   struct stat ds;
@@ -400,6 +428,10 @@ static void cache_expire_now(const CacheExpire *c) {
       !usb_drive(&d) || strcmp(d.id, c->driveId) || lstat(c->root, &rs) || !S_ISDIR(rs.st_mode) ||
       S_ISLNK(rs.st_mode) || rs.st_dev != c->dev || rs.st_ino != c->ino || rs.st_uid != geteuid())
     return;
+  const int say = debug_logs_on();
+  int titles = 0, removed = 0;
+  uint64_t bytes = 0, freed = 0;
+  double longest = 0;
   DIR *root = opendir(c->root);
   if (root) {
     struct dirent *entry;
@@ -411,6 +443,11 @@ static void cache_expire_now(const CacheExpire *c) {
       if (snprintf(dir, sizeof dir, "%s/%s", c->root, entry->d_name) >= (int)sizeof dir || lstat(dir, &before) ||
           !S_ISDIR(before.st_mode) || S_ISLNK(before.st_mode) || before.st_uid != geteuid() || before.st_dev != c->dev)
         continue;
+      time_t used = 0;
+      uint64_t size = say ? cache_measure(dir, &used) : 0;
+      double unused = say ? cache_hours(used) : 0;
+      int gone = 0;
+      titles++;
       /* Do the broad directory walk without holding cacheMu. Recheck one candidate under the lock before removal,
          so a large cache scan cannot stall a media range request. */
       pthread_mutex_lock(&cacheMu);
@@ -420,12 +457,27 @@ static void cache_expire_now(const CacheExpire *c) {
           rs.st_dev == before.st_dev && rs.st_ino == before.st_ino &&
           cache_content_expired_locked(dir, c->dev, c->cutoff, time(NULL))) {
         cache_rm_tree(dir);
-        rmdir(dir);
+        gone = !rmdir(dir);
       }
       pthread_mutex_unlock(&cacheMu);
+      if (gone) {
+        removed++;
+        freed += size;
+        SB_DEBUG_LOG("[usb-cache] title %.8s removed: unused for %.1f h, %llu MB\n", entry->d_name, unused, MB(size));
+      } else {
+        bytes += size;
+        longest = unused > longest ? unused : longest;
+      }
     }
     closedir(root);
   }
+  if (say && c->days)
+    fprintf(stderr,
+            "[usb-cache] expiry check, limit %d day(s): %d title(s) found, %d removed (%llu MB), %d kept (%llu MB, the "
+            "longest unused for %.1f h)\n",
+            c->days, titles, removed, MB(freed), titles - removed, MB(bytes), longest);
+  else if (say)
+    fprintf(stderr, "[usb-cache] expiry check, limit never: %d title(s) kept (%llu MB)\n", titles, MB(bytes));
   /* A process killed during a manual wipe can leave a detached directory. Reap only old, app-owned tombstones. */
   pthread_mutex_lock(&cacheMu);
   if (__atomic_load_n(&cacheExpireConfigSerial, __ATOMIC_ACQUIRE) == c->configSerial && usb_drive(&d) &&
@@ -497,6 +549,7 @@ void hproxy_cache_maintenance(void) {
   snprintf(c->driveId, sizeof c->driveId, "%s", d.id);
   c->dev = rs.st_dev;
   c->ino = rs.st_ino;
+  c->days = days;
   c->cutoff = days ? now - (time_t)days * 24 * 60 * 60 : 0;
   c->configSerial = __atomic_load_n(&cacheExpireConfigSerial, __ATOMIC_ACQUIRE);
   cacheExpireBusy = 1;
@@ -552,6 +605,7 @@ int hproxy_cache_clear_persistent(const char *driveId) {
   pthread_mutex_unlock(&cacheMu);
   pthread_mutex_unlock(&mu);
   __atomic_store_n(&cacheClearing, 0, __ATOMIC_RELEASE);
+  SB_DEBUG_LOG("[usb-cache] emptied from Settings\n");
   CacheCleanup *c = calloc(1, sizeof *c);
   if (c) {
     snprintf(c->path, sizeof c->path, "%s", gone);
@@ -952,6 +1006,8 @@ static void cache_prune(const char *dir, int mode, const char *keep) {
       return;
     if (!oldest[0])
       return;
+    SB_DEBUG_LOG("[usb-cache] made room: the part unused the longest (%.1f h) removed, %llu MB kept of %llu%s\n",
+                 cache_hours(oldTime), MB(total), MB(cap), lowFree ? ", the drive is nearly full" : "");
     unlink(oldest);
     if (oldestMeta[0])
       unlink(oldestMeta);
@@ -1275,6 +1331,10 @@ static int cache_commit_entry(Conn *c, int partial) {
     unlink(c->cacheMetaPart);
     return 0;
   }
+  if (!partial)
+    SB_DEBUG_LOG("[usb-cache] whole answer saved (%llu-%llu/%llu, %llu bytes)\n",
+                 (unsigned long long)c->cache.rangeStart, (unsigned long long)c->cache.rangeEnd,
+                 (unsigned long long)c->cache.totalLen, (unsigned long long)c->cacheBytes);
   if (partial)
     fprintf(stderr, "[hproxy] debrid cache partial range saved (%llu-%llu/%llu, %llu bytes)\n",
             (unsigned long long)c->cache.rangeStart, (unsigned long long)c->cache.rangeEnd,
@@ -1360,6 +1420,9 @@ static void cache_finish(Conn *c, int httpStatus) {
   }
 
   if ((!complete && !partial) || c->cache.totalLen < c->e->minTotal) {
+    if (complete || partial)
+      SB_DEBUG_LOG("[usb-cache] not kept: a file of %llu KB where the addon promised over %llu MB\n",
+                   (unsigned long long)(c->cache.totalLen >> 10), MB(c->e->minTotal));
     cache_abort(&c->cacheFile, c->cachePart, c->cacheMetaPart);
     return;
   }
@@ -2769,6 +2832,13 @@ int hproxy_url_ex(const char *url, const char *req, const char *resp, int cacheM
                            ? __atomic_load_n(&cacheGeneration, __ATOMIC_ACQUIRE)
                            : 0;
   snprintf(e->cacheDir, sizeof e->cacheDir, "%s", cacheDir);
+  if (cacheMode && debug_logs_on()) { /* (the name its parts are kept under: the same one the expiry check says) */
+    unsigned char k[32];
+    cache_base_key(e, k);
+    fprintf(stderr, "[usb-cache] this stream is title %02x%02x%02x%02x, %s, known by %s\n", k[0], k[1], k[2], k[3],
+            cacheMode == HPROXY_CACHE_PERSISTENT ? "persistent" : "temporary",
+            e->cacheIdentity[0] ? "its file" : "its link");
+  }
   /* the file's name stays at the end: players and the subtitle reader guess the container from it */
   const char *q = strchr(url, '?'), *sl = url;
   for (const char *p = url; *p && (!q || p < q); p++)

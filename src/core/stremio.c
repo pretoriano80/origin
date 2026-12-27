@@ -2,6 +2,7 @@
 #include <limits.h>
 #include "core/anime_map.h"
 #include "core/stremio.h"
+#include "core/debuglog.h"
 #include "core/streamid.h"
 #include "core/bgtrailer.h"
 #include "core/audiolang.h"
@@ -27,6 +28,7 @@
 #include "core/iptv.h"
 #include "core/iptv_lists.h"
 #include <math.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -155,6 +157,25 @@ typedef struct {
   void *ud;
   int gen;
 } CbBox;
+/* Stremio answers HTTP 200 for what it refuses, with the reason in the body: said in the log. 1: it was refused */
+static int api_refused(const char *what, int st, const cJSON *j) {
+  const cJSON *e = js_obj(j, "error");
+  if (st == 200 && !e)
+    return 0;
+  if (e)
+    fprintf(stderr, "[stremio] %s refused: %.120s (code %d)\n", what, js_str(e, "message", "no reason"),
+            (int)js_num(e, "code", 0));
+  else
+    fprintf(stderr, "[stremio] %s: HTTP %d\n", what, st);
+  return 1;
+}
+/* library changes sent to the account: nothing waits for the answer, but a refusal must not go unseen */
+static void on_lib_sent(int st, const unsigned char *b, size_t n, void *ud) {
+  cJSON *j = st == 200 ? net_json(b) : NULL;
+  if (!api_refused("library changes", st, j))
+    SB_DEBUG_LOG("[stremio] library changes taken: %d title(s)\n", (int)(intptr_t)ud);
+  net_json_free(j);
+}
 static void on_login(int st, const unsigned char *b, size_t n, void *ud) {
   CbBox *x = ud;
   if (x->gen != acctGen) { /* (the viewer went back to the other account before this answer) */
@@ -171,6 +192,7 @@ static void on_login(int st, const unsigned char *b, size_t n, void *ud) {
     if (u)
       store_set_node("user", cJSON_Duplicate(u, 1));
     store_flush();
+    SB_DEBUG_LOG("[account] signed in to Stremio with the address\n");
     x->cb(1, NULL, x->ud);
   } else {
     const cJSON *e = js_obj(j, "error");
@@ -204,6 +226,8 @@ static void on_user(int st, const unsigned char *b, size_t n, void *ud) {
   const cJSON *r = js_obj(j, "result");
   if (r)
     store_set_node("user", cJSON_Duplicate(r, 1));
+  else if (x->gen == acctGen)
+    api_refused("the account's details", st, j);
   store_flush();
   net_json_free(j);
   x->cb(1, NULL, x->ud);
@@ -266,6 +290,7 @@ int sb_forget_local(void) {
   sp_forget(); /* (the profiles made here, and what each of them kept) */
   int saved = store_sign_out();
   lib_invalidate();
+  SB_DEBUG_LOG("[account] signed out of Stremio: its data here is gone%s\n", saved ? "" : " (not saved yet)");
   return saved;
 }
 /* addons */
@@ -307,6 +332,8 @@ static void on_addons(int st, const unsigned char *b, size_t n, void *ud) {
   cJSON *j = st == 200 ? net_json(b) : NULL;
   const cJSON *got = js_arr(js_obj(j, "result"), "addons");
   int changed = 0;
+  if (!api_refused("the account's addons", st, j))
+    SB_DEBUG_LOG("[stremio] the account's addons: %d\n", cJSON_GetArraySize(got));
   if (got && cJSON_GetArraySize(got)) {
     char *next = cJSON_PrintUnformatted(got);
     cJSON *cur = sb_addons_account();
@@ -2779,7 +2806,8 @@ void lib_push(const cJSON *items) {
       libHooks->sending(copy);
     cJSON_AddItemToArray(ch, copy);
   }
-  if (!cJSON_GetArraySize(ch)) {
+  int sent = cJSON_GetArraySize(ch);
+  if (!sent) {
     cJSON_Delete(ch);
     cJSON_Delete(o);
     return;
@@ -2787,7 +2815,7 @@ void lib_push(const cJSON *items) {
   cJSON_AddItemToObject(o, "changes", ch);
   char *body = cJSON_PrintUnformatted(o);
   cJSON_Delete(o);
-  net_post_json(STREMIO_API "/api/datastorePut", body, NULL, NULL);
+  net_post_json(STREMIO_API "/api/datastorePut", body, on_lib_sent, (void *)(intptr_t)sent);
   free(body);
 }
 static void push_item(cJSON *it) {
@@ -4536,6 +4564,7 @@ static void on_pull_meta(int st, const unsigned char *b, size_t n, void *ud) {
   if (!r->want) {
     fprintf(stderr, "[lib] the account's list was not read: HTTP %d, %u bytes\n", st, (unsigned)n);
     free(have);
+    api_refused("the library list", st, j);
     net_json_free(j);
     libSyncing = 0;
     r->changed = lib_migrate_legacy();
@@ -4574,6 +4603,8 @@ static void on_pull_meta(int st, const unsigned char *b, size_t n, void *ud) {
       np++;
     }
   }
+  SB_DEBUG_LOG("[lib] the account's list: %d title(s) there, %d here; %d newer there, %s%d newer here to send\n", nr,
+               cJSON_GetArraySize(lib_arr()), r->nwant, np >= 100 ? "at least " : "", np);
   free(have);
   net_json_free(j);
   if (np) {
@@ -4583,7 +4614,7 @@ static void on_pull_meta(int st, const unsigned char *b, size_t n, void *ud) {
     cJSON_AddItemToObject(o, "changes", push);
     char *body = cJSON_PrintUnformatted(o);
     cJSON_Delete(o);
-    net_post_json(STREMIO_API "/api/datastorePut", body, NULL, NULL);
+    net_post_json(STREMIO_API "/api/datastorePut", body, on_lib_sent, (void *)(intptr_t)np);
     free(body);
   } else
     cJSON_Delete(push);

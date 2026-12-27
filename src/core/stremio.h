@@ -41,6 +41,7 @@ int sb_init(void);
 /* ---- account ---- */
 int acct_other_kept(void); /* the other service is signed in on this device too */
 void acct_switch(void); /* over to the other service: the data swapped on this device, nothing downloaded first */
+void acct_log(const char *what); /* the debug log: what happened, then which account and profile are in use */
 void acct_begin_add(void); /* the account in use set aside, to sign in to the other service */
 int acct_restore_kept(
     void); /* no account in use and one kept: back to it (1). Also at start: an add that was left half way */

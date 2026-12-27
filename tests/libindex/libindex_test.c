@@ -51,6 +51,12 @@ int sp_local_only(void) {
 }
 void nv_push_soon(void) {}
 void store_touch_lazy(void) {}
+cJSON *net_json(const unsigned char *body) {
+  return cJSON_Parse((const char *)body);
+}
+void net_json_free(cJSON *j) {
+  cJSON_Delete(j);
+}
 unsigned net_post_json(const char *url, const char *body, NetCb cb, void *ud) {
   (void)url;
   (void)body;

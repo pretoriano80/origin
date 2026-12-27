@@ -7,6 +7,7 @@
    through their own merge calls. What came down last time is kept (<profile>.keys.json) so a removal on either side can
    be told from something the other side has not seen yet. */
 #include "core/nuvio.h"
+#include "core/debuglog.h"
 #include "core/stprof.h"
 #include "core/kidslock.h"
 #include "core/app.h"
@@ -529,6 +530,7 @@ int nv_logout(void) {
     lib_invalidate();
     recs_account_changed();
   }
+  acct_log("signed out of Nuvio");
   return saved;
 }
 
@@ -557,13 +559,23 @@ int acct_other_kept(void) {
   return acct_is_nuvio() ? stremio_file() : nuvio_kept();
 }
 static void push_forget(void);
-static void acct_moved(void) {
+void acct_log(const char *what) { /* (never the address, a name or a key: logs are shared) */
+  if (!debug_logs_on())
+    return;
+  int nv = acct_is_nuvio();
+  fprintf(stderr, "[account] %s: %s in use, %s, profile %d, library %d title(s); the other account: %s\n", what,
+          nv ? "Nuvio" : "Stremio", sb_signed_in() ? "signed in" : "not signed in",
+          nv ? nv_profile_current() : sp_current(), cJSON_GetArraySize(store_node("lib")),
+          acct_other_kept() ? "kept" : "none");
+}
+static void acct_moved(const char *what) {
   syncGen++;
   push_forget();
   sb_account_moved();
   store_flush();
   lib_invalidate();
   recs_account_changed();
+  acct_log(what);
 }
 void acct_switch(void) {
   if (device_kids_active())
@@ -579,7 +591,7 @@ void acct_switch(void) {
     store_scope_swap("stremio", s, ACCT_KEYS, NACCT);
     store_set("acctKind", "nuvio");
   }
-  acct_moved();
+  acct_moved("switched");
 }
 void acct_begin_add(void) {
   if (device_kids_active())
@@ -591,7 +603,7 @@ void acct_begin_add(void) {
     store_remove("acctKind");
   } else
     store_scope_swap("stremio", "none", ACCT_KEYS, NACCT);
-  acct_moved();
+  acct_moved("set aside, to sign in to the other service");
 }
 int acct_restore_kept(void) {
   if (device_kids_active())
@@ -607,7 +619,7 @@ int acct_restore_kept(void) {
     store_set("acctKind", "nuvio");
   } else
     return 0;
-  acct_moved();
+  acct_moved("the kept account is back");
   return 1;
 }
 
@@ -730,6 +742,7 @@ static void on_exchange(int st, const cJSON *j, void *ud) {
     keep_tokens(j);
     store_set("acctKind", "nuvio");
     store_flush();
+    SB_DEBUG_LOG("[account] signed in to Nuvio\n");
     x->cb(1, NULL, x->ud);
   } else
     x->cb(0, "Sign-in failed", x->ud);
@@ -782,6 +795,7 @@ static void on_password(int st, const cJSON *j, void *ud) {
     keep_tokens(j);
     store_set("acctKind", "nuvio");
     store_flush();
+    SB_DEBUG_LOG("[account] signed in to Nuvio\n");
     x->cb(1, NULL, x->ud);
   } else {
     const char *m = js_str(j, "error_description", js_str(j, "msg", NULL));

@@ -8,6 +8,7 @@ void settings_pointer_wheel(float x, float y, float dy);
 void settings_open_about(void);
 void settings_open_keys(void); /* Settings > Keys (the TMDB key, the Trakt id) */
 void settings_reload_language(const char *lang);
+void settings_log(void); /* the debug log: the version and the choices a log is read against */
 int settings_apply_pref(
     const char *key,
     const char *value); /* a setting from outside (a phone): kept and applied as a change here is; 1 = it changed */

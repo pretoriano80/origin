@@ -2860,6 +2860,24 @@ static void screen_fit_set(const char *v) {
   gfx_set_screen_fit(atoi(v) / 100.0f);
   img_set_draw_scale(gfx_scale());
 }
+/* The choices a log is read against, said at the start and when the debug logs are switched on. Named one by one: an
+   address, a key or a PIN must never get into a log that is shared */
+void settings_log(void) {
+  static const char *const K[] = { "uiLang",       "autoBest",          "resumeLast",
+                                   "bingeWatch",   "defaultAudioTrack", "defaultAudioTrack2",
+                                   "subsLang",     "subsLang2",         "subsNeeded",
+                                   "subsAutoSync", "trailerQuality",    "dvPrefer" };
+  if (!debug_logs_on())
+    return;
+  fprintf(stderr, "[setup] Origin %s; settings changed from the usual:", update_current());
+  int n = 0;
+  for (size_t i = 0; i < sizeof K / sizeof *K; i++) {
+    const char *v = store_get(K[i], NULL);
+    if (v && *v)
+      fprintf(stderr, "%s %s=%.24s", n++ ? "," : "", K[i], v);
+  }
+  fprintf(stderr, "%s\n", n ? "" : " none");
+}
 int settings_apply_pref(const char *k, const char *v) {
   if (!strcmp(store_get(k, ""), v))
     return 0;
@@ -2893,8 +2911,11 @@ int settings_apply_pref(const char *k, const char *v) {
     board_filters_changed();
   if (!strcmp(k, "netLogs"))
     net_logs_set(v);
-  if (!strcmp(k, "debugLogs"))
+  if (!strcmp(k, "debugLogs")) {
     debug_logs_set(v);
+    settings_log();
+    acct_log("debug logs switched");
+  }
   if (!strcmp(k, "updAuto"))
     upd_auto_set();
   if (!strncmp(k, "recsLang", 8) && k[8] >= '1' && k[8] <= '8' && !k[9]) {
@@ -3122,6 +3143,8 @@ static void set_val(Setting *o, const char *v, int dir) {
     return;
   }
   store_set(o->k, v);
+  SB_DEBUG_LOG("[setup] %.*s set to %.24s\n", (int)strcspn(o->k, "_"), o->k,
+               v); /* (what follows "_" may name an addon) */
   if (!strcmp(o->k, "partyOn")) {
     if (!partyapp_enabled())
       partyapp_stop();
@@ -3146,8 +3169,11 @@ static void set_val(Setting *o, const char *v, int dir) {
         lookS[i].off = motion_reduced(); /* Card shine greyed (and Off) while motion is reduced */
   if (!strcmp(o->k, "netLogs"))
     net_logs_set(v);
-  if (!strcmp(o->k, "debugLogs"))
+  if (!strcmp(o->k, "debugLogs")) {
     debug_logs_set(v);
+    settings_log();
+    acct_log("debug logs switched");
+  }
   if (!strcmp(o->k, "updAuto"))
     upd_auto_set();
   if (!strncmp(o->k, "recsLang", 8) && o->k[8] >= '1' && o->k[8] <= '8' && !o->k[9]) {

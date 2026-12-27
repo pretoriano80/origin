@@ -1360,6 +1360,8 @@ static void save_progress(int push) {
     return; /* the place asked isn't confirmed yet: the saved one stays */
   if (clip_suspect()) {
     P.lastSave = now_();
+    if (push)
+      SB_DEBUG_LOG("[player] place not saved: %.0f s long, a notice clip rather than the title\n", d);
     return;
   }
   if (!r81_place_sure())
@@ -1373,6 +1375,8 @@ static void save_progress(int push) {
     Item it = lib_item();
     lib_set_progress(P.id, &it, P.vid, at * 1000, d * 1000, push);
   }
+  if (push)
+    SB_DEBUG_LOG("[player] place saved: %.0f s of %.0f (%.0f%%)\n", at, d, at / d * 100);
   P.lastSave = now_();
 }
 /* (also for a film another app played: Settings > Playback > Player) */
@@ -1390,6 +1394,8 @@ static void mark_watched(int completed) {
   if (P.isTrailer || P.marked || P.downloadKey || live_channel() || getenv("SB_PLAY_NOSAVE") || clip_suspect())
     return;
   P.marked = 1;
+  SB_DEBUG_LOG("[player] marked as watched: %s, at %.0f s of %.0f\n",
+               completed ? "played to the end" : "on to the next one", video_time(), dur());
   if (completed && (episodic() || !strcmp(P.type, "movie")))
     history_completed(P.id, episodic(), P.season, P.episode);
   Item it = lib_item();
@@ -8509,6 +8515,9 @@ void player_play(const Stream *s, const char *type, const char *id, const char *
   if (autoPick && !live_channel() && kids_playable(type, id, vid) && sb_stream_stale(s, (double)time(NULL) * 1000) &&
       fresh_ask(s, vid, 0))
     return;
+  if (autoPick && s->savedAt > 1)
+    SB_DEBUG_LOG("[resume] the saved link is %.1f h old: used as it is\n",
+                 ((double)time(NULL) * 1000 - s->savedAt) / 3600e3);
   play_stream(s, vid, fromStart ? -1 : 0);
 }
 int player_play_download(int key) {

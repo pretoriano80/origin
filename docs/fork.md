@@ -76,6 +76,16 @@ After a restart of the TV, the drive is mounted for Origin alone. The script ref
 ## Logs
 **Settings > About > Debug logs** (off by default) adds the detailed lines about playback, requests, memory and syncing. A `[stall]` line names what held the app up for 40 ms or longer, such as saving or one service's answer. Turn it on before you repeat a problem, then use Share logs or Logs over the network. Errors are always logged.
 
+| Line | What it tells |
+|---|---|
+| `[setup]` | The version, the main choices that differ from the usual, and each setting changed |
+| `[account]` | Which account and profile are in use: at start, on a switch, a sign-in or a sign-out |
+| `[stremio]`, `[lib]` | What Stremio took or refused, with its reason, and how many titles are newer on each side |
+| `[usb-cache]` | What the expiry check removed and kept, what was cleared, and which cached title a stream is |
+| `[resume]`, `[player]` | How old a saved link is, and when a place or a watched mark is saved |
+
+These lines never contain your email address, a key or a PIN.
+
 ## For developers
 - `origin-build`, the folder with the toolchains and your keys, is beside the checkout. An existing `~/origin-build` is used while there is none beside it.
 - `tests/scriptsafe` fails when a script could delete a path made from an option that was left out.

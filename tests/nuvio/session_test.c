@@ -77,6 +77,12 @@ int device_kids_active(void) {
   return 0;
 }
 void lib_invalidate(void) {}
+int sb_signed_in(void) {
+  return 1;
+}
+int sp_current(void) {
+  return 0;
+}
 void recs_account_changed(void) {}
 void sb_account_moved(void) {}
 void tmdb_key_clear_nuvio(void) {}
