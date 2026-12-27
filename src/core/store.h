@@ -20,6 +20,10 @@ int store_commit_node(const char *key, cJSON *node);
 unsigned store_serial(void); /* bumps on every change: a value read once stays good while it holds */
 int store_write_atomic(const char *path, const void *data, size_t len);
 int store_flush(void); /* persists the latest state, including queued saves; 0 on failure */
+/* the same without waiting for the disk: a number to ask store_save_state() about (1: written, 0: not yet, -1: it could
+   not be, and is tried again by store_pump()); 0 when it could not be started */
+unsigned long long store_save_begin(void);
+int store_save_state(unsigned long long save);
 void store_pump(void); /* writes a little after the last change; call per frame */
 /* a node changed in place that can wait a minute to reach the disk (store_flush and any other change take it sooner) */
 void store_touch_lazy(void);

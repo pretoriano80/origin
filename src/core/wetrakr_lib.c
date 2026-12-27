@@ -312,7 +312,7 @@ typedef struct {
   cJSON *item;
   cJSON *state;
   cJSON *ownership_root;
-  int *flags, *before;
+  int *flags, *before, *codes;
   const cJSON *videos;
   int is_series, same;
   double movie_count;
@@ -583,6 +583,19 @@ void lib_history_names_tick(time_t now, int busy) {
   if (names.filled) { names.filled = 0; lib_state_changed(); }
 }
 
+/* season * 10000 + episode of each video, read once: a show's rows are looked for among all of its episodes */
+static int *episode_codes(const cJSON *videos, int n) {
+  int *codes = malloc((size_t)(n > 0 ? n : 1) * sizeof *codes), k = 0;
+  const cJSON *v;
+  if (!codes) return NULL;
+  cJSON_ArrayForEach(v, videos) {
+    const cJSON *sn = cJSON_GetObjectItemCaseSensitive(v, "season"), *en = cJSON_GetObjectItemCaseSensitive(v, "episode");
+    int ok = cJSON_IsNumber(sn) && cJSON_IsNumber(en) && sn->valuedouble >= 0 && sn->valuedouble < 100000 &&
+             en->valuedouble >= 0 && en->valuedouble < 10000;
+    if (k < n) codes[k++] = ok ? (int)sn->valuedouble * 10000 + (int)en->valuedouble : -1;
+  }
+  return codes;
+}
 int lib_history_apply_batch(const cJSON *updates) {
   int n = cJSON_GetArraySize(updates);
   if (!cJSON_IsArray(updates) || n <= 0 || n > 128)
@@ -668,6 +681,8 @@ int lib_history_apply_batch(const cJSON *updates) {
       prepared[i].before = malloc((size_t)vn * sizeof *prepared[i].before);
       if (!prepared[i].before) { ok = 0; break; }
       memcpy(prepared[i].before, prepared[i].flags, (size_t)vn * sizeof *prepared[i].before);
+      prepared[i].codes = episode_codes(videos, vn);
+      if (!prepared[i].codes) { ok = 0; break; }
       const cJSON *ep;
       cJSON_ArrayForEach(ep, episodes) {
         const cJSON *sn = cJSON_GetObjectItemCaseSensitive(ep, "season");
@@ -684,14 +699,9 @@ int lib_history_apply_batch(const cJSON *updates) {
             unmapped->valuedouble > 1000000 || unmapped->valuedouble != (double)(int)unmapped->valuedouble) {
           ok = 0; break;
         }
-        int k = 0;
-        const cJSON *video;
-        cJSON_ArrayForEach(video, videos) {
-          const cJSON *vs = cJSON_GetObjectItemCaseSensitive(video, "season");
-          const cJSON *ve = cJSON_GetObjectItemCaseSensitive(video, "episode");
-          if (cJSON_IsNumber(vs) && cJSON_IsNumber(ve) &&
-              (int)vs->valuedouble == (int)sn->valuedouble &&
-              (int)ve->valuedouble == (int)en->valuedouble) {
+        int code = (int)sn->valuedouble * 10000 + (int)en->valuedouble;
+        for (int k = 0; k < vn; k++) {
+          if (prepared[i].codes[k] == code) {
             char ownership_key[48];
             snprintf(ownership_key, sizeof ownership_key, "episode:%d:%d",
                      (int)sn->valuedouble, (int)en->valuedouble);
@@ -706,7 +716,6 @@ int lib_history_apply_batch(const cJSON *updates) {
             }
             prepared[i].flags[k] = merged_watched;
           }
-          k++;
         }
         /* An episode the addon does not list has no mark here: the others are not kept waiting for it. */
         if (!ok) break;
@@ -732,6 +741,7 @@ int lib_history_apply_batch(const cJSON *updates) {
     for (int i = 0; i < n; i++) {
       free(prepared[i].flags);
       free(prepared[i].before);
+      free(prepared[i].codes);
       cJSON_Delete(prepared[i].ownership_root);
     }
     free(prepared); return LIB_HISTORY_REFUSED;
@@ -744,6 +754,7 @@ int lib_history_apply_batch(const cJSON *updates) {
     if (p->same) {
       free(p->flags);
       free(p->before);
+      free(p->codes);
       cJSON_Delete(p->ownership_root);
       continue;
     }
@@ -774,25 +785,28 @@ int lib_history_apply_batch(const cJSON *updates) {
           cJSON_DeleteItemFromObjectCaseSensitive(p->state, "nvEps");
           nv = cJSON_AddArrayToObject(p->state, "nvEps");
         }
-        int k = 0;
-        const cJSON *video;
-        cJSON_ArrayForEach(video, p->videos) {
-          const cJSON *sn = cJSON_GetObjectItemCaseSensitive(video, "season");
-          const cJSON *en = cJSON_GetObjectItemCaseSensitive(video, "episode");
-          if (cJSON_IsNumber(sn) && cJSON_IsNumber(en) && sn->valuedouble > 0) {
-            char key[24];
-            snprintf(key, sizeof key, "%d:%d", (int)sn->valuedouble, (int)en->valuedouble);
-            int at = -1, j = 0;
-            const cJSON *mark;
-            cJSON_ArrayForEach(mark, nv) {
-              if (cJSON_IsString(mark) && !strcmp(mark->valuestring, key)) { at = j; break; }
-              j++;
-            }
-            if (p->flags[k] && at < 0) cJSON_AddItemToArray(nv, cJSON_CreateString(key));
-            else if (!p->flags[k] && at >= 0) cJSON_DeleteItemFromArray(nv, at);
-          }
-          k++;
+        /* The marks there, in the same numbers: one per episode, looked for among all of them */
+        int vn = cJSON_GetArraySize(p->videos), *has = calloc((size_t)vn + 1, sizeof *has);
+        for (cJSON *mark = nv ? nv->child : NULL, *next; has && mark; mark = next) {
+          int s = -1, e = -1, code, on = -1;
+          next = mark->next;
+          if (!cJSON_IsString(mark) || sscanf(mark->valuestring, "%d:%d", &s, &e) != 2 || s < 0 || e < 0 ||
+              s >= 100000 || e >= 10000) continue;
+          code = s * 10000 + e;
+          for (int k = 0; k < vn; k++)
+            if (p->codes[k] == code) { has[k] = 1; if (on != 1) on = p->flags[k]; }
+          if (on == 0 && s > 0) cJSON_Delete(cJSON_DetachItemViaPointer(nv, mark));
         }
+        for (int k = 0; has && k < vn; k++) {
+          if (!p->flags[k] || has[k] || p->codes[k] < 10000) continue; /* (specials have no mark there) */
+          char key[24];
+          snprintf(key, sizeof key, "%d:%d", p->codes[k] / 10000, p->codes[k] % 10000);
+          cJSON_AddItemToArray(nv, cJSON_CreateString(key));
+          for (int m = k + 1; m < vn; m++)
+            if (p->codes[m] == p->codes[k]) has[m] = 1;
+        }
+        if (!has) incomplete = 1;
+        free(has);
       }
     }
     if (p->last_watched[0]) {
@@ -805,16 +819,16 @@ int lib_history_apply_batch(const cJSON *updates) {
     history_push_note(p->item->string);
     free(p->flags);
     free(p->before);
+    free(p->codes);
     cJSON_Delete(p->ownership_root);
     p->ownership_root = NULL;
   }
   free(prepared);
   if (!written) return n;
   lib_state_changed();
-  /* Mark dirty without blocking on eMMC: store_pump() writes asynchronously
-   * after a short delay, and history_apply_tick() flushes at bounded intervals.
-   * The batch is idempotent, so a crash before durability just means replay. */
-  if (!store_set_node("lib", store_node("lib"))) return -1;
+  /* On the disk within a minute (writing the whole state for each page would hold the main thread every time), and
+   * before the history is acknowledged. A crash before that just means the same batch again. */
+  store_touch_lazy();
   /* Not acknowledged when a title's record of whose plays they are was not kept:
    * the writes are idempotent, so the same batch is applied again. */
   return incomplete ? -1 : n;

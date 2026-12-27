@@ -146,11 +146,9 @@ int net_pipe_sync(const char *url, const char *headers, int head,
 
 
 static int wait_export(cJSON **batch, WetrakrHistoryManifestCursor *next,
-                       int *done, size_t *queue_count, int *additions_only,
-                       int *snapshot_applied, int *membership_pending) {
+                       int *done, size_t *queue_count, int *snapshot_applied) {
   for (int i = 0; i < 5000; i++) {
-    int r = wetrakr_history_transfer_export_poll(batch, next, done, queue_count,
-                                                 additions_only, snapshot_applied, membership_pending);
+    int r = wetrakr_history_transfer_export_poll(batch, next, done, queue_count, snapshot_applied);
     if (r != 0) return r;
     usleep(1000);
   }
@@ -247,27 +245,25 @@ int main(void) {
   cJSON *manifest = NULL;
   int manifest_done = 0;
   size_t pending_queue = 0;
-  int queue_additions_only = 0, snapshot_applied = 0, membership_pending = 0;
-  int transfer_started = wetrakr_history_transfer_export_start(dir, scope, &transfer_cursor, 1);
+  int snapshot_applied = 0;
+  int transfer_started = wetrakr_history_transfer_export_start(dir, scope, &transfer_cursor, 1, 0);
   check(transfer_started == 1, "start asynchronous manifest export");
-  int transfer_result = wait_export(&manifest, &transfer_next, &manifest_done, &pending_queue, &queue_additions_only, &snapshot_applied, &membership_pending);
+  int transfer_result = wait_export(&manifest, &transfer_next, &manifest_done, &pending_queue, &snapshot_applied);
   check(transfer_result == WETRAKR_HISTORY_TRANSFER_OK && cJSON_IsArray(manifest) &&
         cJSON_GetArraySize(manifest) == 1, "export first bounded movie manifest page");
   check(pending_queue > 0, "export reports pending Journal queue size from same state snapshot");
-  check(!queue_additions_only, "individual play removals remain ineligible for additive-only acknowledgement");
-  check(!membership_pending, "show/season membership is represented in the manifest");
   if (manifest && cJSON_GetArraySize(manifest) == 1)
     check(cJSON_IsString(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(manifest, 0), "kind")) &&
         !strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(cJSON_GetArrayItem(manifest, 0), "kind")), "movie"),
           "manifest page contains provider-neutral movie summary");
   cJSON_Delete(manifest); manifest = NULL;
   transfer_cursor = transfer_next;
-  int saw_episode_manifest = 0, saw_membership_manifest = 0, manifest_pages = 1;
+  int saw_episode_manifest = 0, manifest_pages = 1;
   while (!manifest_done && manifest_pages < 16) {
-    transfer_started = wetrakr_history_transfer_export_start(dir, scope, &transfer_cursor, 128);
+    transfer_started = wetrakr_history_transfer_export_start(dir, scope, &transfer_cursor, 128, 0);
     check(transfer_started == 1, "start next manifest page without main-thread file access");
     transfer_result = wait_export(&manifest, &transfer_next, &manifest_done, &pending_queue,
-                                  &queue_additions_only, &snapshot_applied, &membership_pending);
+                                  &snapshot_applied);
     check(transfer_result == WETRAKR_HISTORY_TRANSFER_OK && cJSON_IsArray(manifest),
           "manifest cursor resumes with the next bounded section");
     if (!cJSON_IsArray(manifest)) break;
@@ -279,16 +275,13 @@ int main(void) {
         check(cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(row, "ids")),
               "episode manifest includes parent-show external identifiers");
       }
-      if (kind && !strcmp(kind, "membership")) saw_membership_manifest = 1;
     }
     cJSON_Delete(manifest); manifest = NULL;
     transfer_cursor = transfer_next;
     manifest_pages++;
   }
-  check(manifest_done, "manifest export reports completion after movies, episodes and memberships");
+  check(manifest_done, "manifest export reports completion after movies and episodes");
   check(saw_episode_manifest, "manifest includes episode record after movie section");
-  check(saw_membership_manifest, "manifest includes watched-show membership records");
-  check(!membership_pending, "all valid show/season membership is representable");
 
   /* Exercise acknowledgement against a copy so later worker regression cases
      can continue to inspect the original pending queue. */
@@ -310,16 +303,67 @@ int main(void) {
         "acknowledged queue and applied marker persist after state reload");
   wetrakr_history_state_free(state);
   transfer_cursor = (WetrakrHistoryManifestCursor){0};
-  check(wetrakr_history_transfer_export_start(ack_dir, scope, &transfer_cursor, 128) == 1,
+  check(wetrakr_history_transfer_export_start(ack_dir, scope, &transfer_cursor, 128, 0) == 1,
         "start export status check for an already-applied snapshot");
   manifest = NULL; transfer_next = (WetrakrHistoryManifestCursor){0};
   transfer_result = wait_export(&manifest, &transfer_next, &manifest_done,
-                                &pending_queue, &queue_additions_only, &snapshot_applied, &membership_pending);
+                                &pending_queue, &snapshot_applied);
   check(transfer_result == WETRAKR_HISTORY_TRANSFER_OK && snapshot_applied &&
         manifest_done && cJSON_IsArray(manifest) && cJSON_GetArraySize(manifest) == 0 &&
-        pending_queue == 0 && !membership_pending,
+        pending_queue == 0,
         "already-applied clean snapshot short-circuits without re-exporting Library records");
   cJSON_Delete(manifest);
+
+  /* Once a whole pass was acknowledged, only the titles the waiting events are about are sent; a whole pass sends all,
+     and a show's episodes together, in whatever order they were watched */
+  {
+    FILE *f = fopen(state_path, "rb");
+    char *text = calloc(1, 1 << 20);
+    check(f && text && fread(text, 1, (1 << 20) - 1, f) > 0, "read the state with its waiting events");
+    if (f) fclose(f);
+    cJSON *raw = cJSON_Parse(text);
+    free(text);
+    cJSON *model = cJSON_GetObjectItem(raw, "model"), *mv = cJSON_GetObjectItem(model, "movies"),
+          *ep = cJSON_GetObjectItem(model, "episodes");
+    check(mv && mv->child && ep && ep->child, "the model has a film and an episode");
+    cJSON_AddItemToObject(mv, "777", cJSON_Duplicate(mv->child, 1));
+    static const char *const turns[] = { "9001:1:1", "9002:1:1", "9001:1:2", "9002:1:2" };
+    for (int i = 0; i < 4; i++) cJSON_AddItemToObject(ep, turns[i], cJSON_Duplicate(ep->child, 1));
+    cJSON_ReplaceItemInObject(raw, "library_snapshot_applied", cJSON_CreateTrue());
+    cJSON_ReplaceItemInObject(raw, "library_snapshot_all_titles", cJSON_CreateTrue());
+    char *out = cJSON_PrintUnformatted(raw);
+    f = fopen(ack_path, "wb");
+    check(f && out && fputs(out, f) >= 0 && fclose(f) == 0, "a state with titles no event is about");
+    free(out);
+    cJSON_Delete(raw);
+    for (int full = 0; full < 2; full++) {
+      int others = 0, wanted = 0, done = 0, pages = 0, mixed = 0;
+      WetrakrHistoryManifestCursor at = {0}, after = {0};
+      while (!done && pages++ < 16) {
+        manifest = NULL;
+        check(wetrakr_history_transfer_export_start(ack_dir, scope, &at, 128, full) == 1 &&
+              wait_export(&manifest, &after, &done, &pending_queue, &snapshot_applied) == WETRAKR_HISTORY_TRANSFER_OK,
+              "a page of the pass");
+        const cJSON *row;
+        const char *show = NULL;
+        cJSON_ArrayForEach(row, manifest) {
+          const char *id = cJSON_GetStringValue(cJSON_GetObjectItem(row, "remote_id"));
+          if (!strcmp(id, "777") || !strcmp(id, "9001") || !strcmp(id, "9002")) others++;
+          else wanted++;
+          if (show && !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(row, "kind")), "episode") && strcmp(show, id)) mixed = 1;
+          show = !strcmp(cJSON_GetStringValue(cJSON_GetObjectItem(row, "kind")), "episode") ? id : NULL;
+        }
+        cJSON_Delete(manifest);
+        at = after;
+      }
+      check(done && wanted > 0 && !mixed, "the titles the events are about are there, one show a page");
+      check(others == (full ? 5 : 0), full ? "a whole pass has every title" : "nothing else is gone through again");
+      check(pages <= (full ? 4 : 2), "a show is one page, not one for each episode");
+    }
+    check(pending_queue > 0, "the events wait until acknowledged");
+    check(wetrakr_history_transfer_ack_start(ack_dir, scope, pending_queue, 1) == 1 && wait_ack() == 1,
+          "a play taken back is acknowledged with the others");
+  }
 
   int before = calls;
   started = wetrakr_history_worker_start("client-test", "token-test", 7, 3,

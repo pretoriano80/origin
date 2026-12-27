@@ -17,11 +17,6 @@ typedef struct {
  * compact remote target summary, not an Origin Library mutation. next_cursor
  * is the position after the last returned row. done is true only when both
  * model sections have been exhausted. */
-/* True only when the membership sections are malformed and cannot be
- * represented in the manifest. Membership rows are sidecar-only: Origin does
- * not have a separate show/season membership field, and they must not be
- * converted into synthetic episode plays. */
-int wetrakr_history_manifest_has_unrepresented_membership(const cJSON *model_json);
 
 cJSON *wetrakr_history_manifest_batch(const cJSON *model_json,
                                       const WetrakrHistoryManifestCursor *cursor,

@@ -828,6 +828,21 @@ void cache_write(const char *key, const unsigned char *data, size_t len) {
   cix_put(h1, h2, (long)time(NULL)); /* (the file will be there: asked about at once) */
   write_later_x(p, c, len, 1, h1, h2, 0);
 }
+/* the state printed here, and written by the writer thread. Its generation; 0: no memory */
+static unsigned long long save_later(void) {
+  unsigned long long generation = ++stateGeneration;
+#if SB_STATE_MIRROR
+  mirror_sync();
+#endif
+  char *t = cJSON_PrintUnformatted(root);
+  if (!t) {
+    report_state(generation, 0);
+    return 0;
+  }
+  dirty = dirtyLazy = 0;
+  write_later_x(path, (unsigned char *)t, strlen(t), 0, 0, 0, generation);
+  return generation;
+}
 int store_flush(void) {
   storescope_held_retry(); /* (a profile's data that could not be written at a switch) */
 #if SB_STATE_MIRROR
@@ -867,6 +882,28 @@ int store_flush(void) {
   if (ok && cleanupPending)
     store_forget_copies(); /* (a sign-out's copies, owed since state.json had the key) */
   return ok;
+}
+/* The latest state on its way to the disk, written by the writer thread: the caller asks store_save_state() until it
+   is there, and nothing waits for the flash. 0: it could not be started */
+unsigned long long store_save_begin(void) {
+  if (noSave)
+    return store_flush() ? stateGeneration : 0; /* (the file nothing may be written over is moved aside first) */
+  unsigned long long generation = stateGeneration;
+  pthread_mutex_lock(&stateMu);
+  int persisted = statePersisted == generation;
+  pthread_mutex_unlock(&stateMu);
+  if (!dirty && (persisted || !(__atomic_load_n(&stateReport, __ATOMIC_RELAXED) == ((generation << 1) | 1))))
+    return generation; /* there already, or on its way */
+  return save_later();
+}
+int store_save_state(unsigned long long generation) {
+  pthread_mutex_lock(&stateMu);
+  int persisted = statePersisted >= generation;
+  pthread_mutex_unlock(&stateMu);
+  if (persisted)
+    return 1;
+  unsigned long long report = __atomic_load_n(&stateReport, __ATOMIC_RELAXED);
+  return (report >> 1) >= generation && (report & 1) ? -1 : 0;
 }
 /* Changes one top-level branch and returns only when state.json holds it (written, synced). The live state keeps the
    change only if the write succeeded: on failure the branch is put back as it was, so what the app shows and what a
@@ -963,17 +1000,7 @@ void store_pump(void) {
 #endif
   if (!dirty || noSave || SDL_GetTicks() - dirtyAt <= (dirtyLazy && saveWait < SAVE_LAZY_MS ? SAVE_LAZY_MS : saveWait))
     return;
-  unsigned long long generation = ++stateGeneration;
-#if SB_STATE_MIRROR
-  mirror_sync();
-#endif
-  char *t = cJSON_PrintUnformatted(root);
-  if (t) {
-    dirty = dirtyLazy = 0;
-    write_later_x(path, (unsigned char *)t, strlen(t), 0, 0, 0, generation);
-  } else {
-    report_state(generation, 0);
-  }
+  save_later();
 }
 
 /* ---- an account's own data, set aside (profiles): core/storescope.c ---- */

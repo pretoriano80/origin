@@ -17,16 +17,16 @@ typedef enum {
 } WetrakrHistoryTransferResult;
 
 /* Starts an asynchronous read/export of one bounded manifest page. Only one
- * transfer operation may be active. data_dir/scope are copied before return. */
+ * transfer operation may be active. data_dir/scope are copied before return.
+ * full: every title. Otherwise, once a whole pass was acknowledged, only those the waiting Journal events are about. */
 int wetrakr_history_transfer_export_start(const char *data_dir, const char *scope,
                                           const WetrakrHistoryManifestCursor *cursor,
-                                          size_t limit);
+                                          size_t limit, int full);
 /* Non-blocking poll. On success, *batch is caller-owned (possibly empty), and
  * next/done/queue_count describe the exact state snapshot used for this page. */
 int wetrakr_history_transfer_export_poll(cJSON **batch,
                                          WetrakrHistoryManifestCursor *next,
-                                         int *done, size_t *queue_count, int *queue_additions_only,
-                                         int *snapshot_applied, int *membership_pending);
+                                         int *done, size_t *queue_count, int *snapshot_applied);
 
 /* Acknowledge queue entries only after the corresponding provider batch has
  * been durably saved. The file is reloaded and modified on a worker thread. */

@@ -172,14 +172,6 @@ fail:
   return 0;
 }
 
-/* Membership is now represented in the manifest. Missing show IDs are carried
- * as unresolved rows, not treated as a fatal manifest error. */
-int wetrakr_history_manifest_has_unrepresented_membership(const cJSON *model_json) {
-  const cJSON *shows = field(model_json, "shows");
-  const cJSON *seasons = field(model_json, "seasons");
-  return (shows && !cJSON_IsObject(shows)) || (seasons && !cJSON_IsObject(seasons));
-}
-
 static const cJSON *section_map(const cJSON *model, const char *section) {
   if (!strcmp(section, "movies")) return field(model, "movies");
   if (!strcmp(section, "episodes")) return field(model, "episodes");

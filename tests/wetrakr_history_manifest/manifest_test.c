@@ -158,7 +158,6 @@ int main(void) {
   assert(!strcmp(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(membership_row, "membership_type")), "season"));
   assert(cJSON_GetNumberValue(cJSON_GetObjectItemCaseSensitive(membership_row, "season")) == 2);
   cJSON_Delete(membership_batch);
-  assert(!wetrakr_history_manifest_has_unrepresented_membership(membership_model));
   cJSON_Delete(membership_model);
 
   cJSON_Delete(model);

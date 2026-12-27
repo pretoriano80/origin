@@ -34,10 +34,6 @@ cJSON *wetrakr_history_apply_queue_batch(const WetrakrHistoryApplyQueue *queue,
 int wetrakr_history_apply_queue_ack(WetrakrHistoryApplyQueue *queue, size_t count);
 
 size_t wetrakr_history_apply_queue_count(const WetrakrHistoryApplyQueue *queue);
-/* True only when every pending event is an additive movie/episode play that
- * the current aggregate manifest adapter can represent. Removals and show or
- * season membership events must remain pending until their adapter exists. */
-int wetrakr_history_apply_queue_additions_only(const WetrakrHistoryApplyQueue *queue);
 int wetrakr_history_apply_queue_cursor(const WetrakrHistoryApplyQueue *queue,
                                        WetrakrJournalCursor *out);
 cJSON *wetrakr_history_apply_queue_to_json(const WetrakrHistoryApplyQueue *queue);

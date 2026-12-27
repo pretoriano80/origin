@@ -128,33 +128,6 @@ int wetrakr_history_apply_queue_ack(WetrakrHistoryApplyQueue *q, size_t count) {
 size_t wetrakr_history_apply_queue_count(const WetrakrHistoryApplyQueue *q) {
   return q && cJSON_IsArray(q->events) ? (size_t)cJSON_GetArraySize(q->events) : 0;
 }
-int wetrakr_history_apply_queue_additions_only(const WetrakrHistoryApplyQueue *q) {
-  if (!q || !cJSON_IsArray(q->events)) return 0;
-  const cJSON *event;
-  cJSON_ArrayForEach(event, q->events) {
-    const cJSON *category = cJSON_GetObjectItemCaseSensitive(event, "category");
-    const cJSON *status = cJSON_GetObjectItemCaseSensitive(event, "status");
-    const cJSON *type = cJSON_GetObjectItemCaseSensitive(event, "type");
-    const cJSON *play_id = cJSON_GetObjectItemCaseSensitive(event, "play_id");
-    if (!cJSON_IsString(category) || strcmp(category->valuestring, "watched") ||
-        !cJSON_IsString(status) || !cJSON_IsString(type)) return 0;
-    if (!strcmp(type->valuestring, "movie") || !strcmp(type->valuestring, "episode")) {
-      /* Aggregate movie/episode imports can represent additions and date
-       * corrections. Exact play removals still require the per-play baseline
-       * reconciliation and must not be acknowledged by this additive adapter. */
-      if ((strcmp(status->valuestring, "added") && strcmp(status->valuestring, "updated")) ||
-          !cJSON_IsString(play_id) || !play_id->valuestring || !play_id->valuestring[0]) return 0;
-    } else if (!strcmp(type->valuestring, "show") || !strcmp(type->valuestring, "season")) {
-      /* Show/season membership is represented by Origin's aired-episode
-       * watched flags, not by synthesizing individual play records. Removing
-       * membership does not unwatch the underlying individual plays. */
-      if (strcmp(status->valuestring, "added") && strcmp(status->valuestring, "removed")) return 0;
-      if (cJSON_IsString(play_id) && play_id->valuestring[0]) return 0;
-    } else return 0;
-  }
-  return 1;
-}
-
 int wetrakr_history_apply_queue_cursor(const WetrakrHistoryApplyQueue *q,
                                        WetrakrJournalCursor *out) {
   if (!q || !out || !q->applied_cursor.valid) return 0;

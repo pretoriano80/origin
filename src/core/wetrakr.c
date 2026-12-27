@@ -139,7 +139,6 @@ static time_t historySyncNextAt;
 static time_t historySyncRequestedAt;
 static int historyWorkerRunning;
 static unsigned historyApplyMetaToken;
-static unsigned long long historyApplyLastFlushMs;
 static void history_apply_tick(time_t now);
 static void planning_progress_tick(void);
 static void planning_progress_import_missing_tick(void);
@@ -172,13 +171,24 @@ static struct {
   WetrakrHistoryManifestCursor cursor, nextCursor;
   cJSON *batch, *metaVideos;
   Item metaItem; /* the title metaVideos is of */
-  int pageDone, queueAdditionsOnly, allResolved;
+  int pageDone;
+  int full; /* every title is gone through, not only what the Journal brought */
+  int waitLibrary; /* titles left for later: the account's list could not be read */
+  int pagesDone; /* all applied: the library is on its way to the disk, then the queue is acknowledged */
+  unsigned long long save;
+  unsigned pages, titles;
+  unsigned long long startedMs, nextMs;
   size_t queueCount;
   char seriesOriginId[128];
   time_t retryAt;
 } historyApply;
-static int historyNoMetaPasses; /* passes in a row kept open for noMeta shows alone */
-#define WETRAKR_NO_META_PASSES 3
+/* Every title is gone through again once a week (another copy of the library may have replaced this one), a day later
+ * when shows were without an episode list; in between, only what changed at WeTrakr. */
+#define WETRAKR_FULL_S (7 * 86400)
+#define WETRAKR_FULL_SOON_S 86400
+#define WETRAKR_FULL_KEY "wetrakrHistoryFull"
+/* Between two pages while the remote is in use: a page is a show's whole episode list. */
+#define WETRAKR_PAGE_GAP_MS 120
 #define WETRAKR_LIBRARY_WAIT_S 90
 
 /* A title is only added once the account's list was read: one saved on another device would be written over. 1: go on;
@@ -2118,6 +2128,20 @@ static int history_origin_identity(char *out, size_t cap) {
   return n > 0 && (size_t)n < cap;
 }
 
+/* "scope when": when that account's whole history is due again */
+static int history_full_due(const char *scope, time_t now) {
+  const char *kept = store_get(WETRAKR_FULL_KEY, "");
+  size_t n = strlen(scope);
+  if (strncmp(kept, scope, n) || kept[n] != ' ') return 1;
+  time_t at = (time_t)strtoll(kept + n + 1, NULL, 10);
+  return now >= at || at - now > WETRAKR_FULL_S;
+}
+static void history_full_next(const char *scope, time_t at) {
+  char v[WETRAKR_HISTORY_WORKER_SCOPE_CAP + 32];
+  snprintf(v, sizeof v, "%s %lld", scope, (long long)at);
+  store_set(WETRAKR_FULL_KEY, v);
+}
+
 static void history_apply_reset(void) {
   cJSON_Delete(historyApply.batch);
   cJSON_Delete(historyApply.metaVideos);
@@ -2133,6 +2157,7 @@ static void history_apply_meta_ready(cJSON *meta, void *ud) {
   historyApply.metaRequestedAt = 0;
   const cJSON *videos = cJSON_GetObjectItemCaseSensitive(meta, "videos");
   if (cJSON_GetArraySize(videos) > 0) {
+    if (sb_meta_cached("series", historyApply.seriesOriginId) == meta) return; /* (kept there: read at the next tick) */
     cJSON *copy = cJSON_Duplicate(videos, 1);
     if (copy) {
       cJSON_Delete(historyApply.metaVideos);
@@ -2147,24 +2172,24 @@ static void history_apply_meta_ready(cJSON *meta, void *ud) {
 
 static int history_apply_export_start(void) {
   int started = wetrakr_history_transfer_export_start(store_data_dir(), historyApply.scope,
-                                                       &historyApply.cursor, 128);
+                                                       &historyApply.cursor, 128, historyApply.full);
   if (started == 1) historyApply.exportWaiting = 1;
   return started;
 }
 
 static void history_apply_finish(time_t now, int acknowledged) {
   lib_history_push_flush();
-  if (acknowledged)
-    SB_DEBUG_LOG("[wetrakr-history] Library snapshot applied; additive Journal events durably acknowledged scope=%s\n",
-                 historyApply.scope);
-  else if (historyApply.queueCount && (!historyApply.queueAdditionsOnly || !historyApply.allResolved))
-    SB_DEBUG_LOG("[wetrakr-history] Library snapshot partially applied; unresolved or non-additive Journal events retained scope=%s\n",
-                 historyApply.scope);
-  else
-    SB_DEBUG_LOG("[wetrakr-history] Library snapshot applied; no pending Journal acknowledgement required scope=%s\n",
-                 historyApply.scope);
+  if (historyApply.pages)
+    SB_DEBUG_LOG("[wetrakr-history] %s applied: pages=%u titles=%u in %.1f s, without episodes=%d, changes acknowledged=%zu%s\n",
+                 historyApply.full ? "whole history" : "changes", historyApply.pages, historyApply.titles,
+                 (double)(wetrakr_now_ms() - historyApply.startedMs) / 1000, historyApply.noMeta,
+                 acknowledged ? historyApply.queueCount : (size_t)0,
+                 historyApply.waitLibrary ? " (the account's list could not be read: tried again)" : "");
+  int again = historyApply.waitLibrary;
+  if (acknowledged && historyApply.full)
+    history_full_next(historyApply.scope, now + (historyApply.noMeta ? WETRAKR_FULL_SOON_S : WETRAKR_FULL_S));
   history_apply_reset();
-  historySyncNextAt = now + 900;
+  historySyncNextAt = now + (again ? 3600 : 900);
 }
 
 static void history_apply_fail(time_t now, const char *reason) {
@@ -2202,11 +2227,12 @@ static int history_apply_batch_now(time_t now) {
         if (js_num(row, "timesWatched", 0) <= 0 || !planning_entry_id(row, id, sizeof id)) continue;
         int known = library_known(now, &historyApply.unknownSince);
         if (!known) { cJSON_Delete(updates); return 0; }
-        if (known > 0 && lib_history_title_new("movie", id, ids, NULL, originId, sizeof originId))
+        if (known < 0) historyApply.waitLibrary = 1;
+        else if (lib_history_title_new("movie", id, ids, NULL, originId, sizeof originId))
           resolved = WETRAKR_RESOLVE_FOUND;
       }
       if (resolved != WETRAKR_RESOLVE_FOUND) {
-        historyApply.allResolved = 0;
+        SB_DEBUG_LOG("[wetrakr-history] no place in the library for movie %s\n", js_str(row, "remote_id", "?"));
         continue; /* one unknown title must not block other resolved rows */
       }
       cJSON *u = cJSON_CreateObject();
@@ -2251,10 +2277,11 @@ static int history_apply_batch_now(time_t now) {
       }
       int known = library_known(now, &historyApply.unknownSince);
       if (!known) { cJSON_Delete(updates); return 0; }
-      if (known > 0) resolved = WETRAKR_RESOLVE_FOUND; /* added below, once its episodes are known */
+      if (known < 0) historyApply.waitLibrary = 1;
+      else resolved = WETRAKR_RESOLVE_FOUND; /* added below, once its episodes are known */
     }
     if (resolved != WETRAKR_RESOLVE_FOUND) {
-      historyApply.allResolved = 0;
+      SB_DEBUG_LOG("[wetrakr-history] no place in the library for show %s\n", remoteShow);
       cJSON_Delete(updates);
       goto advance_manifest_page;
     }
@@ -2283,6 +2310,7 @@ static int history_apply_batch_now(time_t now) {
       cJSON_Delete(updates);
       if (historyApply.metaFailed) {
         historyApply.noMeta++;
+        SB_DEBUG_LOG("[wetrakr-history] no addon has the episodes of %s\n", originId);
         historyApply.metaFailed = 0;
         goto advance_manifest_page;
       }
@@ -2293,13 +2321,13 @@ static int history_apply_batch_now(time_t now) {
       char id[128];
       snprintf(id, sizeof id, "%s", originId);
       if (!lib_history_title_new("series", id, ids, &historyApply.metaItem, originId, sizeof originId)) {
-        historyApply.allResolved = 0;
+        SB_DEBUG_LOG("[wetrakr-history] no place in the library for show %s\n", remoteShow);
         cJSON_Delete(updates);
         goto advance_manifest_page;
       }
     }
     cJSON *u = cJSON_CreateObject();
-    cJSON *videoCopy = cJSON_Duplicate(videos, 1);
+    cJSON *videoCopy = cJSON_CreateArrayReference(videos->child); /* (read alone: a long show's list is not copied) */
     cJSON *episodes = cJSON_CreateArray();
     if (!u || !videoCopy || !episodes) {
       cJSON_Delete(u); cJSON_Delete(videoCopy); cJSON_Delete(episodes); cJSON_Delete(updates); return -1;
@@ -2378,7 +2406,6 @@ static int history_apply_batch_now(time_t now) {
       /* One title's row the library cannot take: the others go in one by one, and
        * the rest of the history is not kept waiting for it. */
       SB_DEBUG_LOG("[wetrakr-history] manifest page has a title the Library cannot take; applying one by one\n");
-      historyApply.allResolved = 0;
       applied = update_count;
       for (cJSON *u; (u = cJSON_DetachItemFromArray(updates, 0));) {
         cJSON *one = cJSON_CreateArray();
@@ -2395,8 +2422,8 @@ static int history_apply_batch_now(time_t now) {
     }
   } else cJSON_Delete(updates);
 advance_manifest_page:
-  SB_DEBUG_LOG("[wetrakr-history] manifest page kind=%s rows=%d matched-library=%d done=%d\n",
-               kind, count, update_count, historyApply.pageDone);
+  historyApply.pages++;
+  historyApply.titles += (unsigned)update_count;
   cJSON_Delete(historyApply.batch);
   historyApply.batch = NULL;
   cJSON_Delete(historyApply.metaVideos);
@@ -2414,9 +2441,8 @@ static void history_apply_tick(time_t now) {
      * batch is safe to replay because the provider merge is monotonic/idempotent. */
     if (historyApply.exportWaiting) {
       cJSON *discard = NULL; WetrakrHistoryManifestCursor next; int done = 0; size_t q = 0;
-      int ackable = 0, snapshotApplied = 0, membershipPending = 0;
-      int r = wetrakr_history_transfer_export_poll(&discard, &next, &done, &q,
-                                                   &ackable, &snapshotApplied, &membershipPending);
+      int snapshotApplied = 0;
+      int r = wetrakr_history_transfer_export_poll(&discard, &next, &done, &q, &snapshotApplied);
       if (r != 0) cJSON_Delete(discard);
       if (r == 0) return;
     }
@@ -2448,9 +2474,8 @@ static void history_apply_tick(time_t now) {
   }
   if (historyApply.exportWaiting) {
     cJSON *batch = NULL; WetrakrHistoryManifestCursor next = {0}; int done = 0;
-    size_t queue = 0; int additionsOnly = 0, snapshotApplied = 0, membershipPending = 0;
-    int result = wetrakr_history_transfer_export_poll(&batch, &next, &done, &queue,
-                                                      &additionsOnly, &snapshotApplied, &membershipPending);
+    size_t queue = 0; int snapshotApplied = 0;
+    int result = wetrakr_history_transfer_export_poll(&batch, &next, &done, &queue, &snapshotApplied);
     if (!result) return;
     historyApply.exportWaiting = 0;
     if (result < 0 || !cJSON_IsArray(batch)) {
@@ -2460,57 +2485,46 @@ static void history_apply_tick(time_t now) {
     historyApply.nextCursor = next;
     historyApply.pageDone = done;
     historyApply.queueCount = queue;
-    historyApply.queueAdditionsOnly = additionsOnly;
-    if (membershipPending) historyApply.allResolved = 0;
-    if (snapshotApplied && queue == 0) {
+    if (!snapshotApplied) historyApply.full = 1; /* (never gone through to the end yet: it is all sent) */
+    if (snapshotApplied && queue == 0 && !historyApply.full) {
       cJSON_Delete(batch);
       historyApply.batch = NULL;
       history_apply_finish(now, 0);
       return;
     }
   }
+  if (historyApply.pagesDone) {
+    if (!historyApply.save && !(historyApply.save = store_save_begin())) {
+      history_apply_fail(now, "the library could not be saved");
+      return;
+    }
+    int saved = store_save_state(historyApply.save);
+    if (!saved) return;
+    if (saved < 0) {
+      historyApply.save = 0;
+      history_apply_fail(now, "the library could not be saved");
+      return;
+    }
+    if (historyApply.waitLibrary) { history_apply_finish(now, 0); return; }
+    int started = wetrakr_history_transfer_ack_start(store_data_dir(), historyApply.scope, historyApply.queueCount, 1);
+    if (started == 1) historyApply.ackWaiting = 1;
+    else history_apply_fail(now, "could not start durable Journal acknowledgement");
+    return;
+  }
   if (!historyApply.batch) {
     int started = history_apply_export_start();
     if (started != 1) history_apply_fail(now, "could not start manifest export worker");
     return;
   }
-  if (wetrakr_tick_expired(wetrakr_tick_deadline())) return;
+  if (wetrakr_now_ms() < historyApply.nextMs) return;
   int applied = history_apply_batch_now(now);
   if (applied == 0) return;
   if (applied < 0) { history_apply_fail(now, "invalid or incomplete manifest batch"); return; }
-  /* Coalesce library persistence: writing the whole state holds the main thread,
-   * and a long history is hundreds of pages. A flush every 15 s, and one at the
-   * end, before anything is acknowledged: what a crash loses is applied again. */
-  unsigned long long nowMs = wetrakr_now_ms();
-  int flushDue = applied == 2 || nowMs - historyApplyLastFlushMs >= 15000;
-  if (flushDue) {
-    if (!store_flush()) {
-      history_apply_fail(now, "could not persist history batch to storage");
-      return;
-    }
-    historyApplyLastFlushMs = nowMs;
-  }
+  if (app_idle() < 3) historyApply.nextMs = wetrakr_now_ms() + WETRAKR_PAGE_GAP_MS;
   if (applied == 2) {
-    if (historyApply.noMeta) {
-      /* Shows no addon gave the episodes of: tried again a few times, then the rest
-       * is acknowledged all the same. They stay in the history model, and are tried
-       * again with every new change there. */
-      SB_DEBUG_LOG("[wetrakr-history] no episode list for %d shows\n", historyApply.noMeta);
-      if (++historyNoMetaPasses < WETRAKR_NO_META_PASSES) historyApply.allResolved = 0;
-      else historyNoMetaPasses = 0;
-    } else historyNoMetaPasses = 0;
-    if (!historyApply.queueAdditionsOnly || !historyApply.allResolved) {
-      /* The aggregate adapter is deliberately additive today. Keep removals
-       * and show/season membership events pending until their exact ownership
-       * semantics are implemented; never acknowledge data we did not apply. */
-      history_apply_finish(now, 0);
-      historySyncNextAt = now + 3600;
-      return;
-    }
-    int started = wetrakr_history_transfer_ack_start(store_data_dir(), historyApply.scope,
-                                                      historyApply.queueCount, 1);
-    if (started == 1) historyApply.ackWaiting = 1;
-    else history_apply_fail(now, "could not start durable Journal acknowledgement");
+    /* The model already has what the Journal took back (a play removed there), and it was applied as it stands: the
+     * events are all done with. On the disk first, by the writer thread: what a crash loses is applied again. */
+    historyApply.pagesDone = 1;
     return;
   }
   int started = history_apply_export_start();
@@ -2541,8 +2555,9 @@ static void wetrakr_history_worker_tick(time_t now) {
       historyApply.active = 1;
       historyApply.accountGeneration = sb_account_generation();
       historyApply.tokenGeneration = tokenGeneration;
-      historyApply.allResolved = 1;
       snprintf(historyApply.scope, sizeof historyApply.scope, "%s", scope);
+      historyApply.full = history_full_due(scope, now);
+      historyApply.startedMs = wetrakr_now_ms();
       char originIdentity[256], originKey[320];
       const char *originKind = acct_is_nuvio() ? "nuvio" : "stremio";
       if (history_origin_identity(originIdentity, sizeof originIdentity)) {
