@@ -31,8 +31,9 @@
 
 static struct {
   int zone; /* 0 email, 1 password, 2 button, 3 the service (Stremio | Nuvio) */
-  int svc, polling, loadingProfiles,
-      adding; /* svc: 0 Stremio, 1 Nuvio; adding: the other account waits, Back returns to it */
+  int svc, polling, loadingProfiles, adding,
+      again; /* svc: 0 Stremio, 1 Nuvio; adding: the other account waits, Back returns to it; again: a new
+                session for the Stremio account in use, whose old one ended (Back: as it was) */
   int editing; /* OK on a field: typing goes in */
   int asking; /* the password is being typed in the system's own secure dialog (plat_secret_ask) */
   char email[128], pass[128], err[256];
@@ -64,6 +65,23 @@ static void reveal(void) {
   L.revealed = 1;
   timer_start(&L.in, 0.79f);
 }
+void login_finish(const char *ak);
+static void start_qr(void);
+static void on_again(int ok, const char *err, void *ud) {
+  (void)ud;
+  if (SCR != SCR_LOGIN) { /* (Back was pressed before the answer) */
+    if (ok)
+      sync_after_switch();
+    return;
+  }
+  if (ok) {
+    login_finish(sb_auth_key());
+    return;
+  }
+  snprintf(L.err, sizeof L.err, "%s", err && *err ? err : T("Sign-in failed"));
+  L.started = 0;
+  start_qr(); /* (that code is used up) */
+}
 static void on_read(int status, const unsigned char *body, size_t len, void *ud) {
   (void)len;
   (void)ud;
@@ -81,7 +99,11 @@ static void on_read(int status, const unsigned char *body, size_t len, void *ud)
     char k[256];
     snprintf(k, sizeof k, "%s", ak);
     cJSON_Delete(j);
-    extern void login_finish(const char *);
+    if (L.again) {
+      L.qrOk = 0;
+      sb_sign_in_again(k, on_again, NULL);
+      return;
+    }
     login_finish(k);
     return;
   }
@@ -299,9 +321,11 @@ static void enter(const void *p) {
     login_profile_go(atoi((const char *)p + 5));
     return;
   } /* a profile new on this device */
-  if (p && !strncmp((const char *)p, "add:", 4)) {
+  int again = p && !strcmp((const char *)p, "again");
+  if (again || (p && !strncmp((const char *)p, "add:", 4))) {
     L.adding = 1;
-    L.svc = atoi((const char *)p + 4);
+    L.again = again;
+    L.svc = again ? 0 : atoi((const char *)p + 4);
     L.done = 0;
     L.restarting = 0;
     L.started = 0;
@@ -463,6 +487,12 @@ static int key(int k) {
   if (k == K_BACK && L.adding && !L.loadingProfiles) {
     L.adding = 0;
     L.qrOk = 0;
+    if (L.again) {
+      L.again = 0;
+      topNav.idx = NAV_HOME;
+      app_go(SCR_HOME, NULL, 1);
+      return 1;
+    }
     if (acct_restore_kept()) {
       board_invalidate_all();
       topNav.idx = NAV_HOME;

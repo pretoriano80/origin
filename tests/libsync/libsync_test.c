@@ -120,6 +120,8 @@ static struct {
   void *ud;
 } asked[64];
 static int nAsked, pages, refuse;
+static const char *deadKey; /* the session the server has ended */
+static const char *owner = "u1"; /* whose key any other one is */
 unsigned net_post_json(const char *url, const char *json, NetCb cb, void *ud) {
   if (refuse)
     return 0;
@@ -148,7 +150,11 @@ static int answer(int status) { /* the oldest question; 0: none */
   NetCb cb = asked[0].cb;
   void *ud = asked[0].ud;
   memmove(asked, asked + 1, sizeof asked[0] * (size_t)--nAsked);
-  if (!strcmp(path, "datastoreMeta"))
+  const cJSON *key = cJSON_GetObjectItem(body, "authKey");
+  int dead = deadKey && key && !strcmp(key->valuestring, deadKey);
+  if (dead)
+    ;
+  else if (!strcmp(path, "datastoreMeta"))
     cJSON_ArrayForEach(it, account) {
       cJSON *row = cJSON_CreateArray(), *m = cJSON_GetObjectItem(it, "_mtime");
       cJSON_AddItemToArray(row, cJSON_CreateString(it->string));
@@ -165,8 +171,16 @@ static int answer(int status) { /* the oldest question; 0: none */
       cJSON_DeleteItemFromObject(account, id);
       cJSON_AddItemToObject(account, id, cJSON_Duplicate(it, 1));
     }
+  if (dead) {
+    cJSON_Delete(res);
+    res = cJSON_Parse("{\"message\":\"Session does not exist\",\"code\":1}");
+  } else if (!strcmp(path, "getUser")) {
+    cJSON_Delete(res);
+    res = cJSON_CreateObject();
+    cJSON_AddStringToObject(res, "_id", owner);
+  }
   cJSON_Delete(body);
-  cJSON_AddItemToObject(o, "result", res);
+  cJSON_AddItemToObject(o, dead ? "error" : "result", res);
   char *s = cJSON_PrintUnformatted(o);
   cJSON_Delete(o);
   if (cb)
@@ -333,6 +347,47 @@ static void test_no_request(void) {
   sb_forget_local();
 }
 
+static int again = -1;
+static void on_signed(int ok, const char *err, void *ud) {
+  (void)err;
+  (void)ud;
+  again = ok;
+}
+/* the server ends the session: said, nothing here is lost; another account is refused; the same one signed in again
+   gets every change made meanwhile, more than one lot of them */
+static void test_session_ended(void) {
+  sign_in();
+  store_set_node("user", cJSON_Parse("{\"_id\":\"u1\"}"));
+  assert(!sb_session_lost());
+  deadKey = "key";
+  for (int i = 0; i < 250; i++) {
+    char id[16];
+    snprintf(id, sizeof id, "tt%07d", i);
+    cJSON_AddItemToObject(store_branch("lib", 0), id, item(id, "2026-01-01T00:00:00.000Z", 7000));
+  }
+  cJSON_AddItemToObject(account, "tt0000001", item("tt0000001", "2025-01-01T00:00:00.000Z", 1));
+  cJSON_AddItemToObject(account, "tt0000002", item("tt0000002", "2026-02-01T00:00:00.000Z", 9000));
+  sb_pull_library(on_told, NULL);
+  answer_all();
+  assert(sb_session_lost() && sb_auth_key() && cJSON_GetArraySize(store_node("lib")) == 250);
+  owner = "u2";
+  sb_sign_in_again("key2", on_signed, NULL);
+  answer_all();
+  assert(again == 0 && sb_session_lost() && !strcmp(sb_auth_key(), "key"));
+  owner = "u1";
+  sb_sign_in_again("key3", on_signed, NULL);
+  answer_all();
+  assert(again == 1 && !sb_session_lost() && !strcmp(sb_auth_key(), "key3"));
+  assert(cJSON_GetArraySize(store_node("lib")) == 250);
+  sb_pull_library(on_told, NULL);
+  answer_all();
+  assert(cJSON_GetArraySize(account) == 250);
+  assert(st(cJSON_GetObjectItem(account, "tt0000001"), "timeOffset") == 7000); /* newer here */
+  assert(st(lib_get("tt0000002"), "timeOffset") == 9000); /* newer there */
+  deadKey = NULL;
+  sb_forget_local();
+}
+
 int main(void) {
   root = cJSON_CreateObject();
   test_large();
@@ -342,6 +397,7 @@ int main(void) {
   test_whole_times();
   test_added();
   test_no_request();
+  test_session_ended();
   cJSON_Delete(account);
   cJSON_Delete(root);
   puts("library sync passed");

@@ -1995,6 +1995,8 @@ static int prof_opts(void) {
                *other = acct_is_nuvio() ? "Stremio" : "Nuvio"; /* which account is in use, and the way to the other */
     set_act(&profS[nprof], "__acctinfo", T1("Using {s}", "s", svc), S.acct);
     profS[nprof++].raw = 1;
+    if (sb_session_lost())
+      set_act(&profS[nprof++], "__stagain", "Sign in", "Your Stremio session ended. Sign in again");
     if (nv_configured()) {
       int kept = acct_other_kept();
       set_act(&profS[nprof], kept ? "__acctswitch" : "__acctadd",
@@ -4477,6 +4479,8 @@ static int key(int k) {
         acct_swap();
       else if (!strcmp(op->k, "__acctadd"))
         acct_add();
+      else if (!strcmp(op->k, "__stagain"))
+        app_go(SCR_LOGIN, "again", 1);
       else if (!strcmp(op->k, "__sync"))
         sync_now();
       else if (!strcmp(op->k, "__profiles"))

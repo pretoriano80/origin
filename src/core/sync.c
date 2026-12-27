@@ -3,6 +3,8 @@
 #include "core/kidslock.h"
 #include "core/app.h"
 #include "core/i18n.h"
+#include "core/keys.h"
+#include "core/update.h"
 #include "core/nuvio.h"
 #include "screens/board.h"
 #include "screens/player.h"
@@ -85,6 +87,25 @@ void sync_init(void) {
     libBoot = addonBoot = 1; /* signing in fetches both itself */
   SDL_AddEventWatch(on_event, NULL);
 }
+/* The Stremio session ended: said once, with the way to sign in again. The app goes on as it is, and nothing is lost */
+static void open_sign_in(void) {
+  if (app_overlay) {
+    app_overlay->key(K_BACK);
+    app_overlay = NULL;
+  }
+  app_go(SCR_LOGIN, "again", 1);
+}
+static void stremio_session_tick(void) {
+  static int said;
+  if (!sb_session_lost()) {
+    if (said)
+      update_notice_cancel(open_sign_in);
+    said = 0;
+  } else if (!said && app_splash_done && SCR != SCR_LOGIN && !app_overlay && !player_open() && !device_kids_active()) {
+    said = 1;
+    update_notice(T("Your Stremio session ended. Sign in again"), T("Sign in"), open_sign_in);
+  }
+}
 void sync_tick(void) {
   double now = app_now();
   nv_device_tick(); /* (a Nuvio account set aside is still signed in here) */
@@ -108,6 +129,7 @@ void sync_tick(void) {
     if (!nv_session_lost())
       gone = 0;
   }
+  stremio_session_tick();
   if (!libBoot && now - bootAt >= 0.7) {
     libBoot = 1;
     sb_pull_library(on_lib, NULL);

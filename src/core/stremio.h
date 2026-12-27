@@ -39,6 +39,7 @@ typedef struct {
 
 int sb_init(void);
 /* ---- account ---- */
+int sb_session_lost(void); /* Stremio ended the session of the account in use: nothing syncs until sb_sign_in_again */
 int acct_other_kept(void); /* the other service is signed in on this device too */
 void acct_switch(void); /* over to the other service: the data swapped on this device, nothing downloaded first */
 void acct_log(const char *what); /* the debug log: what happened, then which account and profile are in use */
@@ -54,6 +55,8 @@ const char *sb_user_id(void);
 typedef void (*SbCb)(int ok, const char *err, void *ud);
 void sb_login(const char *email, const char *password, SbCb cb, void *ud);
 void sb_finish_login(const char *authKey, SbCb cb, void *ud); /* QR sign-in: fetches the user */
+void sb_sign_in_again(const char *authKey, SbCb cb, void *ud); /* a new session for the same account, all of its data
+                                                                  here kept; another account's is refused */
 int sb_logout(void);
 int sb_forget_local(void); /* this TV signs out (its kept account, addons, library), the session itself left alone */
 void sb_sync_addons(void (*cb)(int changed, void *ud), void *ud);

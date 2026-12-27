@@ -103,6 +103,7 @@
  "Temporary is removed after playback. Persistent keeps ranges for later plays. Off clears saved ranges": "المؤقت يُحذف بعد التشغيل. الدائم يحتفظ بالأجزاء للمشاهدات التالية. الإيقاف يمسح الأجزاء المحفوظة",
  "They are the ones you watched or started on WeTrakr, and go to your account too. What you already have, removed or dropped is left out.": "هي ما شاهدته أو بدأته على WeTrakr، وتضاف إلى حسابك أيضًا. ويُستثنى ما لديك بالفعل وما أزلته أو تركته.",
  "They leave My List, here and in your account. What you watched and your place in it stay.": "ستخرج من قائمتي هنا وفي حسابك. ويبقى ما شاهدته وموضع توقفك.",
+ "This is another Stremio account. Log out first to use it": "هذا حساب Stremio آخر. سجّل الخروج أولاً لاستخدامه",
  "Titles to add to My List: {n}.": "عناوين ستضاف إلى قائمتي: {n}.",
  "Trailer quality": "جودة المقطع الدعائي",
  "Trailer took too long to load": "استغرق تحميل الإعلان وقتًا طويلًا",
@@ -123,5 +124,6 @@
  "WeTrakr rejected the application Client ID": "رفض WeTrakr معرّف التطبيق",
  "WeTrakr returned an invalid authorization response": "أعاد WeTrakr ردًا غير صالح",
  "WeTrakr returned an invalid device authorization response": "أعاد WeTrakr ردًا غير صالح لربط الجهاز",
- "Year": "السنة"
+ "Year": "السنة",
+ "Your Stremio session ended. Sign in again": "انتهت جلسة Stremio. سجّل الدخول مرة أخرى"
 }

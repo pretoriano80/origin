@@ -169,12 +169,59 @@ static int api_refused(const char *what, int st, const cJSON *j) {
     fprintf(stderr, "[stremio] %s: HTTP %d\n", what, st);
   return 1;
 }
+/* The account's session ended at Stremio (a password change, a sign-out of every device): the key it was for. What is
+   here stays, and the changes made meanwhile are newer than the account's: they go up once it is signed in again */
+static char lostKey[256];
+int sb_session_lost(void) {
+  const char *ak = sb_auth_key();
+  return lostKey[0] && !acct_is_nuvio() && ak && !strcmp(ak, lostKey);
+}
+static void session_check(const cJSON *j) { /* (for an answer of the account in use) */
+  const cJSON *e = js_obj(j, "error");
+  if (!e || (int)js_num(e, "code", 0) != 1 || sb_session_lost() || !sb_auth_key())
+    return;
+  snprintf(lostKey, sizeof lostKey, "%s", sb_auth_key());
+  fprintf(stderr, "[account] Stremio ended this session: nothing syncs with it until it is signed in again\n");
+}
+static const char *const OTHER_ACCOUNT = "This is another Stremio account. Log out first to use it";
+/* a new session is for the account whose data is here: another's would mix the two libraries */
+static int other_account(const cJSON *user) {
+  const char *was = js_str(store_node("user"), "_id", ""), *now = js_str(user, "_id", "");
+  return sb_auth_key() && *was && strcmp(was, now);
+}
+static void session_new(const char *ak, const cJSON *user) {
+  if (sb_auth_key()) {
+    fprintf(stderr, "[account] signed in to Stremio again: its library here is kept\n");
+    sb_account_moved(); /* (answers to the old session still on their way are dropped) */
+  }
+  store_set("authKey", ak);
+  if (user)
+    store_set_node("user", cJSON_Duplicate(user, 1));
+  store_flush();
+}
+static int sendMore; /* the last lot was taken, and there is another */
+static int sendLeft; /* titles newer here that wait for the next lot (on_pull_meta) */
 /* library changes sent to the account: nothing waits for the answer, but a refusal must not go unseen */
 static void on_lib_sent(int st, const unsigned char *b, size_t n, void *ud) {
   cJSON *j = st == 200 ? net_json(b) : NULL;
   if (!api_refused("library changes", st, j))
     SB_DEBUG_LOG("[stremio] library changes taken: %d title(s)\n", (int)(intptr_t)ud);
   net_json_free(j);
+}
+static void send_more(void) { /* (the sync that sent the last lot may still be reading) */
+  if (!sendMore || libSyncing)
+    return;
+  sendMore = 0;
+  sb_pull_library(NULL, NULL);
+}
+/* the same for a sync's own lot of 100: the next one follows, as long as they get fewer */
+static void on_lot_sent(int st, const unsigned char *b, size_t n, void *ud) {
+  cJSON *j = st == 200 ? net_json(b) : NULL;
+  int taken = js_obj(j, "result") || (j && !js_obj(j, "error"));
+  net_json_free(j);
+  on_lib_sent(st, b, n, ud);
+  sendMore = taken && sendLeft > 0;
+  send_more();
 }
 static void on_login(int st, const unsigned char *b, size_t n, void *ud) {
   CbBox *x = ud;
@@ -186,12 +233,10 @@ static void on_login(int st, const unsigned char *b, size_t n, void *ud) {
   cJSON *j = st == 200 ? net_json(b) : NULL;
   const cJSON *r = js_obj(j, "result");
   const char *ak = js_str(r, "authKey", NULL);
-  if (ak) {
-    store_set("authKey", ak);
-    const cJSON *u = js_obj(r, "user");
-    if (u)
-      store_set_node("user", cJSON_Duplicate(u, 1));
-    store_flush();
+  if (ak && other_account(js_obj(r, "user")))
+    x->cb(0, T(OTHER_ACCOUNT), x->ud);
+  else if (ak) {
+    session_new(ak, js_obj(r, "user"));
     SB_DEBUG_LOG("[account] signed in to Stremio with the address\n");
     x->cb(1, NULL, x->ud);
   } else {
@@ -248,6 +293,49 @@ void sb_finish_login(const char *ak, SbCb cb, void *ud) {
   if (!x || !body || !net_post_json(STREMIO_API "/api/getUser", body, on_user, x)) { /* (as in sb_login) */
     free(x);
     cb(1, NULL, ud); /* (the key is stored; the user's details come with the next start) */
+  }
+  free(body);
+}
+static void on_again(int st, const unsigned char *b, size_t n, void *ud) {
+  void **box = ud; /* the callback's CbBox, then the new key */
+  CbBox *x = box[0];
+  char *ak = box[1];
+  cJSON *j = st == 200 && x->gen == acctGen ? net_json(b) : NULL;
+  const cJSON *user = js_obj(j, "result");
+  if (!user) {
+    if (x->gen == acctGen)
+      api_refused("signing in again", st, j);
+    x->cb(0, T(st ? "Sign-in failed" : "No connection"), x->ud);
+  } else if (other_account(user))
+    x->cb(0, T(OTHER_ACCOUNT), x->ud);
+  else {
+    session_new(ak, user);
+    x->cb(1, NULL, x->ud);
+  }
+  net_json_free(j);
+  free(ak);
+  free(x);
+  free(box);
+}
+void sb_sign_in_again(const char *ak, SbCb cb, void *ud) {
+  cJSON *o = cJSON_CreateObject();
+  cJSON_AddStringToObject(o, "authKey", ak);
+  char *body = cJSON_PrintUnformatted(o);
+  cJSON_Delete(o);
+  CbBox *x = malloc(sizeof *x);
+  void **box = malloc(2 * sizeof *box);
+  char *key = strdup(ak);
+  if (x)
+    *x = (CbBox){ cb, ud, acctGen };
+  if (box) {
+    box[0] = x;
+    box[1] = key;
+  }
+  if (!x || !box || !key || !body || !net_post_json(STREMIO_API "/api/getUser", body, on_again, box)) {
+    free(x);
+    free(box);
+    free(key);
+    cb(0, T("No connection"), ud);
   }
   free(body);
 }
@@ -332,6 +420,7 @@ static void on_addons(int st, const unsigned char *b, size_t n, void *ud) {
   cJSON *j = st == 200 ? net_json(b) : NULL;
   const cJSON *got = js_arr(js_obj(j, "result"), "addons");
   int changed = 0;
+  session_check(j);
   if (!api_refused("the account's addons", st, j))
     SB_DEBUG_LOG("[stremio] the account's addons: %d\n", cJSON_GetArraySize(got));
   if (got && cJSON_GetArraySize(got)) {
@@ -4524,6 +4613,7 @@ static void pull_next(PullReq *r) {
       fprintf(stderr, "[lib] the account's list was not read whole: %d titles were asked for\n", r->nwant);
     pull_tell(r);
     pull_free(r);
+    send_more();
     return;
   }
   if (r->at && r->at % PULL_SHOW == 0) {
@@ -4565,6 +4655,7 @@ static void on_pull_meta(int st, const unsigned char *b, size_t n, void *ud) {
     fprintf(stderr, "[lib] the account's list was not read: HTTP %d, %u bytes\n", st, (unsigned)n);
     free(have);
     api_refused("the library list", st, j);
+    session_check(j);
     net_json_free(j);
     libSyncing = 0;
     r->changed = lib_migrate_legacy();
@@ -4588,23 +4679,26 @@ static void on_pull_meta(int st, const unsigned char *b, size_t n, void *ud) {
   qsort(r->want, (size_t)r->nwant, sizeof *r->want, cmp_row_new);
   /* what we have newer than the account (or it never saw) */
   cJSON *push = cJSON_CreateArray();
-  int np = 0;
+  int np = 0, newer = 0;
   const cJSON *it;
   cJSON_ArrayForEach(it, lib_arr()) {
-    if (np >= 100)
-      break; /* (the rest with the next sync) */
     PullRow key = { js_str(it, "_id", NULL), 0 };
     if (!key.id || !strcmp(js_str(it, "type", ""), "other") || iptv_is_id(key.id))
       continue;
     const PullRow *rm = bsearch(&key, have, (size_t)nr, sizeof *have, cmp_row_id);
     if (rm ? tms(cJSON_GetObjectItemCaseSensitive(it, "_mtime")) > rm->mt
            : (!js_bool(it, "removed", 0) || js_bool(it, "temp", 0))) {
+      newer++;
+      if (np >= 100)
+        continue; /* (the rest once these are taken) */
       cJSON_AddItemToArray(push, cJSON_Duplicate(it, 1));
       np++;
     }
   }
-  SB_DEBUG_LOG("[lib] the account's list: %d title(s) there, %d here; %d newer there, %s%d newer here to send\n", nr,
-               cJSON_GetArraySize(lib_arr()), r->nwant, np >= 100 ? "at least " : "", np);
+  int left = newer - np;
+  sendLeft = sendLeft && left >= sendLeft ? 0 : left; /* (no fewer than last time: they wait for a later sync) */
+  SB_DEBUG_LOG("[lib] the account's list: %d title(s) there, %d here; %d newer there, %d newer here\n", nr,
+               cJSON_GetArraySize(lib_arr()), r->nwant, newer);
   free(have);
   net_json_free(j);
   if (np) {
@@ -4614,7 +4708,7 @@ static void on_pull_meta(int st, const unsigned char *b, size_t n, void *ud) {
     cJSON_AddItemToObject(o, "changes", push);
     char *body = cJSON_PrintUnformatted(o);
     cJSON_Delete(o);
-    net_post_json(STREMIO_API "/api/datastorePut", body, on_lib_sent, (void *)(intptr_t)np);
+    net_post_json(STREMIO_API "/api/datastorePut", body, on_lot_sent, (void *)(intptr_t)np);
     free(body);
   } else
     cJSON_Delete(push);
@@ -4652,6 +4746,7 @@ void sb_pull_library(void (*cb)(int, void *), void *ud) {
 }
 void sb_account_moved(void) {
   acctGen++;
+  sendMore = sendLeft = 0;
   libWho++;
   libSyncing = 0;
   if (libHooks)
