@@ -186,7 +186,7 @@ static struct {
  * when shows were without an episode list; in between, only what changed at WeTrakr. */
 #define WETRAKR_FULL_S (7 * 86400)
 #define WETRAKR_FULL_SOON_S 86400
-#define WETRAKR_FULL_KEY "wetrakrHistoryFull2" /* (2: once more for everyone, for the date of each episode) */
+#define WETRAKR_FULL_KEY "wetrakrHistoryFull3" /* (3: once more for everyone, for the date of each episode) */
 /* Between two pages while the remote is in use: a page is a show's whole episode list. */
 #define WETRAKR_PAGE_GAP_MS 120
 #define WETRAKR_LIBRARY_WAIT_S 90
@@ -2150,6 +2150,7 @@ static void history_full_next(const char *scope, time_t at) {
   snprintf(v, sizeof v, "%s %lld", scope, (long long)at);
   store_set(WETRAKR_FULL_KEY, v);
   store_remove("wetrakrHistoryFull");
+  store_remove("wetrakrHistoryFull2");
 }
 
 static void history_apply_reset(void) {

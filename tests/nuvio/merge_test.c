@@ -429,6 +429,35 @@ static void t_watched_dates(void) {
   nm_merge(&in, &o);
   CHECK(!o.pushW, "and it is done once");
   nm_out_free(&o);
+  /* WeTrakr does not know when: the day it aired, until it does */
+  cJSON_ReplaceItemInObject(s, "wetrakrOwnership",
+                            J("{\"episode:1:1\":{\"aired\":1600000001000},\"episode:1:2\":{\"aired\":1600000001000},"
+                              "\"episode:1:3\":{\"at\":1700000003000,\"aired\":1600000001000},"
+                              "\"episode:1:4\":{\"aired\":1600000001000},\"episode:1:5\":{\"aired\":1600000005000}}"));
+  cJSON_ReplaceItemInObject(s, "nvEps", J("[\"1:1\",\"1:2\",\"1:3\",\"1:4\",\"1:5\"]"));
+  cJSON_Delete(rw);
+  in.rWat = rw = J("[{\"content_id\":\"tt8\",\"season\":1,\"episode\":1,\"watched_at\":1795000000000},"
+                   "{\"content_id\":\"tt8\",\"season\":1,\"episode\":2,\"watched_at\":1795000000000},"
+                   "{\"content_id\":\"tt8\",\"season\":1,\"episode\":3,\"watched_at\":1600000001000},"
+                   "{\"content_id\":\"tt8\",\"season\":1,\"episode\":4,\"watched_at\":1795000000123}]");
+  nm_merge(&in, &o);
+  CHECK(o.nW == 4 && o.nDated == 3 && strstr(o.pushW, "\"episode\":1,\"watched_at\":1600000001000") &&
+            strstr(o.pushW, "\"episode\":2,\"watched_at\":1600000001000"),
+        "an unknown day gives way to the day it aired");
+  CHECK(o.pushW && strstr(o.pushW, "\"episode\":3,\"watched_at\":1700000003000"),
+        "and that one to the real day, known since");
+  CHECK(o.pushW && !strstr(o.pushW, "\"episode\":4,"), "another app's date stays");
+  CHECK(o.pushW && strstr(o.pushW, "\"episode\":5,\"watched_at\":1600000005000"), "a new one goes up with it");
+  nm_out_free(&o);
+  cJSON_Delete(rw);
+  in.rWat = rw = J("[{\"content_id\":\"tt8\",\"season\":1,\"episode\":1,\"watched_at\":1600000001000},"
+                   "{\"content_id\":\"tt8\",\"season\":1,\"episode\":2,\"watched_at\":1600000001000},"
+                   "{\"content_id\":\"tt8\",\"season\":1,\"episode\":3,\"watched_at\":1700000003000},"
+                   "{\"content_id\":\"tt8\",\"season\":1,\"episode\":4,\"watched_at\":1795000000123},"
+                   "{\"content_id\":\"tt8\",\"season\":1,\"episode\":5,\"watched_at\":1600000005000}]");
+  nm_merge(&in, &o);
+  CHECK(!o.pushW, "once as well");
+  nm_out_free(&o);
   cJSON_Delete(lib);
   cJSON_Delete(e);
   cJSON_Delete(rw);

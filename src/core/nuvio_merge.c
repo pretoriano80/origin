@@ -696,11 +696,17 @@ static void w_keep(cJSON *keys, Map *seen, const char *key) {
   cJSON_AddItemToArray(keys, e);
   map_put(seen, e->valuestring, e);
 }
-/* when WeTrakr has this episode watched (core/wetrakr_lib.c keeps it), 0 when it does not say */
-static double wt_at(const cJSON *s, int se, int ep, double now) {
+/* when WeTrakr has this episode watched, or the day it aired where WeTrakr does not know when (core/wetrakr_lib.c keeps
+   both), 0 with neither. madeUp: the day it aired, when the other is known by now */
+static double wt_at(const cJSON *s, int se, int ep, double now, double *madeUp) {
   char k[48];
   snprintf(k, sizeof k, "episode:%d:%d", se, ep);
-  double at = js_num(fld(fld(s, "wetrakrOwnership"), k), "at", 0);
+  const cJSON *own = fld(fld(s, "wetrakrOwnership"), k);
+  double at = js_num(own, "at", 0), aired = js_num(own, "aired", 0);
+  if (madeUp)
+    *madeUp = at > 0 && at != aired ? aired : 0;
+  if (at <= 0)
+    at = aired;
   return at > now ? now : at;
 }
 static int cmp_dbl(const void *a, const void *b) {
@@ -781,8 +787,9 @@ static void merge_watched(Cx *c, Map *prevW) {
     }
     w_keep(o->wKeys, &seen, key);
     /* what Nuvio has stays as it is there, but for a made-up date where the real one is known */
-    double at = t_of(row, "watched_at"), real = isEp ? wt_at(s, sn, en, in->now) : 0;
-    if (real > 0 && at - real > 3600e3 && nStamps && bsearch(&at, stamps, (size_t)nStamps, sizeof at, cmp_dbl)) {
+    double madeUp = 0, at = t_of(row, "watched_at"), real = isEp ? wt_at(s, sn, en, in->now, &madeUp) : 0;
+    if (real > 0 && ((madeUp > 0 && at == madeUp) ||
+                     (at - real > 3600e3 && nStamps && bsearch(&at, stamps, (size_t)nStamps, sizeof at, cmp_dbl)))) {
       w_row(rows, id, js_str(row, "content_type", "series"), row_str2(row, "title", "name"), 1, sn, en, real);
       o->nDated++;
     }
@@ -832,7 +839,7 @@ static void merge_watched(Cx *c, Map *prevW) {
         w_key(key, sizeof key, id, 1, se, ep);
         if (map_get(&seen, key))
           continue;
-        double at = wt_at(s, se, ep, in->now), lw = t_of(s, "lastWatched");
+        double at = wt_at(s, se, ep, in->now, NULL), lw = t_of(s, "lastWatched");
         if (at <= 0) /* (a mark made here sets the title's date) */
           at = lw > 0 && lw < in->now ? lw : in->now;
         w_row(rows, id, "series", js_str(it, "name", ""), 1, se, ep, at);

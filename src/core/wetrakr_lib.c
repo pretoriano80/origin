@@ -649,27 +649,41 @@ static int *episode_codes(const cJSON *videos, int n) {
   }
   return codes;
 }
-/* The day WeTrakr has an episode watched is kept beside whose play it is ("at"), for its row at Nuvio. The one kept is
- * carried over to the new record, so that a date alone never makes the title a changed one; a new one waits in dates. */
-static int history_date_note(cJSON **dates, cJSON *root, const cJSON *before, const char *key, const char *iso) {
-  cJSON *entry = cJSON_GetObjectItemCaseSensitive(root, key);
-  double kept = js_num(cJSON_GetObjectItemCaseSensitive(before, key), "at", 0);
-  int64_t ms = 0;
+/* Two days are kept beside whose play an episode is, for its row at Nuvio: when WeTrakr has it watched ("at"), and
+ * where WeTrakr does not know when, the day it first aired ("aired"). Those kept are carried over to the new record, so
+ * that a date alone never makes the title a changed one; new ones wait in dates. */
+static int history_date_note(cJSON **dates, cJSON *root, const cJSON *before, const char *key, const char *field,
+                             double ms) {
+  cJSON *entry = cJSON_GetObjectItemCaseSensitive(root, key), *d;
+  double kept = js_num(cJSON_GetObjectItemCaseSensitive(before, key), field, 0);
   if (!entry) return 0;
-  if (kept > 0 && !cJSON_AddNumberToObject(entry, "at", kept)) return 0;
-  if (!iso[0] || !wetrakr_sync_iso8601_to_ms(iso, &ms) || ms <= 0 || (double)ms == kept) return 1;
+  if (kept > 0 && !cJSON_GetObjectItemCaseSensitive(entry, field) && !cJSON_AddNumberToObject(entry, field, kept)) return 0;
+  if (ms <= 0 || ms == kept) return 1;
   if (!*dates && !(*dates = cJSON_CreateObject())) return 0;
-  return cJSON_AddNumberToObject(*dates, key, (double)ms) != NULL;
+  d = cJSON_GetObjectItemCaseSensitive(*dates, key);
+  if (!d && !(d = cJSON_AddObjectToObject(*dates, key))) return 0;
+  cJSON_DeleteItemFromObjectCaseSensitive(d, field);
+  return cJSON_AddNumberToObject(d, field, ms) != NULL;
 }
-/* (takes the dates) */
+static int history_dates_note(cJSON **dates, cJSON *root, const cJSON *before, const char *key, const char *iso,
+                              int watched, const cJSON *video) {
+  int64_t ms = 0;
+  time_t aired = 0;
+  if (!watched || !iso[0] || !wetrakr_sync_iso8601_to_ms(iso, &ms) || ms <= 0) ms = 0;
+  if (!watched || ms || !sb_video_release_at(video, &aired) || aired <= 0 || aired > time(NULL)) aired = 0;
+  return history_date_note(dates, root, before, key, "at", (double)ms) &&
+         history_date_note(dates, root, before, key, "aired", (double)aired * 1000);
+}
 static int history_dates_keep(cJSON *state, cJSON *dates) {
-  cJSON *root = cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"), *d;
+  cJSON *root = cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"), *d, *v;
   int n = 0;
   cJSON_ArrayForEach(d, dates) {
     cJSON *entry = cJSON_GetObjectItemCaseSensitive(root, d->string);
     if (!entry) continue;
-    cJSON_DeleteItemFromObjectCaseSensitive(entry, "at");
-    n += cJSON_AddNumberToObject(entry, "at", d->valuedouble) != NULL;
+    cJSON_ArrayForEach(v, d) {
+      cJSON_DeleteItemFromObjectCaseSensitive(entry, v->string);
+      n += cJSON_AddNumberToObject(entry, v->string, v->valuedouble) != NULL;
+    }
   }
   cJSON_Delete(dates);
   return n;
@@ -793,9 +807,9 @@ int lib_history_apply_batch(const cJSON *updates) {
               ok = 0; break;
             }
             prepared[i].flags[k] = merged_watched;
-            if (acct_is_nuvio() && !history_date_note(&prepared[i].dates, prepared[i].ownership_root,
+            if (acct_is_nuvio() && !history_dates_note(&prepared[i].dates, prepared[i].ownership_root,
                     cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"), ownership_key,
-                    cJSON_IsTrue(watched) ? js_str(ep, "lastWatched", "") : "")) { ok = 0; break; }
+                    js_str(ep, "lastWatched", ""), cJSON_IsTrue(watched), cJSON_GetArrayItem(videos, k))) { ok = 0; break; }
           }
         }
         /* An episode the addon does not list has no mark here: the others are not kept waiting for it. */

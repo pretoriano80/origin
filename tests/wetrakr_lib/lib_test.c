@@ -472,7 +472,7 @@ int main(void) {
      changed one, and a mark made here afterwards has a day of its own */
   acctKind = "nuvio";
   const char *dated = "[{\"_id\":\"tt0000090\",\"type\":\"series\",\"lastWatched\":\"2026-01-02T00:00:00.000Z\",\"videos\":["
-                      "{\"id\":\"tt0000090:1:1\",\"season\":1,\"episode\":1}],\"episodes\":[{\"season\":1,\"episode\":1,"
+                      "{\"id\":\"tt0000090:1:1\",\"season\":1,\"episode\":1,\"released\":\"2022-12-25T00:00:00.000Z\"}],\"episodes\":[{\"season\":1,\"episode\":1,"
                       "\"watched\":true,\"play_ids\":[\"91\"],\"unmappedPlays\":0%s}]}]";
   char u0[600], u1[600];
   snprintf(u0, sizeof u0, dated, "");
@@ -481,11 +481,13 @@ int main(void) {
       "\"removed\":false,\"temp\":false,\"_ctime\":\"2026-01-01T00:00:00.000Z\",\"state\":{}}"));
   lib_invalidate();
   assert(apply(u0) == 1 && !cJSON_GetObjectItem(own("tt0000090", "episode:1:1"), "at"));
+  assert(cJSON_GetObjectItem(own("tt0000090", "episode:1:1"), "aired")->valuedouble == 1671926400000.0); /* unknown day */
   cJSON_DeleteItemFromObject(at("tt0000090"), "_mtime");
   cJSON_AddStringToObject(at("tt0000090"), "_mtime", "kept");
   assert(apply(u1) == 1 && cJSON_GetObjectItem(own("tt0000090", "episode:1:1"), "at")->valuedouble == 1741064767000.0);
   assert(!strcmp(cJSON_GetObjectItem(at("tt0000090"), "_mtime")->valuestring, "kept"));
   assert(apply(u0) == 1 && cJSON_GetObjectItem(own("tt0000090", "episode:1:1"), "at")); /* (no date: the known one stays) */
+  assert(!strcmp(cJSON_GetObjectItem(at("tt0000090"), "_mtime")->valuestring, "kept"));
   cJSON *dv = cJSON_Parse("[{\"id\":\"tt0000090:1:1\",\"season\":1,\"episode\":1}]");
   const char *d1[] = { "tt0000090:1:1" };
   lib_set_eps_watched(at("tt0000090"), dv, d1, 1, 0);
