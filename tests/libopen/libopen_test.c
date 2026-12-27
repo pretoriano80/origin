@@ -77,9 +77,8 @@ int main(void) {
     Item it = { .type = "movie" };
     snprintf(it.id, sizeof it.id, "%s", x->string);
     CwInfo ci = { 0 };
-    int caught = -1;
     assert(lib_cw_info_node(x, &it, &ci) == cw[i] && ci.pct == pct[i]);
-    assert(lib_node_watched(x, &it, &caught) == on[i] && caught == 0);
+    assert(lib_movie_watched(x) == on[i]);
     assert(on[i] == (i % 3 == 0) && cw[i] == (i % 3 == 1));
     i++;
   }
@@ -88,8 +87,7 @@ int main(void) {
   { /* a title not in the library: no entry, no progress and no badge, as looked up by id */
     Item it = { .type = "movie", .id = "tt9999999" };
     CwInfo ci = { 0 };
-    int caught = 0;
-    assert(!lib_cw_info_node(NULL, &it, &ci) && !lib_node_watched(NULL, &it, &caught) && !caught);
+    assert(!lib_cw_info_node(NULL, &it, &ci) && !lib_movie_watched(NULL));
     assert(!lib_cw_info(&it, &ci) && !lib_item_watched(&it));
   }
   printf("Library of %d titles read in %.2f ms looked up by id, %.2f ms from the entries\n", N, ms(t0, t1), ms(t1, t2));

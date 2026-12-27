@@ -128,7 +128,10 @@ static void draw_page(void) {
     gfx_clip_push(0, y - 4, SB_W, PH_TOUCH);
     for (int i = 0; i < n; i++) {
       char t[64];
-      snprintf(t, sizeof t, "%s  %d", lb[i], cnt[i]);
+      if (cnt[i] < 0) /* (still being found out) */
+        snprintf(t, sizeof t, "%s  \xe2\x80\xa6", lb[i]);
+      else
+        snprintf(t, sizeof t, "%s  %d", lb[i], cnt[i]);
       float w = text_width(t, PH_TX_SMALL + 1, 700, 0) + 26;
       int on = i == cur, pr = touch_pressed(NULL, chip_act, i, 0);
       gfx_rrect(cx, y, w, 32, 16, on ? WHITE_A(255) : pr ? WHITE_A(60) : WHITE_A(20));

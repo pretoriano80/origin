@@ -251,12 +251,21 @@ typedef struct {
 int lib_cw_info(const Item *it, CwInfo *out);
 int lib_item_watched(const Item *it); /* the badge: a film seen, a series seen to the end of one that has ended */
 int lib_item_caught_up(const Item *it); /* a series still going (or not known to have ended), every aired episode seen */
-/* the same three for a title whose library entry is at hand (l: lib_get(it->id)), not looked up again */
+/* the same for a title whose library entry is at hand (l: lib_get(it->id)), not looked up again */
 int lib_cw_info_node(const cJSON *l, const Item *it, CwInfo *out);
-int lib_node_watched(const cJSON *l, const Item *it, int *caught); /* lib_item_watched; *caught: lib_item_caught_up */
 /* seen: a film watched (lib_movie_watched, as its badge), a series begun (an episode watched or part of one played).
    Saved to My List alone is not seen. For You and Similar leave these titles out */
 int lib_seen(const cJSON *lit);
+/* a series' own answer: 2 sure, 1 the one from before its marks changed, 0 none yet (its episode list has to be read:
+   lib_answers_tick does, and lib_answer_coming says whether that can be waited for). begun: an episode of it is watched
+   or part played */
+int lib_series_answer(const cJSON *l, int *on, int *caught, int *begun);
+int lib_answer_coming(const char *id);
+int lib_answers_busy(void); /* it still has titles to ask about */
+unsigned lib_answers_version(void); /* moves when an answer, or which titles are one, changed */
+void lib_answers_tick(float idle, int playing); /* each frame; idle: seconds since the last key */
+void lib_answers_save(void); /* the app is closing */
+const char *lib_id_alias(const char *type, const char *id); /* the tt id a title of another catalogue is, or NULL */
 int lib_series_fresh(const char *id); /* its watched answer is kept and recent: its episode list need not be read */
 void lib_forget_kept(void); /* signing out: those answers and the ids known to be one title */
 /* one title saved from two catalogues (tmdb:123 and the tt id it stands for): a number for each different title, the

@@ -59,6 +59,9 @@ unsigned iptv_meta_rev(void) {
 const char *T(const char *en) {
   return en;
 }
+unsigned SDL_GetTicks(void) {
+  return 1000;
+}
 double app_now(void) {
   return 0;
 }

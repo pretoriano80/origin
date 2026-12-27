@@ -10,7 +10,7 @@ esac
 for t in catcache meta; do
   cc -std=c11 -D_GNU_SOURCE -ffunction-sections -fdata-sections -O1 -g ${SB_ASAN:+-fsanitize=address,undefined} \
     -I"$ROOT/src" -I"$ROOT/third_party/cjson" $(sdl2-config --cflags) -I"$(sdl2-config --prefix)/include" \
-    "$ROOT/tests/catcache/${t}_test.c" "$ROOT/src/core/stremio.c" "$ROOT/src/core/videos.c" "$ROOT/src/core/addons.c" \
-    "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lm -o "$OUT/${t}_test"
+    "$ROOT/tests/catcache/${t}_test.c" "$ROOT/src/core/stremio.c" "$ROOT/src/core/videos.c" "$ROOT/src/core/addons.c" "$ROOT/src/core/upnext.c" \
+    "$ROOT/src/core/reltime.c" "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lz -lm -o "$OUT/${t}_test"
   "$OUT/${t}_test"
 done

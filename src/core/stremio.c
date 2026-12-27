@@ -2177,7 +2177,69 @@ static void lib_meta_enrich(const char *type, const char *id, const cJSON *m);
    a saved title's own id stands for is kept ("idAliases") as its details arrive: used to list it once on this device,
    the library itself keeps every id as it is. Not for the anime catalogues' ids: they have one per season, and all the
    seasons name the same IMDb title. */
-#define ID_ALIAS_MAX 512
+#define ID_ALIAS_MAX 4000
+/* the same by a hash of type_id, so that a list of thousands never walks them: at[].imdb is a copy ("" the title's
+   details name no IMDb title), nothing here points into the store. Read again when aliasGen moves (another account) */
+static struct {
+  struct {
+    unsigned long long key; /* 0: free */
+    char imdb[16];
+  } *at;
+  int n;
+  unsigned gen;
+} aliasIx;
+#define ALIAS_CAP 16384u
+static unsigned aliasGen = 1;
+static int aliasNew, aliasTwin; /* learned since the lists were last told (lib_answers_tick), one of them a twin */
+static Uint32 aliasNewT;
+static unsigned long long alias_key(const char *type, const char *sep, const char *id) {
+  unsigned long long h = 1469598103934665603ULL;
+  const char *part[3] = { type, sep, id };
+  for (int i = 0; i < 3; i++)
+    for (const char *p = part[i]; *p; p++)
+      h = (h ^ (unsigned char)*p) * 1099511628211ULL;
+  return h ? h : 1;
+}
+static int alias_slot(unsigned long long key) { /* its place, or the free one for it */
+  unsigned i = (unsigned)(key ^ key >> 32) & (ALIAS_CAP - 1);
+  while (aliasIx.at[i].key && aliasIx.at[i].key != key)
+    i = (i + 1) & (ALIAS_CAP - 1);
+  return (int)i;
+}
+static void alias_put(unsigned long long key, const char *imdb) {
+  int i = alias_slot(key);
+  if (!aliasIx.at[i].key) {
+    if (aliasIx.n >= (int)ALIAS_CAP / 2)
+      return;
+    aliasIx.n++;
+  }
+  aliasIx.at[i].key = key;
+  copy_str(aliasIx.at[i].imdb, sizeof aliasIx.at[i].imdb, imdb);
+}
+static int alias_ready(void) {
+  if (aliasIx.at && aliasIx.gen == aliasGen)
+    return 1;
+  if (!aliasIx.at && !(aliasIx.at = malloc(ALIAS_CAP * sizeof *aliasIx.at)))
+    return 0;
+  memset(aliasIx.at, 0, ALIAS_CAP * sizeof *aliasIx.at);
+  aliasIx.n = 0;
+  aliasIx.gen = aliasGen;
+  const cJSON *e;
+  cJSON_ArrayForEach(e, store_node("idAliases"))
+    if (e->string && cJSON_IsString(e))
+      alias_put(alias_key(e->string, "", ""), e->valuestring);
+  return 1;
+}
+static const char *alias_of(const char *type, const char *id) { /* NULL: not known yet; "": it has none */
+  if (!alias_ready())
+    return NULL;
+  int i = alias_slot(alias_key(type, "_", id));
+  return aliasIx.at[i].key ? aliasIx.at[i].imdb : NULL;
+}
+const char *lib_id_alias(const char *type, const char *id) {
+  const char *a = alias_of(type, id);
+  return a && *a ? a : NULL;
+}
 static int imdb_id_ok(const char *id) {
   return !strncmp(id, "tt", 2) && id[2] && strspn(id + 2, "0123456789") == strlen(id + 2);
 }
@@ -2191,24 +2253,47 @@ static int id_per_season(const char *id) {
   return !strncmp(id, "kitsu:", 6) || !strncmp(id, "mal:", 4) || !strncmp(id, "anilist:", 8) ||
          !strncmp(id, "anidb:", 6);
 }
+static int id_wants_alias(const char *id) {
+  return id[0] && !imdb_id_ok(id) && !id_per_season(id);
+}
 static void id_alias_record(const char *type, const char *id, const cJSON *meta) {
-  if (!id[0] || imdb_id_ok(id) || id_per_season(id))
+  if (!id_wants_alias(id) || !lib_get(id))
     return;
-  const char *imdb = meta_imdb_id(meta);
-  if (!imdb || !lib_get(id))
+  const char *imdb = meta_imdb_id(meta), *was = alias_of(type, id);
+  if (!imdb || strlen(imdb) >= sizeof aliasIx.at->imdb)
+    imdb = ""; /* kept too: it is not asked for again */
+  if (!aliasIx.at || (was && (!*imdb || !strcmp(was, imdb))))
+    return;
+  cJSON *aliases = store_branch("idAliases", 0);
+  if (!aliases)
     return;
   char key[96];
   snprintf(key, sizeof key, "%s_%s", type, id);
-  cJSON *aliases = store_branch("idAliases", 0);
-  if (!aliases || !strcmp(js_str(aliases, key, ""), imdb))
-    return;
-  cJSON_DeleteItemFromObjectCaseSensitive(aliases, key);
-  while (cJSON_GetArraySize(aliases) >= ID_ALIAS_MAX)
-    cJSON_DeleteItemFromArray(aliases, 0); /* (the oldest: learned again when its details are read) */
+  if (was)
+    cJSON_DeleteItemFromObjectCaseSensitive(aliases, key);
+  else if (aliasIx.n >= ID_ALIAS_MAX) { /* full: those of titles no longer in the library go; none: this one is left out */
+    int gone = 0;
+    for (cJSON *e = aliases->child, *next; e; e = next) {
+      const char *own = e->string ? strchr(e->string, '_') : NULL;
+      next = e->next;
+      if (!own || !lib_get(own + 1)) {
+        cJSON_Delete(cJSON_DetachItemViaPointer(aliases, e));
+        gone++;
+      }
+    }
+    aliasGen++;
+    if (!gone || !alias_ready())
+      return;
+  }
   if (cJSON_AddStringToObject(aliases, key, imdb)) {
+    alias_put(alias_key(type, "_", id), imdb);
     store_touch_lazy();
-    libWho++;
-    libVer++; /* the lists are made again, with the title once */
+    if (*imdb) {
+      if (!aliasNew)
+        aliasNewT = SDL_GetTicks();
+      aliasNew = 1; /* (the lists hear of them all together: one at a time, each made every list again) */
+      aliasTwin |= lib_get(imdb) != NULL;
+    }
   }
 }
 struct LibGroups {
@@ -2231,11 +2316,7 @@ int lib_group(LibGroups *g, const char *type, const char *id) {
   if (!g || !id[0] || g->n >= g->cap - 1)
     return -1;
   char key[96];
-  const char *imdb = NULL;
-  if (!imdb_id_ok(id) && !id_per_season(id)) {
-    snprintf(key, sizeof key, "%s_%s", type, id);
-    imdb = js_str(store_node("idAliases"), key, "");
-  }
+  const char *imdb = id_wants_alias(id) ? alias_of(type, id) : NULL;
   snprintf(key, sizeof key, "%s_%s", type, imdb && *imdb ? imdb : id);
   unsigned h = 2166136261u;
   for (const char *p = key; *p; p++)
@@ -2253,6 +2334,7 @@ void lib_groups_free(LibGroups *g) {
     free(g->at[i].key);
   free(g);
 }
+static void series_answer_keep(const char *id, const cJSON *m, double age);
 static void meta_put(const char *k, cJSON *m, double age) {
   vid_tidy(m);
   metaVer++;
@@ -2287,6 +2369,7 @@ static void meta_put(const char *k, cJSON *m, double age) {
   if (!strncmp(k, "series_", 7)) {
     lib_meta_enrich("series", k + 7, m);
     id_alias_record("series", k + 7, m);
+    series_answer_keep(k + 7, m, age);
   } else if (!strncmp(k, "movie_", 6)) {
     lib_meta_enrich("movie", k + 6, m);
     id_alias_record("movie", k + 6, m);
@@ -2360,7 +2443,7 @@ typedef struct {
   char type[16], id[64], key[96];
   void (*cb)(cJSON *, void *);
   void *ud;
-  int fresh, prefetch;
+  int fresh, prefetch; /* prefetch 2: read, answered to cb and let go: not one of the 40 kept in memory */
   unsigned gen;
   char bases[META_BASES][ADDON_URL_MAX];
   int nb, bi;
@@ -2372,7 +2455,10 @@ static int meta_real(const cJSON *m) {
   return cJSON_IsObject(m) && (js_str(m, "id", "")[0] || js_str(m, "name", "")[0]);
 }
 static void meta_ask(const char *type, const char *id, void (*cb)(cJSON *, void *), void *ud, int prefetch);
+static double quietAge; /* a quiet ask's answer: how old its list is, in seconds */
+static int quietHeard; /* it gave nothing, but not for want of a network: a server said so, or no addon knows the id */
 static void meta_done(MetaReq *r, cJSON *m) {
+  quietHeard = r->fresh || !r->nb;
   if (r->prefetch || !r->fresh)
     r->cb(m, r->ud);
   free(r);
@@ -2389,6 +2475,8 @@ static void on_meta(int st, const unsigned char *b, size_t n, void *ud) {
   MetaReq *r = ud;
   if (meta_moved(r))
     return;
+  if (r->prefetch == 2 && st > 0)
+    r->fresh = 1; /* (somebody answered) */
   cJSON *j = st == 200 ? net_json(b) : NULL;
   cJSON *m = j ? cJSON_DetachItemFromObjectCaseSensitive(j, "meta") : NULL;
   net_json_free(j);
@@ -2399,13 +2487,19 @@ static void on_meta(int st, const unsigned char *b, size_t n, void *ud) {
   }
   char ck[128];
   snprintf(ck, sizeof ck, "meta:%s", r->key);
-  cache_write(ck, b, n); /* the answer as it came ({"meta":...}): printing a series' tree again took a frame */
+  cache_write(ck, b, n);
+  if (r->prefetch == 2) {
+    quietAge = 0;
+    meta_done(r, m);
+    net_json_free(m);
+    return;
+  } /* the answer as it came ({"meta":...}): printing a series' tree again took a frame */
   meta_put(r->key, m, 0);
   meta_done(r, m);
 }
 static void meta_try(MetaReq *r) {
   if (r->bi >= r->nb) {
-    meta_done(r, r->prefetch ? sb_meta_cached(r->type, r->id) : NULL);
+    meta_done(r, r->prefetch == 1 ? sb_meta_cached(r->type, r->id) : NULL);
     return;
   }
   char url[ADDON_URL_MAX + 512];
@@ -2417,7 +2511,7 @@ static void meta_try(MetaReq *r) {
 }
 static void meta_go(MetaReq *r) {
   if (!r->nb) {
-    meta_done(r, r->prefetch ? sb_meta_cached(r->type, r->id) : NULL);
+    meta_done(r, r->prefetch == 1 ? sb_meta_cached(r->type, r->id) : NULL);
     return;
   }
   meta_try(r);
@@ -2438,6 +2532,17 @@ static void on_meta_disk(int st, const unsigned char *b, size_t n, void *ud) {
   if (!meta_real(c)) { /* (an older build kept those too) */
     cJSON_Delete(c);
     c = NULL;
+  }
+  if (r->prefetch == 2) { /* a copy of the last days will do: no request */
+    if (cJSON_IsObject(c)) {
+      char ck[128];
+      snprintf(ck, sizeof ck, "meta:%s", r->key);
+      quietAge = cache_known(ck, 43200) ? 0 : cache_known(ck, 86400) ? 86400 : 2 * 86400;
+      meta_done(r, c);
+      net_json_free(c);
+    } else
+      meta_go(r);
+    return;
   }
   if (h.maxAge > 0 && cJSON_IsObject(c)) {
     char ck[128], cp[1200];
@@ -2483,7 +2588,8 @@ static void meta_ask(const char *type, const char *id, void (*cb)(cJSON *, void 
     return;
   }
   cJSON *m = sb_meta_cached(type, id);
-  if (m && (!prefetch || meta_age(type, id) < META_REFRESH_S)) {
+  if (m && (prefetch != 1 || meta_age(type, id) < META_REFRESH_S)) {
+    quietAge = meta_age(type, id);
     id_alias_record(type, id, m); /* (saved after its details had been read) */
     cb(m, ud);
     return;
@@ -2520,7 +2626,7 @@ static void meta_ask(const char *type, const char *id, void (*cb)(cJSON *, void 
   /* a disk copy under 12 h old shows first (read and parsed on the file thread: a series' copy is a tree of hundreds of
      episodes), then the addons are asked anyway so the next visit is current */
   char ck[128], cp[1200];
-  long age = meta_disk_age(43200);
+  long age = meta_disk_age(prefetch == 2 ? 3 * 86400 : 43200);
   snprintf(ck, sizeof ck, "meta:%s", r->key);
   if (!m && age > 0 && (!prefetch || cache_known(ck, age)) && cache_file(ck, age, cp, sizeof cp)) {
     if (!net_file(cp, on_meta_disk, r))
@@ -2627,6 +2733,7 @@ int lib_has(const char *id) {
 void lib_invalidate(void) {
   libVer++;
   libWho++;
+  aliasGen++; /* (perhaps another account's) */
 }
 void lib_state_changed(void) {
   libVer++;
@@ -2972,9 +3079,7 @@ static void anime_probe_cinemeta(int status, const unsigned char *body, size_t l
   animeProbePending = 0;
   free(id);
 }
-static void skeep_tick(void);
 void lib_anime_tick(void) {
-  skeep_tick();
   if (animeProbePending)
     return;
   Uint32 now = SDL_GetTicks();
@@ -3612,7 +3717,7 @@ int lib_series_watched(const cJSON *l, const cJSON *videos) {
 typedef struct {
   char id[64];
   unsigned char series, on, caught;
-  unsigned lv, mv;
+  unsigned lv, mv, av;
   long mn;
   int slot;
   unsigned ss; /* a kept answer (mn -1): the store's serial it was read at */
@@ -3681,8 +3786,12 @@ typedef struct {
   unsigned char on, caught;
   long long nextAir; /* the next episode's release (0: none known): past it, the kept answer no longer holds */
   long long at; /* when its episode list was last read */
+  unsigned char begun; /* 0: its marks name no episode (not kept on disk) */
+  int who; /* the account it was for: another's is good only for the very same marks */
 } SKeep;
-static SKeep sKeep[2048];
+#define SKEEP_N 4096
+static SKeep sKeep[SKEEP_N];
+static unsigned ansVer = 1; /* moves when an answer, or what is one title, changed */
 /* The answers outlive a restart ("seriesKept"), so the badges and My List's filters are right at once and a series'
    list is only asked for again after SKEEP_DAYS (a new season may have been announced). An answer not renewed for
    SKEEP_DROP_DAYS is let go. */
@@ -3718,12 +3827,12 @@ static SKeep *skeep_slot(const char *id) {
   unsigned h = 2166136261u;
   for (const char *p = id; *p; p++)
     h = (h ^ (unsigned char)*p) * 16777619u;
-  for (int k = 0; k < 16; k++) {
-    SKeep *e = &sKeep[(h + k) & 2047];
+  for (int k = 0; k < 32; k++) {
+    SKeep *e = &sKeep[(h + k) & (SKEEP_N - 1)];
     if (!e->id[0] || !strcmp(e->id, id))
       return e;
   }
-  return &sKeep[h & 2047];
+  return &sKeep[h & (SKEEP_N - 1)];
 }
 static SKeep *skeep_at(const char *id) {
   if (!skLoaded) {
@@ -3743,6 +3852,8 @@ static SKeep *skeep_at(const char *id) {
       k->caught = caught == 1;
       k->nextAir = air;
       k->at = at;
+      k->begun = 1;
+      k->who = acctGen;
     }
   }
   return skeep_slot(id);
@@ -3752,19 +3863,18 @@ static void skeep_changed(void) {
     skAt = SDL_GetTicks();
   skDirty = 1;
 }
-/* written a while after the last one, all together: a library's lists come in one after another */
-static void skeep_tick(void) {
-  if (!skDirty || SDL_GetTicks() - skAt < 30000)
+void lib_answers_save(void) {
+  if (!skDirty)
     return;
   skDirty = 0;
   cJSON *o = cJSON_CreateObject();
   if (!o)
     return;
   long long old = (long long)time(NULL) - SKEEP_DROP_DAYS * 86400LL;
-  for (int i = 0; i < 2048; i++) {
+  for (int i = 0; i < SKEEP_N; i++) {
     const SKeep *k = &sKeep[i];
     char v[96];
-    if (!k->id[0] || k->at < old)
+    if (!k->id[0] || !k->begun || k->at < old)
       continue;
     snprintf(v, sizeof v, "%u %d %d %lld %lld", k->stamp, k->on, k->caught, k->nextAir, k->at);
     cJSON_AddStringToObject(o, k->id, v);
@@ -3773,6 +3883,8 @@ static void skeep_tick(void) {
 }
 void lib_forget_kept(void) {
   store_remove("idAliases");
+  aliasGen++;
+  ansVer++;
   memset(sKeep, 0, sizeof sKeep);
   skDirty = 0;
   skLoaded = 1;
@@ -3784,6 +3896,85 @@ int lib_series_fresh(const char *id) {
   long long now = (long long)time(NULL);
   return l && !strcmp(k->id, id) && k->at <= now && now - k->at < SKEEP_DAYS * 86400LL &&
          (!k->nextAir || now < k->nextAir) && k->stamp == lib_stamp(l);
+}
+/* the answer from its episode list m, kept until its marks change or its next episode airs */
+static SKeep *series_answer_make(const cJSON *l, const char *id, const cJSON *m, double age) {
+  /* the next episode to air, read BEFORE the check with one clock: one airing in between counts in both (then the
+     kept answer is looked at again at once). Specials count for nothing; a TBA with a date counts, as in the ended
+     check */
+  long long nextAir = 0, now = (long long)time(NULL);
+  const cJSON *v;
+  cJSON_ArrayForEach(v, js_arr(m, "videos")) {
+    time_t at;
+    /* js_num with 0: a missing season is skipped here as well as season 0 (not sb_video_special on purpose) */
+    if (js_num(v, "season", 0) && sb_video_release_at(v, &at) && at > now && (!nextAir || (long long)at < nextAir))
+      nextAir = (long long)at;
+  }
+  int all = lib_series_watched(l, js_arr(m, "videos"));
+  int on = all && sb_series_ended(m) == 1, caught = all && !on; /* a show still going (or one we can't tell) is never
+                                                                   "watched" */
+  SKeep *k = skeep_at(id);
+  unsigned stamp = lib_stamp(l);
+  long long at = now - (long long)age;
+  int same = !strcmp(k->id, id) && k->begun;
+  if (!same || k->on != on || k->caught != caught)
+    ansVer++;
+  if (!same || k->stamp != stamp || k->on != on || k->caught != caught || k->nextAir != nextAir || at - k->at > 86400)
+    skeep_changed(); /* (the time alone is worth a write once a day) */
+  copy_str(k->id, sizeof k->id, id);
+  k->stamp = stamp;
+  k->on = (unsigned char)on;
+  k->caught = (unsigned char)caught;
+  k->nextAir = nextAir;
+  k->at = at;
+  k->begun = 1;
+  k->who = acctGen;
+  return k;
+}
+static int series_marks(const cJSON *l) {
+  const cJSON *s = js_obj(l, "state");
+  return s && (js_str(s, "watched", "")[0] || cJSON_GetArraySize(js_arr(s, "watchedEpisodes")) ||
+               cJSON_GetArraySize(js_arr(s, "nvEps")));
+}
+static void series_answer_keep(const char *id, const cJSON *m, double age) {
+  const cJSON *l = lib_get(id);
+  if (l && series_marks(l))
+    series_answer_make(l, id, m, age);
+}
+int lib_series_answer(const cJSON *l, int *on, int *caught, int *begun) {
+  *on = *caught = 0;
+  if (!series_marks(l)) {
+    *begun = lib_seen(l);
+    return 2; /* no episode marked: no list is needed to say so */
+  }
+  const char *id = js_str(l, "_id", "");
+  SKeep *k = skeep_at(id);
+  int same = !strcmp(k->id, id), exact = same && k->stamp == lib_stamp(l),
+      aired = exact && k->nextAir && (long long)time(NULL) >= k->nextAir;
+  *begun = 1;
+  if (!exact || aired) {
+    int slot = meta_slot("series", id);
+    if (slot >= 0) {
+      k = series_answer_make(l, id, metaMem[slot].meta, meta_age("series", id));
+      exact = 1;
+      aired = 0;
+    } else if (!exact && !lib_seen(l)) { /* (marks that name no episode; looked at once, they are packed) */
+      copy_str(k->id, sizeof k->id, id);
+      k->stamp = lib_stamp(l);
+      k->on = k->caught = k->begun = 0;
+      k->nextAir = 0;
+      k->at = (long long)time(NULL);
+      exact = 1;
+    }
+  }
+  if (aired)
+    return 2; /* an episode came out since: neither, whatever its list says */
+  if (!exact && !(same && k->begun && k->who == acctGen))
+    return 0;
+  *on = k->on;
+  *caught = k->caught;
+  *begun = k->begun || !exact;
+  return exact ? 2 : 1; /* (1: what it was before its marks changed, until its list is read) */
 }
 static WMemo *lib_item_memo_at(const Item *it, const cJSON *node, int known) {
   int series = !strcmp(it->type, "series");
@@ -3804,88 +3995,229 @@ static WMemo *lib_item_memo_at(const Item *it, const cJSON *node, int known) {
     w = &wMemo[h & 255];
   /* a kept answer holds while nothing in the store moved and its next episode has not aired */
   int kept = w->mn == -1 && w->ss == store_serial() && (!w->till || (long long)now < w->till);
-  if (w->id[0] && w->lv == libVer && w->mv == metaVer && (w->mn == mn || kept) && !strcmp(w->id, it->id) &&
-      w->series == series) {
+  if (w->id[0] && w->lv == libVer && w->mv == metaVer && w->av == ansVer && (w->mn == mn || kept) &&
+      !strcmp(w->id, it->id) && w->series == series) {
     if (w->slot >= 0)
       metaMem[w->slot].use = ++metaUse;
     return w;
   }
   const cJSON *l = known ? node : lib_get(it->id);
-  int on = 0, caught = 0, slot = -1;
-  SKeep *kp = series ? skeep_at(it->id) : NULL;
-  if (l && kp && !strcmp(kp->id, it->id) && kp->stamp == lib_stamp(l) && meta_slot("series", it->id) < 0 &&
-      (!kp->nextAir || (long long)time(NULL) < kp->nextAir)) {
-    /* its episode list left memory, the library did not move: the last answer stands (a list gone says nothing about
-       what was watched) */
-    copy_str(w->id, sizeof w->id, it->id);
-    w->series = 1;
-    w->on = kp->on;
-    w->caught = kp->caught;
-    w->lv = libVer;
-    w->mv = metaVer;
-    w->mn = -1;
-    w->slot = -1;
-    w->ss = store_serial();
-    w->till = kp->nextAir;
-    return w;
-  }
-  long long nextAir = 0;
-  if (l) {
-    if (series) {
-      slot = meta_slot("series", it->id);
-      const cJSON *m = slot >= 0 ? metaMem[slot].meta : NULL;
-      /* the next episode to air, read BEFORE the check with one clock: one airing in between counts in both (then the
-         kept answer is looked at again at once). Specials count for nothing; a TBA with a date counts, as in the
-         ended check */
-      time_t now0 = time(NULL);
-      const cJSON *v;
-      cJSON_ArrayForEach(v, js_arr(m, "videos")) {
-        time_t at;
-        /* js_num with 0: a missing season is skipped here as well as season 0 (not sb_video_special on purpose) */
-        if (js_num(v, "season", 0) && sb_video_release_at(v, &at) && at > now0 &&
-            (!nextAir || (long long)at < nextAir))
-          nextAir = (long long)at;
-      }
-      if (lib_series_watched(l, js_arr(m, "videos"))) {
-        on = sb_series_ended(m) == 1; /* a show still going (or one we can't tell) is never "watched" */
-        caught = !on;
-      }
-    } else
-      on = lib_movie_watched(l);
-  }
+  int on = 0, caught = 0, begun, slot = -1;
+  long long till = 0;
+  if (l && series) {
+    int sure = lib_series_answer(l, &on, &caught, &begun);
+    slot = meta_slot("series", it->id);
+    if (slot < 0 && sure == 2 && series_marks(l)) {
+      const SKeep *k = skeep_at(it->id);
+      till = k->nextAir > now ? k->nextAir : 0;
+      mn = -1;
+    }
+  } else if (l)
+    on = lib_movie_watched(l);
   copy_str(w->id, sizeof w->id, it->id);
   w->series = (unsigned char)series;
   w->on = (unsigned char)on;
   w->caught = (unsigned char)caught;
-  if (kp && slot >= 0) { /* answered from the list: kept for when it leaves memory */
-    unsigned stamp = lib_stamp(l);
-    long long at = (long long)now - (long long)meta_age("series", it->id);
-    if (strcmp(kp->id, it->id) || kp->stamp != stamp || kp->on != on || kp->caught != caught ||
-        kp->nextAir != nextAir || at - kp->at > 86400)
-      skeep_changed(); /* (the time alone is worth a write once a day) */
-    copy_str(kp->id, sizeof kp->id, it->id);
-    kp->stamp = stamp;
-    kp->on = (unsigned char)on;
-    kp->caught = (unsigned char)caught;
-    kp->nextAir = nextAir;
-    kp->at = at;
-  }
   w->lv = libVer;
   w->mv = metaVer;
+  w->av = ansVer;
   w->mn = mn;
   w->slot = slot;
+  w->ss = store_serial();
+  w->till = till;
   return w;
+}
+/* ---- the answers looked for in the background ----
+   What My List and the badges need and only a title's details say: whether a series' episodes are all watched, and
+   which IMDb title a film or series of another catalogue is. The library is gone through a few titles a frame, and
+   those without an answer are asked for ASK_MAX at a time, their details read and let go (the 40 kept in memory are
+   the screens'). Nothing is asked while something plays, and one at a time while the remote is in use. */
+#define ASK_MAX 5
+#define ASK_AGAIN_S 600 /* one that gave nothing: not before this */
+#define ASK_DOWN 8 /* this many in a row gave nothing: no network, most likely; one at a time is tried each minute */
+typedef struct {
+  char type[8], id[64];
+  int unknown;
+} Ask;
+static struct {
+  Ask *q;
+  int n, cap, head;
+  int on, at; /* the walk: going, the title it is at */
+  unsigned lv, gen;
+  Uint32 walked; /* when it last ended */
+  struct {
+    Ask a;
+    int busy;
+  } out[ASK_MAX];
+  int nout, bad, down;
+  Uint32 downT;
+  long minute;
+  struct {
+    unsigned long long key;
+    Uint32 t;
+  } tried[1024]; /* those that gave nothing */
+} asks;
+static int ask_failed(const char *type, const char *id) {
+  unsigned long long key = alias_key(type, "_", id);
+  unsigned i = (unsigned)(key ^ key >> 32) & 1023;
+  return asks.tried[i].key == key && SDL_GetTicks() - asks.tried[i].t < ASK_AGAIN_S * 1000u;
+}
+int lib_answer_coming(const char *id) {
+  return !asks.down && !ask_failed("series", id);
+}
+int lib_answers_busy(void) {
+  return !asks.down && (asks.on || asks.nout || asks.head < asks.n || aliasNew);
+}
+unsigned lib_answers_version(void) {
+  return ansVer;
+}
+static void ask_add(const char *type, const char *id, int unknown) {
+  if (strlen(id) >= sizeof asks.q->id || ask_failed(type, id))
+    return;
+  if (asks.n == asks.cap) {
+    int cap = asks.cap ? asks.cap * 2 : 64;
+    Ask *q = realloc(asks.q, (size_t)cap * sizeof *q);
+    if (!q)
+      return;
+    asks.q = q;
+    asks.cap = cap;
+  }
+  Ask *a = &asks.q[asks.n++];
+  copy_str(a->type, sizeof a->type, type);
+  copy_str(a->id, sizeof a->id, id);
+  a->unknown = unknown;
+}
+static void ask_done(cJSON *m, void *ud) {
+  int i = (int)(size_t)ud;
+  Ask a = asks.out[i].a;
+  asks.out[i].busy = 0;
+  asks.nout--;
+  if (cJSON_IsObject(m)) {
+    asks.bad = 0;
+    if (asks.down) {
+      asks.down = 0;
+      ansVer++;
+    }
+    id_alias_record(a.type, a.id, m);
+    if (!strcmp(a.type, "series")) {
+      lib_meta_enrich(a.type, a.id, m);
+      series_answer_keep(a.id, m, quietAge);
+    }
+    return;
+  }
+  unsigned long long key = alias_key(a.type, "_", a.id);
+  unsigned k = (unsigned)(key ^ key >> 32) & 1023;
+  asks.tried[k].key = key;
+  asks.tried[k].t = SDL_GetTicks();
+  if (a.unknown)
+    ansVer++;
+  if (quietHeard)
+    asks.bad = 0;
+  else if (++asks.bad >= ASK_DOWN) {
+    if (!asks.down)
+      ansVer++;
+    asks.down = 1;
+    asks.downT = SDL_GetTicks();
+  }
+}
+static void ask_walk(void) { /* a few titles a frame, by their number: the library may change between two */
+  const cJSON *lib = lib_arr(), *x = lib ? lib->child : NULL;
+  int i = 0, left = 64;
+  for (; x && i < asks.at; x = x->next)
+    i++;
+  for (; x && left; x = x->next, left--) {
+    const char *type = js_str(x, "type", ""), *id = js_str(x, "_id", "");
+    int series = !strcmp(type, "series");
+    asks.at++;
+    if ((!series && strcmp(type, "movie")) || (js_bool(x, "removed", 0) && !js_bool(x, "temp", 0)) || iptv_is_id(id))
+      continue;
+    int on, caught, begun, sure = series ? lib_series_answer(x, &on, &caught, &begun) : 2;
+    if (series && series_marks(x) && begun && !lib_series_fresh(id))
+      ask_add(type, id, sure < 2);
+    else if (id_wants_alias(id) && aliasIx.n < ID_ALIAS_MAX && alias_ready() && !alias_of(type, id))
+      ask_add(type, id, 0);
+  }
+  if (!x) {
+    asks.on = 0;
+    asks.walked = SDL_GetTicks();
+  }
+}
+static int ask_next(Ask *a) { /* the unknown ones first */
+  int at = -1;
+  for (int i = asks.head; i < asks.n && at < 0; i++)
+    if (asks.q[i].unknown)
+      at = i;
+  if (at < 0 && asks.head < asks.n)
+    at = asks.head;
+  if (at < 0)
+    return 0;
+  *a = asks.q[at];
+  asks.q[at] = asks.q[asks.head++];
+  return 1;
+}
+void lib_answers_tick(float idle, int playing) {
+  Uint32 now = SDL_GetTicks();
+  long minute = (long)(time(NULL) / 60);
+  if (minute != asks.minute) { /* an episode came out: its series' answer is another one */
+    long long from = asks.minute * 60LL, to = minute * 60LL;
+    for (int i = 0; asks.minute && i < SKEEP_N; i++)
+      if (sKeep[i].nextAir > from && sKeep[i].nextAir <= to) {
+        ansVer++;
+        asks.lv = libVer - 1;
+        break;
+      }
+    asks.minute = minute;
+  }
+  int idleQ = asks.head >= asks.n && !asks.nout && !asks.on;
+  if (skDirty && (now - skAt >= 30000 || (idleQ && now - skAt >= 3000)))
+    lib_answers_save();
+  if (aliasNew && (idleQ || now - aliasNewT >= 60000)) {
+    ansVer++;
+    libWho++;
+    if (aliasTwin)
+      libVer++; /* the lists are made again, with the title once */
+    aliasNew = aliasTwin = 0;
+  }
+  if (playing)
+    return;
+  if (asks.gen != metaGen) { /* other addons may answer */
+    asks.gen = metaGen;
+    memset(asks.tried, 0, sizeof asks.tried);
+    asks.lv = libVer - 1;
+  }
+  if (!asks.on && (asks.lv != libVer ? now - asks.walked >= 2000 || !asks.walked : now - asks.walked >= ASK_AGAIN_S * 1000u)) {
+    asks.on = 1;
+    asks.at = asks.n = asks.head = 0;
+    asks.lv = libVer;
+  }
+  if (asks.on) {
+    ask_walk();
+    return;
+  }
+  if (asks.down && now - asks.downT < 60000)
+    return;
+  Ask a;
+  if (asks.nout >= (asks.down || idle < 0.5f ? 1 : idle < 3 ? 3 : ASK_MAX) || !ask_next(&a))
+    return;
+  if (asks.down)
+    asks.downT = now;
+  const cJSON *l = lib_get(a.id);
+  if (!l || (!strcmp(a.type, "series") && lib_series_fresh(a.id) && !(id_wants_alias(a.id) && !alias_of(a.type, a.id))))
+    return; /* answered meanwhile */
+  for (int i = 0; i < ASK_MAX; i++)
+    if (!asks.out[i].busy) {
+      asks.out[i].a = a;
+      asks.out[i].busy = 1;
+      asks.nout++;
+      meta_ask(a.type, a.id, ask_done, (void *)(size_t)i, 2);
+      return;
+    }
 }
 static WMemo *lib_item_memo(const Item *it) {
   return lib_item_memo_at(it, NULL, 0);
 }
 int lib_item_watched(const Item *it) {
   return lib_item_memo(it)->on;
-}
-int lib_node_watched(const cJSON *l, const Item *it, int *caught) {
-  WMemo *w = lib_item_memo_at(it, l, 1);
-  *caught = w->caught;
-  return w->on;
 }
 int lib_item_caught_up(const Item *it) {
   return lib_item_memo(it)->caught;

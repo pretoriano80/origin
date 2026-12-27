@@ -131,10 +131,7 @@ static const char *history_ownership_get_tracking_status(const cJSON *state) {
 
 /* ---- the ids a title goes by ---- */
 static const char *id_alias_get(const char *type, const char *id) {
-  char key[96];
-  snprintf(key, sizeof key, "%s_%s", type, id);
-  const char *a = js_str(store_node("idAliases"), key, "");
-  return sb_is_imdb(id) ? id : *a ? a : NULL;
+  return sb_is_imdb(id) ? id : lib_id_alias(type, id);
 }
 static void history_add_id_string(cJSON *ids, const cJSON *meta, const char *target, const char *source) {
   const char *value = js_str(meta, source, "");

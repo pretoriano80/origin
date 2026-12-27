@@ -3094,6 +3094,8 @@ void app_tick(float dt) {
   partyapp_tick();
   recs_tick();
   anilist_tick();
+  if (app_splash_done)
+    lib_answers_tick(app_idle(), player_open());
   if (app_splash_done && !player_open() && app_anime_on())
     lib_anime_tick();
   if (app_splash_done && !player_open())

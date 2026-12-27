@@ -2299,6 +2299,7 @@ int main(int argc, char **argv) {
   partyapp_stop();
   downloads_shutdown();
   p2p_shutdown(); /* the engine's threads end and its buffer files go */
+  lib_answers_save();
   store_flush();
   GL_FREE(ctx);
   SDL_DestroyWindow(win);

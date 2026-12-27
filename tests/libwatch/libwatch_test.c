@@ -234,6 +234,7 @@ static void cw_series(const char *id, long ago, time_t next) {
            id, id, seen, id, id);
   cJSON_DeleteItemFromObject(lib, id);
   cJSON_AddItemToObject(lib, id, cJSON_Parse(b));
+  serial++; /* (as the app does whenever it swaps a title) */
   snprintf(b, sizeof b,
            "{\"id\":\"%s:1:1\",\"season\":1,\"episode\":1,\"released\":\"2020-01-01T00:00:00.000Z\"},"
            "{\"id\":\"%s:1:2\",\"season\":1,\"episode\":2,\"released\":\"%s\"}",
@@ -375,11 +376,12 @@ static void restart(void) {
                            "\"released\":\"2020-01-01T00:00:00.000Z\"}");
     if (caught() != 1 || !lib_series_fresh("tt0000001"))
       _exit(1);
-    lib_anime_tick();
+    ticks = 1000;
+    lib_answers_tick(9, 1);
     if (kept)
       _exit(2); /* (not at once: the others' lists are on their way) */
-    ticks = 31000;
-    lib_anime_tick();
+    ticks = 32000;
+    lib_answers_tick(9, 1); /* (whether the Anime tab is on or not) */
     char *t = cJSON_PrintUnformatted(kept);
     _exit(t && write(fd, t, strlen(t)) == (ssize_t)strlen(t) ? 0 : 3);
   }
@@ -396,9 +398,70 @@ static void restart(void) {
   cJSON_AddItemToArray(e, cJSON_CreateString("tt0000001:1:2"));
   serial++;
   assert(!lib_series_fresh("tt0000001"));
+  /* and until it is read, the answer from before stands: it does not go back to Not watched */
+  int on, upTo, begun;
+  assert(lib_series_answer(cJSON_GetObjectItem(lib, "tt0000001"), &on, &upTo, &begun) == 1 && upTo && begun && !on);
+  sb_account_moved(); /* (not another account's) */
+  assert(lib_series_answer(cJSON_GetObjectItem(lib, "tt0000001"), &on, &upTo, &begun) == 0 && !upTo && begun);
   lib_forget_kept();
   cJSON_Delete(lib);
   lib = NULL;
+}
+/* the answers My List needs, asked for in the background: only for what needs one, a few at a time, the details let go */
+static void background(void) {
+  lib = cJSON_Parse("{\"tt0000011\":{\"_id\":\"tt0000011\",\"type\":\"series\",\"_mtime\":\"1\",\"state\":{\"watchedEpisodes\":[\"tt0000011:1:1\"]}},"
+                    "\"tt0000012\":{\"_id\":\"tt0000012\",\"type\":\"series\",\"_mtime\":\"1\",\"state\":{}},"
+                    "\"tt0000013\":{\"_id\":\"tt0000013\",\"type\":\"movie\",\"_mtime\":\"1\",\"state\":{}},"
+                    "\"tmdb:14\":{\"_id\":\"tmdb:14\",\"type\":\"movie\",\"_mtime\":\"1\",\"state\":{}},"
+                    "\"tmdb:15\":{\"_id\":\"tmdb:15\",\"type\":\"movie\",\"_mtime\":\"1\",\"state\":{}}}");
+  aliases = cJSON_CreateObject();
+  addons = cJSON_Parse("[{\"transportUrl\":\"https://a.test/manifest.json\",\"manifest\":{\"id\":\"a\","
+                       "\"types\":[\"series\",\"movie\"],\"resources\":[\"meta\"]}}]");
+  lib_invalidate();
+  int on, upTo, begun;
+  assert(lib_series_answer(lib->child, &on, &upTo, &begun) == 0 && begun);
+  assert(lib_series_answer(lib->child->next, &on, &upTo, &begun) == 2 && !begun); /* nothing marked: no list needed */
+  static const char *const body[] = {
+    "{\"meta\":{\"id\":\"tt0000011\",\"status\":\"Ended\",\"videos\":[{\"id\":\"tt0000011:1:1\",\"season\":1,\"episode\":1,\"released\":\"2020-01-01T00:00:00.000Z\"}]}}",
+    "{\"meta\":{\"id\":\"tmdb:14\",\"imdb_id\":\"tt0000013\"}}", "{\"meta\":{\"id\":\"tmdb:15\"}}"
+  };
+  lib_answers_tick(9, 1); /* (what the test before learned) */
+  unsigned metas = sb_meta_version(), who = lib_identity_version();
+  int asked = 0;
+  for (int i = 0; i < 40; i++) {
+    ticks += 1000;
+    pendCb = NULL;
+    lib_answers_tick(9, 1);
+    assert(!pendCb); /* nothing while something plays */
+    lib_answers_tick(0, 0);
+    if (pendCb) {
+      assert(asked < 3);
+      NetCb cb = pendCb;
+      pendCb = NULL;
+      lib_answers_tick(0, 0);
+      assert(!pendCb); /* one at a time while the remote is in use */
+      cb(200, (const unsigned char *)body[asked], strlen(body[asked]), pendUd);
+      asked++;
+    }
+  }
+  assert(asked == 3); /* each once, the one no IMDb title is named for as well */
+  assert(lib_series_answer(lib->child, &on, &upTo, &begun) == 2 && on && !upTo);
+  assert(lib_id_alias("movie", "tmdb:14") && !strcmp(lib_id_alias("movie", "tmdb:14"), "tt0000013"));
+  assert(!lib_id_alias("movie", "tmdb:15"));
+  assert(sb_meta_version() == metas && !sb_meta_cached("series", "tt0000011")); /* the 40 in memory were left alone */
+  assert(lib_identity_version() == who + 1); /* the lists heard of it once */
+  lib_forget_kept();
+  cJSON_Delete(lib);
+  cJSON_Delete(aliases);
+  cJSON_Delete(addons);
+  lib = aliases = addons = NULL;
+}
+static void push_out(int from) {
+  for (int i = from; i < from + 40; i++) {
+    char id[16];
+    snprintf(id, sizeof id, "tt%07d", i);
+    load_meta(id, "");
+  }
 }
 int main(void) {
   restart();
@@ -416,12 +479,7 @@ int main(void) {
            when);
   load_meta("tt0000001", videos);
   assert(caught() == 1);
-  /* 40 other titles push its list out of memory */
-  for (int i = 2; i < 42; i++) {
-    char id[16];
-    snprintf(id, sizeof id, "tt%07d", i);
-    load_meta(id, "");
-  }
+  push_out(2); /* 40 other titles push its list out of memory */
   assert(caught() == 1); /* the kept answer */
   int reads = libReads;
   for (int i = 0; i < 100; i++)
@@ -429,11 +487,16 @@ int main(void) {
   assert(libReads == reads); /* asked again, nothing moved: the library is not read */
   serial++;
   assert(caught() == 1 && libReads > reads); /* the store moved: looked at again, still the same */
-  /* the title itself changed (another device marked an episode unwatched): the kept answer ends */
+  /* the title itself changed (another device marked an episode unwatched): the kept answer is no longer sure,
+     and stands only until the list is read again */
   cJSON *st = cJSON_GetObjectItem(cJSON_GetObjectItem(lib, "tt0000001"), "state");
   cJSON_DeleteItemFromArray(cJSON_GetObjectItem(st, "watchedEpisodes"), 1);
   serial++;
+  int on, upTo, begun;
+  assert(lib_series_answer(lib_get("tt0000001"), &on, &upTo, &begun) == 1 && !lib_series_fresh("tt0000001"));
+  load_meta("tt0000001", videos);
   assert(caught() == 0);
+  push_out(102);
   /* kept again, then its next episode airs: the kept answer no longer holds */
   cJSON_AddItemToArray(cJSON_GetObjectItem(st, "watchedEpisodes"), cJSON_CreateString("tt0000001:1:2"));
   serial++;
@@ -454,6 +517,7 @@ int main(void) {
   upcoming();
   next_kept_for();
   one_title();
+  background();
   puts("library watched badge passed");
   return 0;
 }

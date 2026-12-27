@@ -57,6 +57,9 @@ void audiolang_alias(const char *id, const char *imdb) {
   (void)id;
   (void)imdb;
 }
+unsigned SDL_GetTicks(void) {
+  return 1000;
+}
 double app_now(void) {
   return 1;
 }
