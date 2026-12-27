@@ -68,5 +68,5 @@ For self-hosting setup and client configuration, see the [Nuvio self-host reposi
 The fake backend regression test exercises the legacy RPC name, redirect URL, nonce format, polling, and exchange pairing:
 
 ```sh
-bash tests/nuvio/app_test.sh
+bash tests/nuvio/app_test.sh build/desktop/stremioorigin . build/nuvio-app
 ```

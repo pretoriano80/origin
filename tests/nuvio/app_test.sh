@@ -1,8 +1,22 @@
 #!/bin/bash
 # tests/nuvio/app_test.sh BIN ROOT OUT: the whole app against fake_nuvio.py, driven with the remote's keys. Software rendering, about
-# 45 frames a second; the frame numbers leave room for a slow machine.
-BIN="$1"; ROOT="$2"; O="$3"; PORT=18765; H="$O/home"; D="$H/Library/Application Support/StremioOrigin"; LOG="$O/server.log"; FAILS=0
-mkdir -p "$O"; rm -rf "$H" "$O"/*.log "$O"/*.png; mkdir -p "$D"; : > "$LOG"
+# 45 frames a second; the frame numbers leave room for a slow machine. All three are needed. Every run works in a new folder of
+# its own inside OUT and never deletes anything that was there before (without options this script once deleted /home).
+set -u
+stop() { echo "app_test.sh: $1" >&2; echo "usage: bash tests/nuvio/app_test.sh BIN ROOT OUT
+  BIN   the built desktop app (build/desktop/stremioorigin)
+  ROOT  the source folder (.)
+  OUT   where the logs and pictures go, in a new folder each time (build/nuvio-app)" >&2; exit 64; }
+[ $# = 3 ] || stop "three options are needed, not $#"
+[ -n "$1" ] && [ -n "$2" ] && [ -n "$3" ] || stop "an option is empty"
+[ -f "$1" ] && [ -x "$1" ] || stop "no app at $1 (tools/build.sh desktop)"
+[ -f "$2/tests/nuvio/fake_nuvio.py" ] || stop "$2 is not the source folder"
+BIN="$(cd "$(dirname "$1")" && pwd)/$(basename "$1")"; ROOT="$(cd "$2" && pwd)"
+mkdir -p "$3" && O="$(cd "$3" && pwd)" && O="$(mktemp -d "$O/run.XXXXXX")" && [ -d "$O" ] || stop "cannot make a folder in $3"
+echo "logs and pictures: $O"
+PORT=18765; H="$O/home"; D="$H/Library/Application Support/StremioOrigin"; LOG="$O/server.log"; FAILS=0
+mkdir -p "$D"; : > "$LOG"
+clear_data() { rm -rf "${O:?}/home/Library/Application Support/StremioOrigin"; }
 seed() { echo '{"guideSeen":"1","whatsNewSeen":"9.9.9","introSound":"false"}' > "$D/state.json"; }
 seed
 python3 -I "$ROOT/tests/nuvio/fake_nuvio.py" $PORT "$LOG" & SRV=$!; trap 'kill $SRV 2>/dev/null' EXIT; sleep 0.6
@@ -86,7 +100,7 @@ ctl "fail=1"; run fallback "340:ok" 500; check "500: the second address answers"
 ctl "expire=1"; ctl "refuse=1"; run lost "340:ok" 500; ctl "refuse=0"
 check "session refused: signed out and forgotten" "not s.get('acctKind') and not s.get('nvRefresh') and not [f for f in acct if f.startswith('nv-')] and not lib"
 # 9. the first sign-in with one profile still asks; Add profile: one push, the whole list, every field kept
-fresh() { rm -rf "$D"; mkdir -p "$D"; seed; }
+fresh() { clear_data; mkdir -p "$D"; seed; }
 PUSHED="[r['b'] for r in log if r['k']=='sync_push_profiles']"
 # the name "Ab" on the QWERTY keyboard (Shift starts on): down twice to A, OK; down to Z, right 4 to B, OK; down to the last row, right twice to Done, OK
 TYPE="750:down,780:down,810:ok,840:down,870:right,900:right,930:right,960:right,990:ok,1020:down,1050:right,1080:right,1110:ok"
@@ -103,7 +117,7 @@ fresh; ctl "list=0"; run adde "100:up,130:right,620:right,650:ok,$TYPE" 1500
 check "add on an account with no saved profile: its first profile goes too" "(lambda P: len(P)==1 and [x['profile_index'] for x in P[0]['p_profiles']]==[1,2])($PUSHED)"
 ctl "list=3"
 # 10. two services on one TV: each keeps its own data, and a half-finished add comes back
-seed2() { rm -rf "$D"; mkdir -p "$D/acct"; python3 -I - "$D" <<'PY'
+seed2() { clear_data; mkdir -p "$D/acct"; python3 -I - "$D" <<'PY'
 import json,sys
 d=sys.argv[1]; item=lambda i:{"_id":i,"name":i,"type":"movie","removed":False,"state":{}}
 json.dump({"guideSeen":"1","whatsNewSeen":"9.9.9","authKey":"fakeauth","user":{"_id":"u1","email":"s@example.test"},"addons":[],"lib":{"ttS":item("ttS")},"nvAccess":"user-token","nvRefresh":"r1","nvExp":"9999999999","nvUser":{"email":"n@example.test"},"nvProfiles":[{"i":1,"name":"Sam","color":1,"pin":False,"pa":False}],"nvProfile":"1","nvOwner":"owner-123"},open(d+'/state.json','w'))
