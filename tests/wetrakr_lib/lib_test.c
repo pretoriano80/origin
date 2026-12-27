@@ -168,7 +168,7 @@ int main(void) {
   cJSON *e = cJSON_Parse("[{\"id\":\"tt0000001\",\"type\":\"movie\"},{\"id\":\"tt0000009\",\"type\":\"movie\"}]");
   assert(!lib_wetrakr_planning_pending_clear(e) && pending("tt0000001"));
   cJSON_DeleteItemFromArray(e, 1);
-  assert(lib_wetrakr_planning_pending_clear(e) == 1 && !pending("tt0000001") && flushes);
+  assert(lib_wetrakr_planning_pending_clear(e) == 1 && !pending("tt0000001"));
   cJSON_Delete(e);
 
   /* a film watched, twice, then taken back: connected, only the last play goes */
@@ -181,6 +181,7 @@ int main(void) {
   double plays = st("tt0000001", "timesWatched");
   assert(plays >= 2);
   assert(!strcmp(lib_history_get_tracking_status("tt0000001"), "watched"));
+  assert(!flushes); /* a TV's flash can hold the picture for seconds: nothing here waits for it */
   /* the same again is not counted again */
   assert(apply("[{\"_id\":\"tt0000001\",\"type\":\"movie\",\"timesWatched\":2,\"play_ids\":[\"11\",\"12\"],"
                "\"unmappedPlays\":0,\"lastWatched\":\"2026-01-02T00:00:00.000Z\"}]") == 1);

@@ -429,7 +429,6 @@ static void on_addons(int st, const unsigned char *b, size_t n, void *ud) {
     char *curs = cur ? cJSON_PrintUnformatted(cur) : NULL;
     if (!curs || strcmp(curs, next)) {
       store_set_node("addons", cJSON_Duplicate(got, 1));
-      store_flush();
       changed = 1;
     }
     free(next);
@@ -4556,8 +4555,7 @@ static void pull_commit(PullReq *r) {
   if (!r->changed)
     return;
   libVer++;
-  store_set_node("lib", store_node("lib"));
-  store_flush();
+  store_set_node("lib", store_node("lib")); /* (saved by the writer thread; lost in a power cut, it is read again) */
 }
 /* tells the caller, once; whether this sync is still the one to go on with */
 static int pull_tell(PullReq *r) {

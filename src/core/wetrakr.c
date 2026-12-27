@@ -1552,10 +1552,10 @@ static int progress_import_one(const cJSON *row, const cJSON *meta, const char *
 
 static void planning_progress_start_export(void) {
   if (!progress_flush_batch()) { planning_sync_finish(0); return; }
-  /* Persist the applied resume positions before starting the export scan.
-   * store_pump() would write them within ~1.5 s, but we want them durable
-   * before we move on to uploading local paused positions. */
-  if (!store_flush()) { planning_sync_finish(0); return; }
+  /* The positions taken in reach the disk with store_pump(), on the writer
+   * thread: waiting for a TV's flash here held the picture for up to 2.3 s,
+   * also when nothing had been taken in. Lost in a power cut, they are newer
+   * on WeTrakr still and are taken in again. */
   planningSync.progressImporting = 0;
   planningSync.progressExportScanning = 1;
   planningSync.progressExportWalk = lib_all() ? lib_all()->child : NULL;

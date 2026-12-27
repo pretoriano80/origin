@@ -313,8 +313,9 @@ void wetrakr_lib_init(void) {
 
 /* ---- what WeTrakr confirms and what it knows ---- */
 /* Clear explicit Planning outbox markers only after WeTrakr confirms the whole
- * submitted batch. Prepare datastore copies first, then mutate and durably flush
- * the local Library in one operation. */
+ * submitted batch. Prepare datastore copies first, then mutate the local Library
+ * in one operation. The writer thread saves it: a marker that comes back after a
+ * power cut only sends a title WeTrakr already has. */
 int lib_wetrakr_planning_pending_clear(const cJSON *entries) {
   if (!cJSON_IsArray(entries)) return 0;
   int n = cJSON_GetArraySize(entries);
@@ -345,7 +346,7 @@ int lib_wetrakr_planning_pending_clear(const cJSON *entries) {
   for (int i = 0; i < n; i++)
     cJSON_SetBoolValue(cJSON_GetObjectItemCaseSensitive(items[i], PENDING), 0);
   lib_state_changed();
-  if (!store_set_node("lib", store_node("lib")) || !store_flush()) {
+  if (!store_set_node("lib", store_node("lib"))) {
     for (int i = 0; i < n; i++)
       cJSON_SetBoolValue(cJSON_GetObjectItemCaseSensitive(items[i], PENDING), 1);
     free(items); cJSON_Delete(changed); return 0;
@@ -1096,8 +1097,7 @@ int lib_history_apply_progress_batch(const cJSON *updates) {
   }
   lib_state_changed();
   /* Mark dirty without blocking on eMMC: store_pump() writes asynchronously
-   * after a short delay, and planning_progress_tick() flushes at bounded
-   * intervals. On failure, roll back the in-memory state so the remote row
+   * after a short delay, on its writer thread. On failure, roll back the in-memory state so the remote row
    * remains newer and is eligible for retry. */
   if (!store_set_node("lib", store_node("lib"))) {
     for (int i = count - 1; i >= 0; i--) {
@@ -1137,9 +1137,11 @@ int lib_history_set_tracking_status(const char *origin_id, const char *status) {
   if (!lit) return 0;
   cJSON *s = cJSON_GetObjectItemCaseSensitive(lit, "state");
   if (!s) return 0;
+  const char *was = history_ownership_get_tracking_status(s);
+  if (!strcmp(was ? was : "", status ? status : "")) return 1; /* (nothing to save or send) */
   history_ownership_set_tracking_status(s, status);
   lib_state_changed();
-  if (!store_set_node("lib", store_node("lib")) || !store_flush()) {
+  if (!store_set_node("lib", store_node("lib"))) { /* (the writer thread saves it) */
     lib_state_changed();
     (void)store_set_node("lib", store_node("lib"));
     return 0;

@@ -842,8 +842,7 @@ static void on_locks(int st, const cJSON *j, void *ud) {
           cJSON_AddBoolToObject(p, "pin", on);
         }
     }
-    store_set_node("nvProfiles", ps);
-    store_flush();
+    store_set_node("nvProfiles", ps); /* (the writer thread saves it: read again at the next start) */
   }
   if (x->cb)
     x->cb(1, NULL, x->ud);
@@ -870,7 +869,6 @@ static void on_avatars(int st, const cJSON *j, void *ud) {
   char t[24];
   snprintf(t, sizeof t, "%.0f", (double)time(NULL));
   store_set("nvAvAt", t);
-  store_flush();
 }
 static int addon_profile(void);
 static void avatars_pull(void) {
@@ -932,7 +930,6 @@ static void on_profiles(int st, const cJSON *j, void *ud) {
   }
   int whose = addon_profile();
   store_set_node("nvProfiles", out);
-  store_flush();
   if (nv_profile_current() && addon_profile() != whose)
     sync_addons_again(); /* "uses the main profile's addons" was changed in Nuvio's app: this profile's list is another
                           */
@@ -1503,7 +1500,6 @@ static void on_home_cats(int st, const cJSON *j, void *ud) {
       return;
   } else
     store_remove("nvHomeCats");
-  store_flush();
   fprintf(stderr, "[nuvio] Home's catalogue settings: %d entries\n", n);
   sync_home_changed(); /* Home is asked again with the new order, in a pause of the remote */
 }
