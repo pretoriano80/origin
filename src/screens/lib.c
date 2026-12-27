@@ -65,7 +65,7 @@ typedef struct {
   unsigned char seenAll, upTo, unknown; /* its own marks' answer: seen; a series still going with every aired episode
                                            seen; no answer yet, its episode list is on its way */
   /* the title's, the same for all its copies: seen under one id is seen */
-  unsigned char done, caught, going, wait;
+  unsigned char done, going, wait;
   short card; /* its place in L.cards, if it is still there */
 } Row;
 #define CARDS 128 /* more than any screen shows */
@@ -209,13 +209,13 @@ static int answer(Row *o, const cJSON *l) {
 static void settle(void) {
   LibGroups *g = lib_groups_new(L.nall);
   unsigned char *all = calloc((size_t)(L.nall ? L.nall : 1), 1);
-  enum { SEEN = 1, UPTO = 2, GOING = 4, WAIT = 8 };
+  enum { SEEN = 1, GOING = 2, WAIT = 4 };
   static const char *TY[3] = { "movie", "series", "" };
   L.waiting = 0;
   for (int pass = 0; pass < 2; pass++)
     for (int i = 0; i < L.nall; i++) {
       Row *o = &L.all[i];
-      int is = (o->seenAll ? SEEN : 0) | (o->upTo ? UPTO : 0) | (o->unknown ? WAIT : 0) |
+      int is = (o->seenAll ? SEEN : 0) | (o->unknown ? WAIT : 0) |
                ((o->cw || o->upTo || (o->type == 1 && o->begun) || o->part) && !o->off ? GOING : 0);
       if (!pass)
         o->group = o->type < 2 && g ? lib_group(g, TY[o->type], o->id) : -1;
@@ -229,7 +229,6 @@ static void settle(void) {
         is = all[o->group];
       o->done = (is & SEEN) != 0;
       o->wait = !o->done && (is & WAIT);
-      o->caught = !o->done && (is & UPTO);
       o->going = !o->done && (is & GOING);
       L.waiting += o->wait;
     }
@@ -330,7 +329,7 @@ static int pass(const Row *o, int f) {
   case 4:
     return o->done;
   default:
-    return !o->done && !o->caught && !o->wait; /* (one begun and not finished is here too, as well as In progress) */
+    return !o->done && !o->going && !o->wait; /* (one dismissed from Continue Watching is here: In progress leaves it out) */
   }
 }
 /* of two entries of one title: the one with the place it was left at (In progress), then a saved one, then the last
