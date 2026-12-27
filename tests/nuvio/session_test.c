@@ -8,6 +8,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
 static int fails;
 #define CHECK(c)                                          \
@@ -20,19 +22,19 @@ static int fails;
 
 /* ---- the network: each request waits for the test's answer --------------------------------------------------- */
 static struct {
-  char url[256], bearer[64];
+  char url[256], bearer[64], body[512];
   NetCb cb;
   void *ud;
 } q[16];
 static int nq;
 unsigned net_post_hdr_t(const char *url, const char *body, const char *type, const char *headers, int timeoutMs,
                         NetCb cb, void *ud) {
-  (void)body;
   (void)type;
   (void)timeoutMs;
   const char *b = strstr(headers, "Bearer ");
   snprintf(q[nq].url, sizeof q[nq].url, "%s", url);
   snprintf(q[nq].bearer, sizeof q[nq].bearer, "%.*s", b ? (int)strcspn(b + 7, "\n") : 0, b ? b + 7 : "");
+  snprintf(q[nq].body, sizeof q[nq].body, "%s", body ? body : "");
   q[nq].cb = cb;
   q[nq].ud = ud;
   return (unsigned)++nq;
@@ -61,6 +63,13 @@ static void answer(const char *part, int st, const char *json) {
 }
 /* ---- the rest of the app --------------------------------------------------------------------------------------- */
 void plat_thread_background(void) {}
+int plat_random(void *buf, int n) {
+  memset(buf, 0xab, (size_t)n);
+  return 1;
+}
+const char *plat_device_name(void) {
+  return "TV";
+}
 int acct_is_nuvio(void) {
   return !strcmp(store_get("acctKind", ""), "nuvio");
 }
@@ -181,11 +190,67 @@ static void two_accounts(void) {
   CHECK(!strcmp(store_get("recsLang2", ""), "ml") && cJSON_GetArraySize(store_node("nvHomeCats")) == 1);
 }
 
+/* the sign-in code: which of Nuvio's two logins, and the page it is approved on. In a process of its own, as the
+   server's settings are read once */
+static void login_case(const char *server, const char *page, int device, const char *want) {
+  fflush(stdout);
+  pid_t pid = fork();
+  if (!pid) {
+    char w[300];
+    fails = 0;
+    setenv("SB_NV_URL", server, 1);
+    page ? setenv("SB_NV_PAGE", page, 1) : unsetenv("SB_NV_PAGE");
+    nv_qr_start(done, NULL);
+    answer("/auth/v1/signup", 200, "{\"access_token\":\"anon\"}");
+    const char *call = device ? "/rpc/start_device_login_session" : "/rpc/start_tv_login_session";
+    int i = asked(call);
+    CHECK(i >= 0 && nq == 1);
+    if (i < 0)
+      _exit(1);
+    snprintf(w, sizeof w, "\"p_redirect_base_url\":\"%s\"", want);
+    CHECK(strstr(q[i].body, w) && !strcmp(q[i].bearer, "anon"));
+    CHECK(!!strstr(q[i].body, "\"p_device_type\":\"tv\"") == device);
+    ok = 0;
+    answer(
+        call, 200,
+        device
+            ? "[{\"device_code\":\"long-code\",\"user_code\":\"ABC123\",\"verification_uri_complete\":\"https://x/l\"}]"
+            : "[{\"code\":\"long-code\",\"web_url\":\"https://x/l\"}]");
+    CHECK(ok && nv_qr_typed() == device && !strcmp(nv_qr_link(), "https://x/l"));
+    CHECK(!device || !strcmp(nv_qr_code(), "ABC123"));
+    nv_qr_poll(done, NULL); /* the long code, not the one that is shown */
+    i = asked("/rpc/poll_tv_login_session");
+    CHECK(i >= 0 && strstr(q[i].body, "\"p_code\":\"long-code\""));
+    answer("/rpc/poll_tv_login_session", 200, "[{\"status\":\"approved\"}]");
+    i = asked("/functions/v1/tv-logins-exchange");
+    CHECK(i >= 0 && strstr(q[i].body, "\"code\":\"long-code\""));
+    _exit(fails != 0);
+  }
+  int rc = 1;
+  waitpid(pid, &rc, 0);
+  if (rc) {
+    fails++;
+    printf("FAIL login: %s, page %s\n", server, page ? page : "(none)");
+  }
+}
+static void logins(void) {
+  login_case("https://own.test", "https://own.test/tv-login", 0, "https://own.test/tv-login");
+  login_case("https://own.test", "https://web.test/link", 1, "https://web.test/link");
+  login_case("https://own.test", "https://web.test", 0, "https://web.test/tv-login");
+  login_case("https://own.test:8443", NULL, 0, "https://own.test:8443/tv-login");
+  login_case("https://api.nuvio.tv", NULL, 1, "https://nuvio.tv/link");
+  login_case("https://api.nuvio.tv", "https://nuvio.tv/tv-login", 0, "https://nuvio.tv/tv-login");
+  /* not Nuvio's, though its name is in them */
+  login_case("https://nuvio.tv.own.test", NULL, 0, "https://nuvio.tv.own.test/tv-login");
+  login_case("https://mynuvio.tv", NULL, 0, "https://mynuvio.tv/tv-login");
+}
+
 int main(int argc, char **argv) {
   if (argc < 2)
     return 2;
   setenv("SB_NV_URL", "http://nuvio.test", 1);
   store_init(argv[1]);
+  logins(); /* (before anything reads the settings) */
   signed_out();
   someone_else();
   two_accounts();

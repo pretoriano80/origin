@@ -99,8 +99,10 @@ class H(BaseHTTPRequestHandler):
                 return self.out(400, {"message": "legacy RPC has no p_device_type argument"})
             return self.out(200, [{"code": "LEGACY123", "web_url": b["p_redirect_base_url"] + "?code=LEGACY123", "poll_interval_seconds": 2}])
         if fn == "start_device_login_session":
-            self.note("unexpected_device_login", b)
-            return self.out(404, {"message": "new device-login endpoint is not used by Solution A"})
+            self.note("device_qr", b)
+            if not b.get("p_redirect_base_url", "").endswith("/link") or b.get("p_device_type") != "tv":
+                return self.out(400, {"message": "Invalid device login redirect base URL"})
+            return self.out(200, [{"device_code": "DEVICE123", "user_code": "ABCD2345", "verification_uri": b["p_redirect_base_url"], "verification_uri_complete": b["p_redirect_base_url"] + "?code=ABCD2345", "poll_interval_seconds": 2}])
         if fn == "poll_tv_login_session":
             self.note("poll", b)
             with LK: S["polls"] += 1; st = "approved" if S["polls"] >= 2 else "pending"

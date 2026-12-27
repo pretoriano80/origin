@@ -51,7 +51,11 @@ WETRAKR_CLIENT_ID=...
 TMDB_API_KEY=...
 ```
 
-`DEVICE_LOGIN_WEB_BASE_URL` is the page that approves a TV's sign-in; an older value ending in `/link` is read as `/tv-login`. [Nuvio TV sign-in](nuvio-tv-login.md) describes the whole flow, self-hosted servers and what to check when it fails.
+All of them are optional: a service without its key is left out, or asks for your own key in Settings.
+
+`DEVICE_LOGIN_WEB_BASE_URL` is the page that approves a sign-in with a code. Its ending picks which of Nuvio's two sign-ins is used: `/tv-login` or `/link`. Left out, it is `https://nuvio.tv/link` for Nuvio's own service, and `/tv-login` at `NUVIO_SUPABASE_URL` for a self-hosted server. [Nuvio sign-in with a code](nuvio-tv-login.md) has the details and what to check when it fails.
+
+With `TMDB_API_KEY` in the file, the TMDB key rows are not shown in Settings. The keys in a package are only scrambled, not encrypted: whoever has the file can read them.
 
 The Discord status (Settings > Playback on a Mac or a PC) is shown as Origin's own Discord application, whose id (public, not a key) is in `src/core/discord.c`. A build for another application sets `DISCORD_CLIENT_ID=...` in the same file or `SB_DISCORD_CLIENT_ID` in the environment (digits only); `0` leaves the switch out.
 

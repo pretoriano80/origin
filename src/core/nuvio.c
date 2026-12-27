@@ -36,8 +36,9 @@
 #include <sys/stat.h>
 
 /* ---- server settings ------------------------------------------------------------------------- */
-static char nvUrl[200], nvFallback[200], nvKey[600], nvLinkBase[200];
+static char nvUrl[200], nvFallback[200], nvKey[600], nvLinkBase[220];
 static int nvInit;
+static int nvDevice; /* the sign-in code: 1 Nuvio's device login ("/link"), 0 the TV login ("/tv-login") */
 static void unscr(const unsigned char *s, const unsigned char *pad, int n, char *out, size_t cap) {
   int i;
   for (i = 0; i < n && i + 1 < (int)cap; i++)
@@ -53,6 +54,28 @@ static int usable_url(const char *url) {
   size_t n = strcspn(host, "/:?#");
   return n && !(n >= 8 && !strncasecmp(host + n - 8, ".invalid", 8));
 }
+static int ends_with(const char *s, const char *end) {
+  size_t n = strlen(s), e = strlen(end);
+  return n >= e && !strcmp(s + n - e, end);
+}
+/* Nuvio's own service, not a server of someone's own */
+static int nuvio_cloud(const char *url) {
+  const char *host = strstr(url, "://");
+  host = host ? host + 3 : url;
+  size_t n = strcspn(host, "/:?#");
+  return (n == 8 && !strncasecmp(host, "nuvio.tv", 8)) || (n > 9 && !strncasecmp(host + n - 9, ".nuvio.tv", 9));
+}
+/* which of Nuvio's two sign-ins with a code: the page that approves it says so (docs/nuvio-tv-login.md). Without one:
+   the device login on Nuvio's own service; the TV login at the server's own address on any other, whose website has no
+   "/link" page though the server itself answers for it */
+static void pick_login(void) {
+  if (!nvLinkBase[0])
+    snprintf(nvLinkBase, sizeof nvLinkBase, "%s", nuvio_cloud(nvUrl) ? "https://nuvio.tv/link" : nvUrl);
+  nvDevice = ends_with(nvLinkBase, "/link");
+  size_t n = strlen(nvLinkBase);
+  if (!nvDevice && !ends_with(nvLinkBase, "/tv-login"))
+    snprintf(nvLinkBase + n, sizeof nvLinkBase - n, "/tv-login");
+}
 static void init(void) {
   if (nvInit)
     return;
@@ -64,8 +87,6 @@ static void init(void) {
         sizeof nvKey);
   unscr(SBK_DEVICE_LOGIN_WEB_BASE_URL, SBK_DEVICE_LOGIN_WEB_BASE_URL_PAD, SBK_DEVICE_LOGIN_WEB_BASE_URL_LEN, nvLinkBase,
         sizeof nvLinkBase);
-  if (!nvLinkBase[0])
-    snprintf(nvLinkBase, sizeof nvLinkBase, "https://nuvio.tv/link");
   if (!usable_url(nvFallback))
     nvFallback[0] = 0;
   if (!usable_url(nvUrl)) {
@@ -76,7 +97,9 @@ static void init(void) {
     snprintf(nvUrl, sizeof nvUrl, "%s", getenv("SB_NV_URL"));
     snprintf(nvKey, sizeof nvKey, "%s", getenv("SB_NV_KEY") ? getenv("SB_NV_KEY") : "k");
     snprintf(nvFallback, sizeof nvFallback, "%s", getenv("SB_NV_URL2") ? getenv("SB_NV_URL2") : "");
+    snprintf(nvLinkBase, sizeof nvLinkBase, "%s", getenv("SB_NV_PAGE") ? getenv("SB_NV_PAGE") : "");
   } /* development: tests/nuvio's server */
+  pick_login();
 }
 int nv_configured(void) {
   init();
@@ -93,6 +116,8 @@ int nv_no_keys(void) {
 void nv_log_keys(void) {
   if (nv_no_keys())
     fprintf(stderr, "[nuvio] this build has no Nuvio keys\n");
+  else
+    fprintf(stderr, "[nuvio] sign-in code: the %s login\n", nvDevice ? "device" : "TV");
 }
 
 /* ---- time ------------------------------------------------------------------------------------ */
@@ -585,7 +610,7 @@ int acct_restore_kept(void) {
   return 1;
 }
 
-/* sign-in with the code: an anonymous session first (the code is asked for under it), then Nuvio's device login */
+/* sign-in with the code: an anonymous session first (the code is asked for under it), then Nuvio's own */
 typedef struct {
   NvDoneCb cb;
   void *ud;
@@ -606,24 +631,15 @@ static double qrPoll = 3;
 const char *nv_qr_code(void) {
   return qrUser;
 }
+int nv_qr_typed(void) {
+  init();
+  return nvDevice;
+}
 const char *nv_qr_link(void) {
   return qrLink;
 }
 double nv_qr_poll_s(void) {
   return qrPoll;
-}
-/* the approval page of the TV login is "/tv-login"; a keys file may still name the "/link" page of the device login.
-   Only the last part of the address changes */
-static void tv_login_url(char *out, size_t cap) {
-  static const char page[] = "/tv-login", link[] = "/link";
-  size_t n = strlen(nvLinkBase);
-  if (n >= sizeof page - 1 && !strcmp(nvLinkBase + n - (sizeof page - 1), page))
-    snprintf(out, cap, "%s", nvLinkBase);
-  else {
-    if (n >= sizeof link - 1 && !strcmp(nvLinkBase + n - (sizeof link - 1), link))
-      n -= sizeof link - 1;
-    snprintf(out, cap, "%.*s%s", (int)n, nvLinkBase, page);
-  }
 }
 /* binds the approval to this TV: 24 bytes of the platform's secure random source. 0: there is none */
 static int make_nonce(void) {
@@ -636,14 +652,16 @@ static int make_nonce(void) {
 static void on_qr_session(int st, const cJSON *j, void *ud) {
   Box *x = ud;
   const cJSON *row = cJSON_IsArray(j) ? cJSON_GetArrayItem(j, 0) : j;
-  const char *code = js_str(row, "code", ""), *link = js_str(row, "web_url", "");
-  if (st != 200 || !*code || !*link) {
+  const char *code = js_str(row, nvDevice ? "device_code" : "code", ""),
+             *user = nvDevice ? js_str(row, "user_code", "") : code,
+             *link = js_str(row, nvDevice ? "verification_uri_complete" : "web_url", "");
+  if (st != 200 || !*code || !*user || !*link) {
     x->cb(0, "Couldn\xe2\x80\x99t get a sign-in code", x->ud);
     free(x);
     return;
   }
   snprintf(qrDevice, sizeof qrDevice, "%s", code);
-  snprintf(qrUser, sizeof qrUser, "%s", code);
+  snprintf(qrUser, sizeof qrUser, "%s", user);
   snprintf(qrLink, sizeof qrLink, "%s", link);
   qrPoll = js_num(row, "poll_interval_seconds", 3);
   if (qrPoll < 2)
@@ -651,21 +669,22 @@ static void on_qr_session(int st, const cJSON *j, void *ud) {
   x->cb(1, NULL, x->ud);
   free(x);
 }
-/* the TV login (docs/nuvio-tv-login.md), not the newer device login: the same code and nonce start it, are polled and
-   are exchanged for the session */
+/* the TV login or the device login (pick_login): only the start is not the same. The code and the nonce are then polled
+   and exchanged for the session with the same two calls */
 static void start_session(Box *x) {
   if (!make_nonce()) {
     x->cb(0, "Couldn\xe2\x80\x99t get a sign-in code", x->ud);
     free(x);
     return;
   }
-  char page[sizeof nvLinkBase + 16];
-  tv_login_url(page, sizeof page);
   cJSON *p = cJSON_CreateObject();
   cJSON_AddStringToObject(p, "p_device_nonce", qrNonce);
-  cJSON_AddStringToObject(p, "p_redirect_base_url", page);
+  cJSON_AddStringToObject(p, "p_redirect_base_url", nvLinkBase);
   cJSON_AddStringToObject(p, "p_device_name", plat_device_name());
-  post("/rest/v1/rpc/start_tv_login_session", p, BEAR_QR, on_qr_session, x);
+  if (nvDevice) /* (the TV login's call does not take it) */
+    cJSON_AddStringToObject(p, "p_device_type", "tv");
+  post(nvDevice ? "/rest/v1/rpc/start_device_login_session" : "/rest/v1/rpc/start_tv_login_session", p, BEAR_QR,
+       on_qr_session, x);
 }
 static void on_anon(int st, const cJSON *j, void *ud) {
   Box *x = ud;

@@ -19,6 +19,7 @@ int nv_session_lost(void); /* the server refused the kept session: once true, th
 /* the code on the TV: cb(ok, err) then nv_qr_code() / nv_qr_link() hold what to show */
 void nv_qr_start(NvDoneCb cb, void *ud);
 const char *nv_qr_code(void);
+int nv_qr_typed(void); /* the code is short and can be typed in on its page; else only the link carries it */
 const char *nv_qr_link(void);
 double nv_qr_poll_s(void); /* seconds between checks */
 /* one check: cb(1) once approved and signed in; cb(0, "pending"), cb(0, "expired") or cb(0, an error) */

@@ -768,6 +768,10 @@ static void ph_give_up(int a, int b) { /* no account added after all: the one in
   }
   key(K_BACK);
 }
+/* the code of Nuvio's TV login is long and has no page to be typed in: the link carries it */
+static int code_shown(void) {
+  return !L.svc || nv_qr_typed();
+}
 static void draw_phone(void) {
   login_backdrop_draw();
   gfx_rect(0, 0, SB_W, SB_H, BLACK_A(90));
@@ -809,7 +813,7 @@ static void draw_phone(void) {
               W - 20, ALIGN_CENTER);
     hit_act(x, y, W, 50, login_browser, 0, 0);
     y += 58;
-    if (!L.svc) { /* (Nuvio's code is long and has no page to be typed in: the link carries it) */
+    if (code_shown()) {
       char c[96];
       snprintf(c, sizeof c, "%s %s", T("Code"), L.code);
       text_draw(c, SB_W / 2, y, PH_TX_SMALL + 1, 600, PH_TXT2, 0.5f, W, ALIGN_CENTER);
@@ -873,7 +877,7 @@ static void draw(void) {
   int rtl = app_rtl();
   /* the box: QR half | divider | form half, centred */
   float h2 = text_line_height(40), qrH = h2 + 10 + text_line_height(24) + 26 + 300 + 20 +
-                                         (L.svc ? 0 : text_line_height(46)) +
+                                         (code_shown() ? text_line_height(46) : 0) +
                                          (L.stat[0] ? 14 + text_line_height(24) : 0);
 #if SB_PRECISE_POINTER_NAV
   qrH += 76;
@@ -890,7 +894,7 @@ static void draw(void) {
       if (w > qrW)
         qrW = w;
     }
-    float cw = L.svc ? 0 : text_width(L.code, 46, 800, 9) + 9; /* (Nuvio's is not shown) */
+    float cw = code_shown() ? text_width(L.code, 46, 800, 9) + 9 : 0;
     if (cw > qrW)
       qrW = cw;
   }
@@ -964,7 +968,7 @@ static void draw(void) {
     else
       gfx_rrect(qcx - 150, y, 300, 300, 18, WHITE_A(255));
     y += 300 + 20;
-    if (!L.svc) {
+    if (code_shown()) {
       text_draw(L.code, qcx + 4.5f, y, 46, 800, WHITE_A(255), 9, 0, ALIGN_CENTER);
       y += text_line_height(46) + 14;
     }

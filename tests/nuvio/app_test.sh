@@ -47,7 +47,7 @@ run stremio "" 300; check "Stremio sign-in never calls Nuvio" "len(log)==0 and n
 run signin "100:up,130:right,620:right,660:ok" 1300
 check "signed in as Kids" "s.get('nvProfile')=='2' and s.get('acctKind')=='nuvio'"
 check "registers as Nuvio TV separately after account login" "(lambda r: len(r)==1 and r[0]['b'].get('p_client_name')=='Nuvio TV' and r[0]['b'].get('p_client_version')=='$(cat "$ROOT/VERSION")' and r[0]['b'].get('p_platform') in ('LG webOS','Origin') and r[0]['b'].get('p_device_name') and r[0]['b'].get('p_installation_id')==s.get('nvClient') and len(r[0]['b'].get('p_installation_id',''))==32)([x for x in log if x['k']=='device_register'])"
-check "uses the legacy TV-login RPC and /tv-login approval page" "any(r['k']=='qr' and r['b'].get('p_redirect_base_url','').endswith('/tv-login') and len(r['b'].get('p_device_nonce',''))==48 for r in log) and not any(r['k']=='unexpected_device_login' for r in log)"
+check "uses the legacy TV-login RPC and /tv-login approval page" "any(r['k']=='qr' and r['b'].get('p_redirect_base_url','').endswith('/tv-login') and len(r['b'].get('p_device_nonce',''))==48 for r in log) and not any(r['k']=='device_qr' for r in log)"
 check "polls and exchanges the same legacy code and nonce" "(lambda q,p,e: len(q)==1 and len(p)>=1 and len(e)==1 and p[-1]['b'].get('p_code')=='LEGACY123' and p[-1]['b'].get('p_device_nonce')==q[0]['b'].get('p_device_nonce') and e[0]['b'].get('code')=='LEGACY123' and e[0]['b'].get('device_nonce')==q[0]['b'].get('p_device_nonce'))([r for r in log if r['k']=='qr'],[r for r in log if r['k']=='poll'],[r for r in log if r['k']=='exchange'])"
 check "Kids' library and watched came down" "'tt0317219' in shown and lib.get('tt0114709',{}).get('state',{}).get('timesWatched')==1"
 check "Kids' addons" "nadd==1"
@@ -159,4 +159,8 @@ PY
 ctl "empty_addons=1"
 run emptyaddons "" 700
 check "an explicit empty server list removes the old local addons without legacy fallbacks" "nadd==0 and any(r['k']=='addons' for r in log) and not any(r['k']=='sync_pull_addons' for r in log)"
+# 12. a build whose page is "/link" uses the device login: the short code on the screen, the long one for the server
+fresh; ctl "polls=0"
+SB_NV_PAGE=https://nuvio.test/link run devicelogin "100:up,130:right" 900
+check "the /link page: the device login, polled and exchanged with its long code" "(lambda q,p,e: len(q)==1 and q[0]['b'].get('p_redirect_base_url')=='https://nuvio.test/link' and len(p)>=1 and all(x['b'].get('p_code')=='DEVICE123' for x in p) and len(e)==1 and e[0]['b'].get('code')=='DEVICE123' and e[0]['b'].get('device_nonce')==q[0]['b'].get('p_device_nonce'))([r for r in log if r['k']=='device_qr'],[r for r in log if r['k']=='poll'],[r for r in log if r['k']=='exchange']) and not any(r['k']=='qr' for r in log) and s.get('acctKind')=='nuvio'"
 echo "fails: $FAILS"; [ $FAILS = 0 ] && echo "APP TEST PASSED"
