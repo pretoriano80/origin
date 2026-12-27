@@ -205,6 +205,59 @@ int main(void) {
   lib_set_movie_watched(at("tt0000001"), 1);
   assert(lib_identity_version() == who); /* a mark is no new title */
 
+  /* a film that is not in the library: its mark is kept, My List is not touched, and it is found again at once */
+  char made[64] = "";
+  cJSON *nids = cJSON_Parse("{\"imdb\":\"tt0000050\",\"tmdb\":50}");
+  for (int i = 0; (r = lib_history_resolve_id("movie", nids, made, sizeof made)) == WETRAKR_RESOLVE_PENDING && i < 20; i++)
+    lib_history_resolver_tick();
+  assert(r == WETRAKR_RESOLVE_MISSING);
+  assert(lib_history_title_new("movie", "tt0000050", nids, NULL, made, sizeof made) == 1 && !strcmp(made, "tt0000050"));
+  assert(lib_history_title_new("movie", "tt0000050", nids, NULL, made, sizeof made) == 2);
+  assert(!lib_history_title_new("series", "tt0000050", nids, NULL, made, sizeof made));
+  made[0] = 0;
+  assert(lib_history_resolve_id("movie", nids, made, sizeof made) == WETRAKR_RESOLVE_FOUND && !strcmp(made, "tt0000050"));
+  cJSON_Delete(nids);
+  const char *plays50 = "[{\"_id\":\"tt0000050\",\"type\":\"movie\",\"timesWatched\":2,\"play_ids\":[\"51\",\"52\"],"
+                        "\"unmappedPlays\":0,\"lastWatched\":\"2024-01-02T00:00:00.000Z\"}]";
+  assert(apply(plays50) == 1);
+  Item fifty = { .id = "tt0000050", .type = "movie" };
+  assert(lib_item_watched(&fifty) && !lib_has("tt0000050") && !pending("tt0000050"));
+  assert(cJSON_IsTrue(cJSON_GetObjectItem(at("tt0000050"), "temp")) && st("tt0000050", "timesWatched") == 2);
+  assert(!strcmp(cJSON_GetObjectItem(cJSON_GetObjectItem(at("tt0000050"), "state"), "lastWatched")->valuestring,
+                 "2024-01-02T00:00:00.000Z"));
+  /* the same history again writes nothing */
+  unsigned same = lib_version();
+  assert(apply(plays50) == 1 && lib_version() == same);
+  /* its name comes later, and only where there is none */
+  cJSON *nm = cJSON_Parse("{\"id\":\"tt0000050\",\"name\":\"Fifty\",\"poster\":\"p\"}");
+  assert(lib_history_title_details("tt0000050", nm) == 1 && !lib_history_title_details("tt0000050", nm));
+  assert(!strcmp(cJSON_GetObjectItem(at("tt0000050"), "name")->valuestring, "Fifty"));
+  cJSON_Delete(nm);
+  /* in progress: in Continue Watching, still not in My List */
+  assert(places_apply("[{\"_id\":\"tt0000050\",\"type\":\"movie\",\"video_id\":\"tt0000050\",\"position_ms\":600000,"
+                      "\"duration_ms\":6000000,\"lastWatched\":\"2024-02-01T00:00:00.000Z\"}]") == 1);
+  ItemList cw;
+  int in = 0;
+  lib_cw_items(&cw);
+  for (int i = 0; i < cw.n; i++)
+    in |= !strcmp(cw.items[i].id, "tt0000050");
+  free(cw.items);
+  assert(in && !lib_has("tt0000050"));
+  /* taken out of the library by the viewer: only what was played since comes back */
+  Item gone = { .id = "tt0000051", .type = "movie", .name = "Gone" };
+  lib_add(&gone);
+  cJSON_ReplaceItemInObject(at("tt0000051"), "removed", cJSON_CreateTrue());
+  cJSON_ReplaceItemInObject(at("tt0000051"), "_mtime", cJSON_CreateString("2024-01-01T00:00:00.000Z"));
+  cJSON_ReplaceItemInObject(cJSON_GetObjectItem(at("tt0000051"), "state"), "lastWatched", cJSON_CreateString(""));
+  assert(places_apply("[{\"_id\":\"tt0000051\",\"type\":\"movie\",\"video_id\":\"tt0000051\",\"position_ms\":600000,"
+                      "\"duration_ms\":6000000,\"lastWatched\":\"2023-02-01T00:00:00.000Z\"}]") == 0);
+  assert(!cJSON_IsTrue(cJSON_GetObjectItem(at("tt0000051"), "temp")));
+  assert(places_apply("[{\"_id\":\"tt0000051\",\"type\":\"movie\",\"video_id\":\"tt0000051\",\"position_ms\":600000,"
+                      "\"duration_ms\":6000000,\"lastWatched\":\"2024-02-01T00:00:00.000Z\"}]") == 1);
+  assert(cJSON_IsTrue(cJSON_GetObjectItem(at("tt0000051"), "temp")) && !lib_has("tt0000051"));
+  lib_history_push_flush();
+  who = lib_identity_version();
+
   /* removed here: an unwatched title leaves Planning too, a watched one keeps its place in WeTrakr */
   planningOut = 0;
   lib_toggle(&film);

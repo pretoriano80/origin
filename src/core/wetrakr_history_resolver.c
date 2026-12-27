@@ -13,6 +13,7 @@ typedef struct {
   char *origin_id;
   unsigned char ambiguous;
   unsigned char is_series;
+  unsigned char hidden; /* not in My List: gives way to a title that is */
 } ResolverSlot;
 
 struct WetrakrHistoryResolver {
@@ -89,7 +90,7 @@ static int resolver_rehash(WetrakrHistoryResolver *r, size_t cap) {
   return 1;
 }
 
-static int slot_insert(WetrakrHistoryResolver *r, const char *key, const char *origin_id, int is_series) {
+static int slot_insert(WetrakrHistoryResolver *r, const char *key, const char *origin_id, int is_series, int hidden) {
   char typed_key[RESOLVER_MAX_ID + 4];
   int typed_len = snprintf(typed_key, sizeof typed_key, "%c:%s", is_series ? 's' : 'm', key);
   if (typed_len <= 0 || (size_t)typed_len >= sizeof typed_key) return 0;
@@ -99,7 +100,16 @@ static int slot_insert(WetrakrHistoryResolver *r, const char *key, const char *o
   size_t at = (size_t)hash_key(typed_key) & (r->cap - 1);
   while (r->slots[at].key) {
     if (!strcmp(r->slots[at].key, typed_key)) {
-      if (strcmp(r->slots[at].origin_id, origin_id)) r->slots[at].ambiguous = 1;
+      ResolverSlot *slot = &r->slots[at];
+      if (!strcmp(slot->origin_id, origin_id)) {
+        if (!hidden) slot->hidden = 0;
+      } else if (!hidden && slot->hidden) {
+        char *id = strdup(origin_id);
+        if (!id) return 0;
+        free(slot->origin_id);
+        slot->origin_id = id;
+        slot->hidden = 0;
+      } else if (!hidden) slot->ambiguous = 1;
       return 1;
     }
     at = (at + 1) & (r->cap - 1);
@@ -109,19 +119,20 @@ static int slot_insert(WetrakrHistoryResolver *r, const char *key, const char *o
   r->slots[at].key = k;
   r->slots[at].origin_id = id;
   r->slots[at].is_series = (unsigned char)is_series;
+  r->slots[at].hidden = (unsigned char)hidden;
   r->used++;
   return 1;
 }
 
-static int add_library_id(WetrakrHistoryResolver *r, const char *origin_id, int is_series) {
+static int add_library_id(WetrakrHistoryResolver *r, const char *origin_id, int is_series, int hidden) {
   if (!valid_component(origin_id)) return 1;
-  if (!slot_insert(r, origin_id, origin_id, is_series)) return 0;
+  if (!slot_insert(r, origin_id, origin_id, is_series, hidden)) return 0;
   /* Stremio catalogue IDs commonly use these prefixes. Index the canonical
    * external spelling as well as the literal key. */
-  if (!strncmp(origin_id, "tmdb:", 5) && !slot_insert(r, origin_id + 5, origin_id, is_series)) return 0;
-  if (!strncmp(origin_id, "tvdb:", 5) && !slot_insert(r, origin_id + 5, origin_id, is_series)) return 0;
-  if (!strncmp(origin_id, "trakt:", 6) && !slot_insert(r, origin_id + 6, origin_id, is_series)) return 0;
-  if (!strncmp(origin_id, "kitsu:", 6) && !slot_insert(r, origin_id + 6, origin_id, is_series)) return 0;
+  if (!strncmp(origin_id, "tmdb:", 5) && !slot_insert(r, origin_id + 5, origin_id, is_series, hidden)) return 0;
+  if (!strncmp(origin_id, "tvdb:", 5) && !slot_insert(r, origin_id + 5, origin_id, is_series, hidden)) return 0;
+  if (!strncmp(origin_id, "trakt:", 6) && !slot_insert(r, origin_id + 6, origin_id, is_series, hidden)) return 0;
+  if (!strncmp(origin_id, "kitsu:", 6) && !slot_insert(r, origin_id + 6, origin_id, is_series, hidden)) return 0;
   return 1;
 }
 
@@ -139,17 +150,17 @@ WetrakrHistoryResolver *wetrakr_history_resolver_new_empty(size_t max_items) {
 int wetrakr_history_resolver_add_library_item(WetrakrHistoryResolver *r,
                                                const char *origin_id,
                                                const char *origin_type,
-                                               const cJSON *ids) {
+                                               const cJSON *ids, int hidden) {
   if (!r || !valid_component(origin_id) || !origin_type ||
       (strcmp(origin_type, "movie") && strcmp(origin_type, "series"))) return 0;
   int is_series = !strcmp(origin_type, "series");
   if (r->items >= r->max_items) return 0;
-  if (!add_library_id(r, origin_id, is_series)) return 0;
+  if (!add_library_id(r, origin_id, is_series, hidden)) return 0;
   const cJSON *id_value;
   cJSON_ArrayForEach(id_value, ids) {
     char normalized[RESOLVER_MAX_ID];
     if (id_value->string && normalize_id(id_value->string, id_value, normalized, sizeof normalized) &&
-        !slot_insert(r, normalized, origin_id, is_series)) return 0;
+        !slot_insert(r, normalized, origin_id, is_series, hidden)) return 0;
   }
   r->items++;
   return 1;
@@ -162,10 +173,10 @@ WetrakrHistoryResolver *wetrakr_history_resolver_new(const cJSON *library, size_
   const cJSON *item;
   cJSON_ArrayForEach(item, library) {
     const char *type = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(item, "type"));
-    if (!type || (strcmp(type, "movie") && strcmp(type, "series")) ||
-        cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "removed"))) continue;
+    if (!type || (strcmp(type, "movie") && strcmp(type, "series"))) continue;
     if (!item->string || !wetrakr_history_resolver_add_library_item(
-          r, item->string, type, cJSON_GetObjectItemCaseSensitive(item, "ids"))) goto fail;
+          r, item->string, type, cJSON_GetObjectItemCaseSensitive(item, "ids"),
+          cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(item, "removed")))) goto fail;
   }
   return r;
 fail:
@@ -187,13 +198,13 @@ size_t wetrakr_history_resolver_items(const WetrakrHistoryResolver *r) { return 
 
 int wetrakr_history_resolver_add_alias(WetrakrHistoryResolver *r, const char *remote_type,
                                         const char *kind, const cJSON *value,
-                                        const char *origin_id) {
+                                        const char *origin_id, int hidden) {
   if (!r || !remote_type || !kind || !origin_id) return 0;
   int is_series = !strcmp(remote_type, "show") || !strcmp(remote_type, "series");
   if (!is_series && strcmp(remote_type, "movie")) return 0;
   char normalized[RESOLVER_MAX_ID];
   return normalize_id(kind, value, normalized, sizeof normalized) &&
-         slot_insert(r, normalized, origin_id, is_series);
+         slot_insert(r, normalized, origin_id, is_series, hidden);
 }
 
 static const ResolverSlot *slot_find(const WetrakrHistoryResolver *r, const char *key, int is_series) {
@@ -218,7 +229,7 @@ int wetrakr_history_resolver_resolve(const WetrakrHistoryResolver *r,
   if (!want_movie && strcmp(remote_type, "show") && strcmp(remote_type, "series"))
     return WETRAKR_RESOLVE_INVALID;
   const char *chosen = NULL;
-  int usable = 0;
+  int usable = 0, chosen_hidden = 0;
   const cJSON *v;
   cJSON_ArrayForEach(v, remote_ids) {
     if (!v->string) continue;
@@ -229,8 +240,12 @@ int wetrakr_history_resolver_resolve(const WetrakrHistoryResolver *r,
     if (!slot) continue;
     if (slot->is_series != (unsigned char)!want_movie) continue;
     if (slot->ambiguous) return WETRAKR_RESOLVE_AMBIGUOUS;
-    if (chosen && strcmp(chosen, slot->origin_id)) return WETRAKR_RESOLVE_AMBIGUOUS;
+    if (chosen && strcmp(chosen, slot->origin_id)) {
+      if (slot->hidden) continue;
+      if (!chosen_hidden) return WETRAKR_RESOLVE_AMBIGUOUS;
+    }
     chosen = slot->origin_id;
+    chosen_hidden = slot->hidden;
   }
   if (!usable || !chosen) return WETRAKR_RESOLVE_MISSING;
   const ResolverSlot *direct = slot_find(r, chosen, !want_movie);

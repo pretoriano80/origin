@@ -239,6 +239,31 @@ static void t_progress_up(void) {
   cJSON_Delete(rp);
 }
 /* an anime id has no season in it: its number is the title's ("kitsu:7442:5" was sent as season 7442) */
+static void t_hidden_goes_up(void) { /* what WeTrakr brought: watched, and a place older than the last sync; not saved */
+  cJSON *film = item("tt1", "movie", 1, NEW, OLD, 0, 0, ""), *show = item("tt2", "series", 1, NEW, OLD, 6e5, 3e6, "tt2:1:3"),
+        *old = item("tt3", "movie", 1, NEW, OLD, 6e5, 6e6, "tt3"), *e = J("[]"), *lib = cJSON_CreateObject();
+  cJSON_ReplaceItemInObject(film, "temp", cJSON_CreateTrue());
+  cJSON_ReplaceItemInObject(show, "temp", cJSON_CreateTrue());
+  cJSON_ReplaceItemInObject(cJSON_GetObjectItem(film, "state"), "timesWatched", cJSON_CreateNumber(1));
+  cJSON_AddItemToObject(cJSON_GetObjectItem(show, "state"), "nvEps", J("[\"1:2\"]"));
+  cJSON_AddNumberToObject(cJSON_GetObjectItem(show, "state"), "nvPlaceAt", LAST + 5000);
+  cJSON_AddItemToObject(lib, "tt1", film);
+  cJSON_AddItemToObject(lib, "tt2", show);
+  cJSON_AddItemToObject(lib, "tt3", old);
+  NmIn in = base(lib, e, e, e);
+  NmOut o;
+  nm_merge(&in, &o);
+  CHECK(o.nW == 2 && strstr(o.pushW, "\"tt1\"") && strstr(o.pushW, "\"tt2\""), "marks of titles not saved go up");
+  CHECK(o.nProg == 1 && strstr(o.pushProg, "tt2:1:3"), "and a place taken over since the last sync, whatever its date");
+  CHECK(!o.nPushLib && js_bool(cJSON_GetObjectItem(lib, "tt1"), "removed", 0), "none of them becomes a saved title");
+  nm_out_free(&o);
+  in.last = LAST + 9000;
+  nm_merge(&in, &o);
+  CHECK(!o.nProg, "a place already sent is not sent again");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(e);
+}
 static void t_progress_anime(void) {
   long s = 0, n = 0;
   CHECK(epid_read("tt123:2:5", &s, &n) == EPID_SEASON && s == 2 && n == 5, "an IMDb episode");
@@ -625,6 +650,7 @@ int main(void) {
   t_progress_down();
   t_progress_up();
   t_progress_anime();
+  t_hidden_goes_up();
   t_progress_finished();
   t_watched();
   t_watched_up();

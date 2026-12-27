@@ -17,8 +17,9 @@ enum {
   WETRAKR_RESOLVE_PENDING = 2
 };
 
-/* Library must be an object keyed by Origin _id. Only live movie/series items
- * are indexed. max_items bounds memory and rejects oversized snapshots. */
+/* Library must be an object keyed by Origin _id. Movies and series are
+ * indexed; `hidden` ones (removed: not in My List, but kept for their history)
+ * give way to a live title that goes by the same id. max_items bounds memory and rejects oversized snapshots. */
 WetrakrHistoryResolver *wetrakr_history_resolver_new(const cJSON *library,
                                                        size_t max_items);
 /* Incremental builder used by the TV main loop. Start empty, then add a small
@@ -28,17 +29,18 @@ WetrakrHistoryResolver *wetrakr_history_resolver_new_empty(size_t max_items);
 int wetrakr_history_resolver_add_library_item(WetrakrHistoryResolver *resolver,
                                                const char *origin_id,
                                                const char *origin_type,
-                                               const cJSON *ids);
+                                               const cJSON *ids, int hidden);
 void wetrakr_history_resolver_free(WetrakrHistoryResolver *resolver);
 size_t wetrakr_history_resolver_items(const WetrakrHistoryResolver *resolver);
 /* Add a trusted cached alias (for example an IMDb ID from Origin metadata). */
 int wetrakr_history_resolver_add_alias(WetrakrHistoryResolver *resolver,
                                         const char *remote_type, const char *kind,
-                                        const cJSON *value, const char *origin_id);
+                                        const cJSON *value, const char *origin_id,
+                                        int hidden);
 
 /* remote_type is "movie" or "show"/"series". remote_ids follows WeTrakr's
  * ids object (imdb, tmdb, tvdb, trakt, simkl, etc.). A result is FOUND only
- * when all usable identifiers agree on one live Origin item. */
+ * when all usable identifiers agree on one Origin item (a live one first). */
 int wetrakr_history_resolver_resolve(const WetrakrHistoryResolver *resolver,
                                      const char *remote_type,
                                      const cJSON *remote_ids,

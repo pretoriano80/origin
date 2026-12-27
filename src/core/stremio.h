@@ -57,6 +57,8 @@ int sb_logout(void);
 int sb_forget_local(void); /* this TV signs out (its kept account, addons, library), the session itself left alone */
 void sb_sync_addons(void (*cb)(int changed, void *ud), void *ud);
 void sb_pull_library(void (*cb)(int changed, void *ud), void *ud);
+int sb_library_known(void); /* the account's own list was read here lately: a title missing from the library is missing
+                               from the account too (always so where the account's copy is not written over) */
 void sb_sync_soon(int force); /* pull if the last one was a while ago (core/sync.c: boards rebuild when it changed) */
 unsigned sb_lib_sync_age(void); /* ms since the last library pull began (huge when none yet) */
 cJSON *sb_addons(void); /* the installed addon list (array), including those off on this TV, and this device's own
@@ -278,7 +280,7 @@ int lib_series_watched(const cJSON *lit, const cJSON *videos); /* every aired ep
 void lib_set_eps_watched(cJSON *lit, const cJSON *videos, const char **epIds, int n, int on);
 void lib_set_movie_watched(cJSON *lit, int on);
 void lib_ep_watched_map(const cJSON *lit, const cJSON *videos, int *outFlags); /* flags[i] per videos[i] */
-cJSON *lib_new_item(const Item *it);
+cJSON *lib_new_item(const Item *it); /* kept for its history, not in My List (removed + temp) */
 void lib_save(cJSON *lit); /* mtime, store, push */
 /* force = push to the account now (pause, close, end); otherwise at most once a minute */
 void lib_set_progress(const char *id, const Item *it, const char *vid, double timeOffsetMs, double durationMs,

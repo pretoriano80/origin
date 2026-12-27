@@ -37,6 +37,8 @@
 static unsigned libVer = 1;
 static unsigned libWho; /* with libIxGen: which titles the library has, and which are one another's twins */
 static Uint32 libSyncT;
+static Uint32 libPulledT; /* when the account's whole list was last read, for the account of libPulledGen */
+static int libPulledGen = -1;
 static int libSyncing;
 
 /* ---- small helpers ------------------------------------------------------------------------ */
@@ -2552,7 +2554,7 @@ cJSON *lib_all(void) {
    the store (nuvio.c's apply slice), look them up in the library object itself. Main thread only, like the walk */
 static struct {
   const cJSON **at;
-  unsigned cap, ser, lv, gen;
+  unsigned cap, n, ser, lv, gen;
   const cJSON *lib;
 } LIx;
 static unsigned libIxGen;
@@ -2584,18 +2586,34 @@ static int lib_ix_build(const cJSON *lib) {
     if (!LIx.at[i])
       LIx.at[i] = it; /* (a name twice: the first, as the walk finds it) */
   }
+  LIx.n = n;
   LIx.ser = store_serial();
   LIx.lv = libVer;
   LIx.gen = libIxGen;
   LIx.lib = lib;
   return 1;
 }
+static int lib_ix_current(const cJSON *lib) {
+  return LIx.at && LIx.lib == lib && LIx.ser == store_serial() && LIx.lv == libVer && LIx.gen == libIxGen;
+}
+/* a title added to the library: into the index at hand, or many added in a row would make it again for each */
+static void lib_ix_added(const cJSON *it, int current) {
+  libIxGen++;
+  if (!current || !it->string || (LIx.n + 1) * 2 > LIx.cap)
+    return;
+  unsigned i = lib_ix_hash(it->string) & (LIx.cap - 1);
+  while (LIx.at[i] && strcmp(LIx.at[i]->string, it->string))
+    i = (i + 1) & (LIx.cap - 1);
+  if (!LIx.at[i])
+    LIx.at[i] = it;
+  LIx.n++;
+  LIx.gen = libIxGen;
+}
 cJSON *lib_get(const char *id) {
   cJSON *lib = lib_arr();
   if (!lib || !id)
     return cJSON_GetObjectItemCaseSensitive(lib, id);
-  if ((!LIx.at || LIx.lib != lib || LIx.ser != store_serial() || LIx.lv != libVer || LIx.gen != libIxGen) &&
-      !lib_ix_build(lib))
+  if (!lib_ix_current(lib) && !lib_ix_build(lib))
     return cJSON_GetObjectItemCaseSensitive(lib, id);
   for (unsigned i = lib_ix_hash(id) & (LIx.cap - 1); LIx.at[i]; i = (i + 1) & (LIx.cap - 1))
     if (!strcmp(LIx.at[i]->string, id))
@@ -2816,8 +2834,10 @@ cJSON *lib_new_item(const Item *it) {
   cJSON_AddStringToObject(s, "watched", "");
   cJSON_AddBoolToObject(s, "noNotif", 0);
   cJSON_AddItemToObject(o, "state", s);
-  cJSON_AddItemToObject(lib_arr(), it->id, o);
-  libIxGen++;
+  cJSON *lib = lib_arr();
+  int current = lib_ix_current(lib);
+  if (cJSON_AddItemToObject(lib, it->id, o))
+    lib_ix_added(o, current);
   return o;
 }
 static int lib_add_as(const Item *it, int viewer) {
@@ -4031,6 +4051,11 @@ static int lib_migrate_legacy(void) {
   }
   return ch;
 }
+#define LIB_KNOWN_MS 600000u
+int sb_library_known(void) { /* (Nuvio takes what was watched apart from the list: nothing of the list can be lost) */
+  return acct_is_nuvio() || sp_local_only() ||
+         (libPulledGen == acctGen && !libSyncing && SDL_GetTicks() - libPulledT < LIB_KNOWN_MS);
+}
 unsigned sb_lib_sync_age(void) {
   if (acct_is_nuvio())
     return nv_lib_sync_age();
@@ -4047,7 +4072,7 @@ typedef struct {
 typedef struct {
   void (*cb)(int, void *);
   void *ud;
-  int changed, gen, failed;
+  int changed, gen, failed, missed; /* missed: a page did not come, now or before */
   PullRow *want; /* what the account has newer than us, newest first */
   int nwant, at;
 } PullReq;
@@ -4096,6 +4121,7 @@ static void on_pull_get(int st, const unsigned char *b, size_t n, void *ud) {
   cJSON *j = st == 200 ? net_json(b) : NULL;
   const cJSON *items = js_arr(j, "result"), *it;
   r->failed = items ? 0 : r->failed + 1;
+  r->missed |= !items;
   cJSON *lib = lib_arr();
   if (items && lib)
     cJSON_ArrayForEach(it, items) {
@@ -4126,6 +4152,10 @@ static void pull_next(PullReq *r) {
       r->changed = 1;
     pull_commit(r);
     libSyncing = 0;
+    if (!r->missed) {
+      libPulledGen = r->gen;
+      libPulledT = SDL_GetTicks();
+    }
     pull_tell(r);
     pull_free(r);
     return;
@@ -4152,6 +4182,7 @@ static void pull_next(PullReq *r) {
   free(body);
   if (!sent) { /* (no request could be made: no answer comes) */
     r->failed = 2;
+    r->missed = 1;
     pull_next(r);
   }
 }

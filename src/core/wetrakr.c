@@ -123,6 +123,7 @@ typedef struct {
   int progressMissingActive, progressMissingWaiting, progressMissingIndex;
   unsigned progressMissingRequestToken;
   int progressMissingDone;
+  time_t progressUnknownSince;
 } WetrakrPlanningSync;
 static WetrakrPlanningSync planningSync;
 static cJSON *trackingStatusCache;
@@ -163,16 +164,31 @@ static int outbox_save_async(void);
 
 static struct {
   int active, exportWaiting, ackWaiting, metaWaiting, metaFailed;
+  int noMeta; /* shows whose episode list no addon gave */
+  time_t unknownSince; /* waiting for the account's own list before a title is added */
   unsigned accountGeneration, tokenGeneration, metaToken;
   time_t metaRequestedAt;
   char scope[WETRAKR_HISTORY_WORKER_SCOPE_CAP];
   WetrakrHistoryManifestCursor cursor, nextCursor;
   cJSON *batch, *metaVideos;
+  Item metaItem; /* the title metaVideos is of */
   int pageDone, queueAdditionsOnly, allResolved;
   size_t queueCount;
   char seriesOriginId[128];
   time_t retryAt;
 } historyApply;
+static int historyNoMetaPasses; /* passes in a row kept open for noMeta shows alone */
+#define WETRAKR_NO_META_PASSES 3
+#define WETRAKR_LIBRARY_WAIT_S 90
+
+/* A title is only added once the account's list was read: one saved on another device would be written over. 1: go on;
+ * 0: asked for, look again later; -1: no answer in a good while, this pass goes on without the missing titles. */
+static int library_known(time_t now, time_t *since) {
+  if (sb_library_known()) { *since = 0; return 1; }
+  if (!*since) *since = now;
+  sb_sync_soon(0);
+  return now >= *since && now - *since < WETRAKR_LIBRARY_WAIT_S ? 0 : -1;
+}
 
 static int planning_sync_current(void) {
   return planningSync.active && planningSync.accountGeneration == sb_account_generation();
@@ -1485,8 +1501,9 @@ static int progress_make_update(const cJSON *row, const cJSON *meta, const char 
 }
 
 static int progress_import_resolved(const cJSON *row, const cJSON *meta, const char *origin_id) {
-  if (!origin_id || !*origin_id || !lib_has(origin_id)) return 0;
+  if (!origin_id || !*origin_id || !lib_get(origin_id)) return 0;
   if (planningSync.progressTarget == 1 && !meta) return 2;
+  lib_history_title_details(origin_id, meta); /* (without a name it is not in Continue Watching) */
   cJSON *update = NULL;
   if (!progress_make_update(row, meta, origin_id, &update)) return 0;
   int ok = progress_batch_add(update);
@@ -1550,7 +1567,7 @@ static void planning_progress_tick(void) {
     const cJSON *meta = planningSync.progressMeta;
     const char *origin_id = planningSync.progressPendingOriginId;
     int result = 0;
-    if (!planningSync.progressMetaFailed && row && meta && origin_id[0])
+    if (row && origin_id[0] && (!planningSync.progressMetaFailed || planningSync.progressTarget == 0))
       result = progress_import_resolved(row, meta, origin_id);
     planningSync.progressMetaReady = 0;
     planningSync.progressPendingRow = NULL;
@@ -1603,12 +1620,14 @@ static void planning_progress_tick(void) {
     }
     /* The remote Playing title is known to WeTrakr but not yet in the local
      * Library. Queue it for import so its resume position can be applied once
-     * the title exists locally (fresh Origin accounts). One the viewer removed
-     * here has a record still, and is not brought back. */
+     * there is a record of it here: it is not added to My List. One the viewer
+     * removed has a record still, and the apply step decides on it. */
     if (resolved == WETRAKR_RESOLVE_MISSING && !planningSync.progressMissingDone &&
         planning_entry_id(episode ? cJSON_GetObjectItemCaseSensitive(row, "show") : row,
-                          origin_id, sizeof origin_id) && !lib_get(origin_id)) {
+                          origin_id, sizeof origin_id)) {
       cJSON *missing = cJSON_CreateObject();
+      cJSON *ids = missing ? cJSON_Duplicate(point.ids, 1) : NULL;
+      if (ids && !cJSON_AddItemToObject(missing, "ids", ids)) cJSON_Delete(ids);
       if (missing &&
           cJSON_AddStringToObject(missing, "_id", origin_id) &&
           cJSON_AddStringToObject(missing, "type", episode ? "series" : "movie") &&
@@ -1622,7 +1641,7 @@ static void planning_progress_tick(void) {
       continue;
     }
     const cJSON *meta = sb_meta_cached(episode ? "series" : "movie", origin_id);
-    if ((!episode && point.duration_ms > 0.0) || meta) {
+    if ((!episode && point.duration_ms > 0.0 && js_str(lib_get(origin_id), "name", "")[0]) || meta) {
       int result = progress_import_one(row, meta, origin_id);
       if (result <= 0) planningSync.progressSkipped++;
       if (cJSON_GetArraySize(planningSync.progressBatch) >= 16 && !progress_flush_batch()) {
@@ -1631,7 +1650,8 @@ static void planning_progress_tick(void) {
       continue;
     }
     /* Episode metadata is needed for the provider's real video ID. Movie
-     * metadata is fetched only when the API omits runtime_seconds. */
+     * metadata is fetched only when the API omits runtime_seconds, or the
+     * title has no name here yet. */
     planningSync.progressPendingRow = row;
     snprintf(planningSync.progressPendingOriginId, sizeof planningSync.progressPendingOriginId, "%s", origin_id);
     planningSync.progressWaiting = 1;
@@ -1643,8 +1663,7 @@ static void planning_progress_tick(void) {
   }
 }
 
-/* Metadata callback for importing a missing remote Playing title into the local
- * Library. Once the title exists locally, a later progress pass applies its
+/* Metadata callback for a remote Playing title the library has no record of. Once the title is kept here (not in My List), a later progress pass applies its
  * resume position. */
 static void progress_missing_meta_answer(cJSON *meta, void *ud) {
   unsigned token = (unsigned)(uintptr_t)ud;
@@ -1665,11 +1684,12 @@ static void progress_missing_meta_answer(cJSON *meta, void *ud) {
   if (!it.id[0] || !it.name[0] || (strcmp(it.type, "movie") && strcmp(it.type, "series"))) {
     return;
   }
-  /* lib_add() with libExplicitPlanningAdd at its default 0: the title is imported
-   * because it has a remote resume position, not because the user explicitly
-   * added it. The _wetrakrPlanningPending marker is intentionally not set. */
-  int added = lib_add(&it);
-  if (added) {
+  /* It is here for its place, not because the viewer saved it: Continue Watching
+   * shows it, My List does not. */
+  char id[128];
+  int added = lib_history_title_new(type, js_str(entry, "_id", ""),
+                                    cJSON_GetObjectItemCaseSensitive(entry, "ids"), &it, id, sizeof id);
+  if (added == 1) {
     SB_DEBUG_LOG("[wetrakr-progress] imported missing Playing %s: %s (%s)\n",
                  it.type, it.name, it.id);
   } else {
@@ -1699,6 +1719,9 @@ static void planning_progress_import_missing_tick(void) {
     return;
   }
   if (planningSync.progressMissingWaiting) return;
+  int known = library_known(time(NULL), &planningSync.progressUnknownSince);
+  if (!known) return;
+  if (known < 0) { progress_missing_done(); return; } /* (the next pass finds them again) */
   unsigned long long deadline = wetrakr_tick_deadline();
   int budget = 8;
   while (budget-- > 0) {
@@ -1716,7 +1739,7 @@ static void planning_progress_import_missing_tick(void) {
       continue;
     }
     /* Skip if the title was already imported by a previous pass or race. */
-    if (planning_library_has_alias(id)) {
+    if (lib_get(id) || planning_library_has_alias(id)) {
       planningSync.progressMissingIndex++;
       continue;
     }
@@ -1978,7 +2001,8 @@ static void planning_progress_export_tick(void) {
     if (wetrakr_tick_expired(deadline)) return;
     const cJSON *entry = planningSync.progressExportWalk;
     planningSync.progressExportWalk = planningSync.progressExportWalk->next;
-    if (js_bool(entry, "removed", 1)) continue;
+    /* What Continue Watching shows, saved in My List or only played. */
+    if ((js_bool(entry, "removed", 1) && !js_bool(entry, "temp", 0)) || lib_cw_dismissed(entry)) continue;
     const char *type = js_str(entry, "type", ""), *id = js_str(entry, "_id", "");
     if ((strcmp(type, "movie") && strcmp(type, "series")) || !id[0]) continue;
     const cJSON *state = cJSON_GetObjectItemCaseSensitive(entry, "state");
@@ -2108,11 +2132,12 @@ static void history_apply_meta_ready(cJSON *meta, void *ud) {
   historyApply.metaWaiting = 0;
   historyApply.metaRequestedAt = 0;
   const cJSON *videos = cJSON_GetObjectItemCaseSensitive(meta, "videos");
-  if (cJSON_IsArray(videos)) {
+  if (cJSON_GetArraySize(videos) > 0) {
     cJSON *copy = cJSON_Duplicate(videos, 1);
     if (copy) {
       cJSON_Delete(historyApply.metaVideos);
       historyApply.metaVideos = copy;
+      sb_fill_item(&historyApply.metaItem, meta, "series");
       historyApply.metaFailed = 0;
       return;
     }
@@ -2128,6 +2153,7 @@ static int history_apply_export_start(void) {
 }
 
 static void history_apply_finish(time_t now, int acknowledged) {
+  lib_history_push_flush();
   if (acknowledged)
     SB_DEBUG_LOG("[wetrakr-history] Library snapshot applied; additive Journal events durably acknowledged scope=%s\n",
                  historyApply.scope);
@@ -2163,13 +2189,22 @@ static int history_apply_batch_now(time_t now) {
       const cJSON *row = cJSON_GetArrayItem(historyApply.batch, i);
       const cJSON *ids = cJSON_GetObjectItemCaseSensitive(row, "ids");
       if (js_bool(row, "unresolved", 0) || !cJSON_IsObject(ids)) {
-        historyApply.allResolved = 0;
-        continue;
+        continue; /* no id at all: it cannot be known here, and nothing waits for it */
       }
       if (strcmp(js_str(row, "kind", ""), "movie")) { cJSON_Delete(updates); return -1; }
       char originId[128] = "";
       int resolved = lib_history_resolve_id("movie", ids, originId, sizeof originId);
       if (resolved == WETRAKR_RESOLVE_PENDING) { cJSON_Delete(updates); return 0; }
+      if (resolved == WETRAKR_RESOLVE_MISSING) {
+        /* Not in the library: kept there for its mark, not added to My List. Its
+         * name and picture are asked for later (lib_history_names_tick). */
+        char id[64];
+        if (js_num(row, "timesWatched", 0) <= 0 || !planning_entry_id(row, id, sizeof id)) continue;
+        int known = library_known(now, &historyApply.unknownSince);
+        if (!known) { cJSON_Delete(updates); return 0; }
+        if (known > 0 && lib_history_title_new("movie", id, ids, NULL, originId, sizeof originId))
+          resolved = WETRAKR_RESOLVE_FOUND;
+      }
       if (resolved != WETRAKR_RESOLVE_FOUND) {
         historyApply.allResolved = 0;
         continue; /* one unknown title must not block other resolved rows */
@@ -2201,13 +2236,23 @@ static int history_apply_batch_now(time_t now) {
     const cJSON *ids = cJSON_GetObjectItemCaseSensitive(first, "ids");
     const char *remoteShow = js_str(first, "remote_id", "");
     if (!cJSON_IsObject(ids) || !remoteShow[0] || js_bool(first, "unresolved", 0)) {
-      historyApply.allResolved = 0;
       cJSON_Delete(updates);
       goto advance_manifest_page;
     }
     char originId[128] = "";
-    int resolved = lib_history_resolve_id("show", ids, originId, sizeof originId);
+    int resolved = lib_history_resolve_id("show", ids, originId, sizeof originId), missing = 0;
     if (resolved == WETRAKR_RESOLVE_PENDING) { cJSON_Delete(updates); return 0; }
+    if (resolved == WETRAKR_RESOLVE_MISSING) {
+      for (int i = 0; i < count && !missing; i++)
+        missing = js_bool(cJSON_GetArrayItem(historyApply.batch, i), "watched", 0);
+      if (!missing || !planning_entry_id(first, originId, sizeof originId)) {
+        cJSON_Delete(updates);
+        goto advance_manifest_page;
+      }
+      int known = library_known(now, &historyApply.unknownSince);
+      if (!known) { cJSON_Delete(updates); return 0; }
+      if (known > 0) resolved = WETRAKR_RESOLVE_FOUND; /* added below, once its episodes are known */
+    }
     if (resolved != WETRAKR_RESOLVE_FOUND) {
       historyApply.allResolved = 0;
       cJSON_Delete(updates);
@@ -2237,11 +2282,21 @@ static int history_apply_batch_now(time_t now) {
       }
       cJSON_Delete(updates);
       if (historyApply.metaFailed) {
-        historyApply.allResolved = 0;
+        historyApply.noMeta++;
         historyApply.metaFailed = 0;
         goto advance_manifest_page;
       }
       return 0;
+    }
+    if (missing) {
+      if (!cJSON_IsArray(historyApply.metaVideos)) sb_fill_item(&historyApply.metaItem, cached, "series");
+      char id[128];
+      snprintf(id, sizeof id, "%s", originId);
+      if (!lib_history_title_new("series", id, ids, &historyApply.metaItem, originId, sizeof originId)) {
+        historyApply.allResolved = 0;
+        cJSON_Delete(updates);
+        goto advance_manifest_page;
+      }
     }
     cJSON *u = cJSON_CreateObject();
     cJSON *videoCopy = cJSON_Duplicate(videos, 1);
@@ -2413,13 +2468,6 @@ static void history_apply_tick(time_t now) {
       history_apply_finish(now, 0);
       return;
     }
-    const cJSON *manifestRow;
-    cJSON_ArrayForEach(manifestRow, batch) {
-      const char *rowKind = js_str(manifestRow, "kind", "");
-      /* Membership rows are sidecar-only and need no Origin identity match. */
-      if (strcmp(rowKind, "membership") && js_bool(manifestRow, "unresolved", 0))
-        historyApply.allResolved = 0;
-    }
   }
   if (!historyApply.batch) {
     int started = history_apply_export_start();
@@ -2430,12 +2478,11 @@ static void history_apply_tick(time_t now) {
   int applied = history_apply_batch_now(now);
   if (applied == 0) return;
   if (applied < 0) { history_apply_fail(now, "invalid or incomplete manifest batch"); return; }
-  /* Coalesce library persistence: flush to eMMC at most once per 500 ms during
-   * active sync, plus once when a page completes. store_pump() writes
-   * asynchronously every ~1.5 s as a safety net. This avoids blocking the main
-   * thread on every 128-row manifest batch. */
+  /* Coalesce library persistence: writing the whole state holds the main thread,
+   * and a long history is hundreds of pages. A flush every 15 s, and one at the
+   * end, before anything is acknowledged: what a crash loses is applied again. */
   unsigned long long nowMs = wetrakr_now_ms();
-  int flushDue = applied == 2 || nowMs - historyApplyLastFlushMs >= 500;
+  int flushDue = applied == 2 || nowMs - historyApplyLastFlushMs >= 15000;
   if (flushDue) {
     if (!store_flush()) {
       history_apply_fail(now, "could not persist history batch to storage");
@@ -2444,6 +2491,14 @@ static void history_apply_tick(time_t now) {
     historyApplyLastFlushMs = nowMs;
   }
   if (applied == 2) {
+    if (historyApply.noMeta) {
+      /* Shows no addon gave the episodes of: tried again a few times, then the rest
+       * is acknowledged all the same. They stay in the history model, and are tried
+       * again with every new change there. */
+      SB_DEBUG_LOG("[wetrakr-history] no episode list for %d shows\n", historyApply.noMeta);
+      if (++historyNoMetaPasses < WETRAKR_NO_META_PASSES) historyApply.allResolved = 0;
+      else historyNoMetaPasses = 0;
+    } else historyNoMetaPasses = 0;
     if (!historyApply.queueAdditionsOnly || !historyApply.allResolved) {
       /* The aggregate adapter is deliberately additive today. Keep removals
        * and show/season membership events pending until their exact ownership
@@ -3193,6 +3248,8 @@ void wetrakr_tick(void) {
     planning_sync_start_mode(progress_only);
   }
   wetrakr_history_worker_tick(now);
+  lib_history_names_tick(now, historyApply.active || planningSync.active || app_away() ||
+                                  (player_open() && !player_paused()));
   if (persistPending) {
     if (now < persistRetryAt) return;
     if (save_auth()) { persistPending = 0; persistRetryAt = 0; }

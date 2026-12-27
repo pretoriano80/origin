@@ -594,7 +594,9 @@ static void merge_prog(Cx *c) {
       continue;
     const char *id = js_str(it, "_id", ""), *vid = js_str(s, "video_id", "");
     double lt = t_of(s, "lastWatched");
-    if (lt <= last || !*vid)
+    /* (nvPlaceAt: when a place another service had was taken over here. It keeps the date it was watched, which may be
+       long before the last sync, and Nuvio has not seen it) */
+    if ((lt <= last && !(js_num(s, "nvPlaceAt", 0) > last && js_num(s, "timeOffset", 0) > 0)) || !*vid)
       continue;
     int se = 0, ep = 0, isEp = strcmp(vid, id) ? vid_se(vid, &se, &ep) : EPID_NONE;
     char key[260];

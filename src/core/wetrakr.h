@@ -3,7 +3,9 @@
 #define SB_WETRAKR_H
 
 #include <stdint.h>
+#include <time.h>
 #include "cJSON.h"
+#include "core/stremio.h"
 
 /* Main-thread slice budget: each tick stops starting new work after this many
  * milliseconds, retained as a secondary hard bound on operation caps. */
@@ -13,7 +15,7 @@ void wetrakr_init(void); /* after store_init() and net_init() */
 void wetrakr_lib_init(void); /* core/wetrakr_lib.c: the library tells WeTrakr what changes in it (by wetrakr_init) */
 /* explicit additions WeTrakr confirmed ([{id,type}]): no longer waiting to be sent. How many; 0: none, nothing changed */
 int lib_wetrakr_planning_pending_clear(const cJSON *entries);
-/* watched films and episodes applied to titles in the library, all of them or none: how many; LIB_HISTORY_REFUSED when
+/* watched films and episodes applied to titles the library has a record of, in My List or not, all of them or none: how many; LIB_HISTORY_REFUSED when
    one is unknown or not valid (nothing changed, and the same rows are refused again); -1 when they could not be kept.
    Of an episode only the mark is changed, never the place in it; one its addon does not list is passed over */
 #define LIB_HISTORY_REFUSED (-2)
@@ -27,6 +29,14 @@ const char *lib_history_get_tracking_status(const char *origin_id);
 /* the library's title for WeTrakr's ids: a WETRAKR_RESOLVE_ value. Its index is made a little per tick */
 int lib_history_resolve_id(const char *remote_type, const cJSON *remote_ids, char *origin_id, size_t origin_id_cap);
 void lib_history_resolver_tick(void);
+/* a title WeTrakr knows and the library does not: kept for its history and its place, not added to My List. id: the one
+   it goes by when `details` (may be NULL: they are asked for later) has no IMDb id; ids: all WeTrakr has. Its id here in
+   origin_id. 1: made, 2: it was there, 0: not possible. Only while sb_library_known() */
+int lib_history_title_new(const char *type, const char *id, const cJSON *ids, const Item *details, char *origin_id,
+                          size_t cap);
+int lib_history_title_details(const char *id, const cJSON *meta); /* the name and pictures of one without; 1: it has them now */
+void lib_history_names_tick(time_t now, int busy); /* asks for those still missing, one at a time, unless busy */
+void lib_history_push_flush(void); /* what the history changed goes to the account now, not in half a minute */
 void wetrakr_tick(void); /* main thread, after net_pump(): refreshes expiring credentials */
 int wetrakr_configured(void);
 int wetrakr_connected(void);

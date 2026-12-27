@@ -118,6 +118,18 @@ int main(void) {
     wetrakr_history_state_free(migrated4);
   } else check(0, "create schema-4 migration state");
   cJSON_Delete(schema4);
+  for (int all = 0; loaded && all < 2; all++) { /* what an older build applied went to My List's titles alone */
+    int was = loaded->library_snapshot_applied;
+    loaded->library_snapshot_applied = 1;
+    cJSON *mine = wetrakr_history_state_to_json(loaded);
+    loaded->library_snapshot_applied = was;
+    if (!all) cJSON_DeleteItemFromObjectCaseSensitive(mine, "library_snapshot_all_titles");
+    WetrakrHistorySyncState *again = wetrakr_history_state_from_json(mine, scope);
+    if (again) mine = NULL;
+    check(again && again->library_snapshot_applied == all, "a history applied by an older build is applied again, once");
+    wetrakr_history_state_free(again);
+    cJSON_Delete(mine);
+  }
 
   WetrakrHistorySyncState *wrong = NULL;
   check(wetrakr_history_state_load_file(path, other, &wrong) == -1 && wrong == NULL,

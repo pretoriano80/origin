@@ -85,6 +85,7 @@ cJSON *wetrakr_history_state_to_json(const WetrakrHistorySyncState *s) {
       !add_bool(o, "shows_started", s->shows_started) ||
       !add_bool(o, "shows_done", s->shows_done) ||
       !add_bool(o, "library_snapshot_applied", s->library_snapshot_applied) ||
+      !add_bool(o, "library_snapshot_all_titles", s->library_snapshot_applied) ||
       !wetrakr_journal_cursor_save_json(&s->journal_cursor, journal)) goto fail;
   if (!cJSON_AddItemToObject(o, "journal_cursor", journal)) goto fail;
   journal = NULL;
@@ -186,7 +187,9 @@ WetrakrHistorySyncState *wetrakr_history_state_from_json(cJSON *json, const char
   s->episodes_done = cJSON_IsTrue(get(json, "episodes_done"));
   s->shows_started = cJSON_IsTrue(get(json, "shows_started"));
   s->shows_done = cJSON_IsTrue(get(json, "shows_done"));
-  s->library_snapshot_applied = cJSON_IsTrue(get(json, "library_snapshot_applied"));
+  /* An older build applied it to the titles in My List alone, and has no all_titles: applied again, to every title */
+  s->library_snapshot_applied = cJSON_IsTrue(get(json, "library_snapshot_applied")) &&
+                                cJSON_IsTrue(get(json, "library_snapshot_all_titles"));
   /* Schema-1 READY files predate the watched/shows snapshot. Reopen them at
    * Journal catch-up so membership is fetched without discarding play history. */
   if (cJSON_GetNumberValue(get(json, "schema")) == 1 &&

@@ -14,7 +14,7 @@ int main(void) {
     "\"tt9999999\":{\"type\":\"movie\",\"removed\":true}"
     "}");
   WetrakrHistoryResolver *r = wetrakr_history_resolver_new(library, 100);
-  assert(r && wetrakr_history_resolver_items(r) == 3);
+  assert(r && wetrakr_history_resolver_items(r) == 4);
   char out[128];
 
   cJSON *ids = parse("{\"imdb\":\"tt0111161\",\"tmdb\":278}");
@@ -33,8 +33,9 @@ int main(void) {
   assert(wetrakr_history_resolver_resolve(r, "movie", ids, out, sizeof out) == WETRAKR_RESOLVE_MISSING);
   cJSON_Delete(ids);
 
+  /* one that is not in My List has its marks all the same */
   ids = parse("{\"imdb\":\"tt9999999\"}");
-  assert(wetrakr_history_resolver_resolve(r, "movie", ids, out, sizeof out) == WETRAKR_RESOLVE_MISSING);
+  assert(wetrakr_history_resolver_resolve(r, "movie", ids, out, sizeof out) == WETRAKR_RESOLVE_FOUND);
   cJSON_Delete(ids);
 
   ids = parse("{\"imdb\":\"tt0111161\",\"tmdb\":550}");
@@ -46,7 +47,7 @@ int main(void) {
   cJSON_Delete(ids);
 
   cJSON *alias = cJSON_CreateString("tt0903747");
-  assert(wetrakr_history_resolver_add_alias(r, "show", "imdb", alias, "tvdb:1234"));
+  assert(wetrakr_history_resolver_add_alias(r, "show", "imdb", alias, "tvdb:1234", 0));
   cJSON_Delete(alias);
   ids = parse("{\"imdb\":\"tt0903747\"}");
   assert(wetrakr_history_resolver_resolve(r, "show", ids, out, sizeof out) == WETRAKR_RESOLVE_FOUND);
@@ -77,6 +78,26 @@ int main(void) {
   wetrakr_history_resolver_free(r);
   cJSON_Delete(typed_library);
 
+  /* a saved title and hidden ones under the same ids: the saved one, whichever came first */
+  cJSON *twins = parse(
+    "{\"tmdb:7\":{\"type\":\"movie\",\"removed\":true,\"ids\":{\"imdb\":\"tt7\"}},"
+    "\"tt7\":{\"type\":\"movie\"},"
+    "\"tvdb:7\":{\"type\":\"movie\",\"removed\":true,\"ids\":{\"imdb\":\"tt7\"}},"
+    "\"tmdb:8\":{\"type\":\"movie\",\"removed\":true,\"ids\":{\"imdb\":\"tt8\"}},"
+    "\"tvdb:8\":{\"type\":\"movie\",\"removed\":true,\"ids\":{\"imdb\":\"tt8\"}}}");
+  r = wetrakr_history_resolver_new(twins, 10);
+  assert(r);
+  ids = parse("{\"tvdb\":7,\"tmdb\":7,\"imdb\":\"tt7\"}");
+  assert(wetrakr_history_resolver_resolve(r, "movie", ids, out, sizeof out) == WETRAKR_RESOLVE_FOUND);
+  assert(!strcmp(out, "tt7"));
+  cJSON_Delete(ids);
+  ids = parse("{\"imdb\":\"tt8\"}");
+  assert(wetrakr_history_resolver_resolve(r, "movie", ids, out, sizeof out) == WETRAKR_RESOLVE_FOUND);
+  assert(!strcmp(out, "tmdb:8"));
+  cJSON_Delete(ids);
+  wetrakr_history_resolver_free(r);
+  cJSON_Delete(twins);
+
   cJSON *ambiguous_library = parse(
     "{\"tt0111161\":{\"type\":\"movie\"},"
     "\"tmdb:999\":{\"type\":\"movie\",\"ids\":{\"imdb\":\"tt0111161\"}}}");
@@ -98,7 +119,7 @@ int main(void) {
     snprintf(imdb, sizeof imdb, "tt%07d", i + 1000000);
     cJSON *item_ids = cJSON_CreateObject();
     assert(item_ids && cJSON_AddStringToObject(item_ids, "imdb", imdb));
-    assert(wetrakr_history_resolver_add_library_item(r, id, "movie", item_ids));
+    assert(wetrakr_history_resolver_add_library_item(r, id, "movie", item_ids, 0));
     cJSON_Delete(item_ids);
   }
   assert(wetrakr_history_resolver_items(r) == 1000);
@@ -106,7 +127,7 @@ int main(void) {
   assert(wetrakr_history_resolver_resolve(r, "movie", ids, out, sizeof out) == WETRAKR_RESOLVE_FOUND);
   assert(!strcmp(out, "origin-999"));
   cJSON_Delete(ids);
-  assert(!wetrakr_history_resolver_add_library_item(r, "too-many", "movie", NULL));
+  assert(!wetrakr_history_resolver_add_library_item(r, "too-many", "movie", NULL, 0));
   wetrakr_history_resolver_free(r);
   cJSON_Delete(library);
   puts("WeTrakr history resolver tests passed");
