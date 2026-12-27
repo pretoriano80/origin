@@ -8,6 +8,7 @@
 #include "core/logurl.h"
 #include "core/update.h"
 #include "core/sbthread.h"
+#include "core/stall.h"
 #include "cJSON.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -1695,6 +1696,7 @@ void net_pump(void) {
       if (slowLog < 0)
         slowLog = getenv("SB_SLOWLOG") != NULL;
       Uint32 tc0 = slowLog ? SDL_GetTicks() : 0;
+      double stall0 = stall_begin();
       if (r->cbEx)
         r->cbEx(cancelled ? -1 : r->status, cancelled ? NULL : r->body ? r->body : (const unsigned char *)"",
                 cancelled ? 0 : r->len, cancelled || r->headLost ? NULL : r->headLen ? r->head : "", r->ud);
@@ -1709,7 +1711,13 @@ void net_pump(void) {
         fprintf(stderr, "[netcb] %u ms for %s (%zu bytes)\n", SDL_GetTicks() - tc0,
                 log_url(r->url ? r->url : "", host, sizeof host), r->len);
       }
-    } /* development: which answers cost a frame */
+      double held = stall_over(stall0);
+      if (held > 0) {
+        char host[300];
+        fprintf(stderr, "[stall] %.0f ms: the answer from %s (%zu bytes)\n", held,
+                log_url(r->url ? r->url : "", host, sizeof host), r->len);
+      }
+    } /* development, and the debug logs: which answers cost a frame */
     if (curJson)
       net_json_free(curJson);
     curJson = NULL;

@@ -3,6 +3,7 @@
 #include "core/fillstat.h"
 #include "core/scrollin.h"
 #include "core/form.h"
+#include "core/stall.h"
 #include "core/touch.h"
 #include "screens/phone.h"
 #include <stdint.h>
@@ -1689,13 +1690,13 @@ int main(int argc, char **argv) {
     Uint32 tP0 = SDL_GetTicks();
     net_pump();
     wetrakr_tick();
-    downloads_pump();
+    STALL_STEP("downloads", downloads_pump());
     Uint32 tNet = SDL_GetTicks() - tP0;
-    store_pump();
-    p2p_pump();
-    img_frame();
+    STALL_STEP("saved data", store_pump());
+    STALL_STEP("torrents", p2p_pump());
+    STALL_STEP("pictures, their room", img_frame());
     Uint32 tI0 = SDL_GetTicks();
-    img_pump();
+    STALL_STEP("pictures", img_pump());
     Uint32 tImg = SDL_GetTicks() - tI0;
     static double accPre;
     double accPreFrame = SDL_GetTicks() - tP0 + tEv;

@@ -1,4 +1,5 @@
 #include "platform/plat.h"
+#include "core/stall.h"
 #include "core/store.h"
 #include "core/storescope.h"
 #include <pthread.h>
@@ -672,8 +673,11 @@ static void cw_wrote(size_t len) {
     cw_prune();
 }
 static volatile int roomDone;
-static int write_state(const char *p, const void *data, size_t len, unsigned long long generation) {
+/* waited: when the write itself began (the writer thread may be in the middle of one) */
+static int write_state(const char *p, const void *data, size_t len, unsigned long long generation, double *waited) {
   pthread_mutex_lock(&stateMu);
+  if (waited)
+    *waited = stall_now();
   int ok = 1;
   if (generation > statePersisted) {
     ok = store_write_atomic(p, data, len);
@@ -694,7 +698,7 @@ static int write_state(const char *p, const void *data, size_t len, unsigned lon
 }
 static int write_job(const CW *w) {
   if (w->generation)
-    return write_state(w->path, w->data, w->len, w->generation);
+    return write_state(w->path, w->data, w->len, w->generation, NULL);
   return write_file(w->path, w->data, w->len, 0);
 }
 static void *cw_run(void *a) {
@@ -864,6 +868,7 @@ int store_flush(void) {
     noSave = 0;
   if (noSave)
     return 0; /* (still dirty: the unreadable state.json stays as it is) */
+  double stall0 = stall_begin(), textAt = 0, writeAt = 0;
   dirty = dirtyLazy = 0;
 #if SB_STATE_MIRROR
   mirror_sync();
@@ -873,7 +878,16 @@ int store_flush(void) {
     dirty = 1; /* (still to save: the next flush tries again) */
     return 0;
   }
-  int ok = write_state(path, t, strlen(t), ++stateGeneration);
+  size_t len = strlen(t);
+  if (stall0 > 0)
+    textAt = stall_now();
+  int ok = write_state(path, t, len, ++stateGeneration, &writeAt);
+  double held = stall_over(stall0);
+  if (held > 0 && textAt > 0)
+    fprintf(
+        stderr,
+        "[stall] %.0f ms: saving state.json, %zu KB (made ready %.0f, waited for another save %.0f, written %.0f)\n",
+        held, len / 1024, textAt - stall0, writeAt - textAt, stall0 + held - writeAt);
   if (!ok) {
     fprintf(stderr, "[store] could not write %s\n", path);
     dirty = 1; /* (still to save: the next flush tries again) */

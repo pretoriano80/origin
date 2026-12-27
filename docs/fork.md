@@ -72,7 +72,7 @@ chmod 600 /var/lib/webosbrew/origin-usb-rw-enabled
 After a restart of the TV, the drive is mounted for Origin alone. The script refuses when there is more than one EXT4 partition, or when the drive is already mounted elsewhere. It never formats a drive and touches nothing on it but Origin's folder. Delete the file to take the permission back.
 
 ## Logs
-**Settings > About > Debug logs** (off by default) adds the detailed lines about playback, requests, memory and syncing. Turn it on before you repeat a problem, then use Share logs or Logs over the network. Errors are always logged.
+**Settings > About > Debug logs** (off by default) adds the detailed lines about playback, requests, memory and syncing. A `[stall]` line names what held the app up for 40 ms or longer, such as saving or one service's answer. Turn it on before you repeat a problem, then use Share logs or Logs over the network. Errors are always logged.
 
 ## For developers
 - `origin-build`, the folder with the toolchains and your keys, is beside the checkout. An existing `~/origin-build` is used while there is none beside it.

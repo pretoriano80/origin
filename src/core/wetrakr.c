@@ -8,6 +8,7 @@
 #include "core/update.h"
 #include "core/stremio.h"
 #include "core/nuvio.h"
+#include "core/stall.h"
 #include "core/wetrakr_history_worker.h"
 #include "core/wetrakr_history_transfer.h"
 #include "core/wetrakr_history_manifest.h"
@@ -3265,9 +3266,9 @@ static void import_tick(time_t now, int busy) {
   } else toast(Tn("Added to My List: {n}", done), 4000, NULL);
 }
 void wetrakr_tick(void) {
-  scrobble_tick();
-  wetrakr_outbox_tick(time(NULL));
-  lib_history_resolver_tick();
+  STALL_STEP("WeTrakr: what is playing", scrobble_tick());
+  STALL_STEP("WeTrakr: waiting changes", wetrakr_outbox_tick(time(NULL)));
+  STALL_STEP("WeTrakr: titles matched", lib_history_resolver_tick());
   /* Drain a short state-file transfer even after logout so its worker thread is
    * joined and a later account can start its own scoped operation. */
   if (historyApply.active && !wetrakr_connected()) history_apply_tick(time(NULL));
@@ -3297,15 +3298,15 @@ void wetrakr_tick(void) {
      * survive disposal of the old account's in-flight pass. */
   }
   if (planningSync.active && planningSync.importing)
-    planning_import_tick();
+    STALL_STEP("WeTrakr: lists taken in", planning_import_tick());
   if (planningSync.active && planningSync.progressImporting)
-    planning_progress_tick();
+    STALL_STEP("WeTrakr: positions taken in, and saved", planning_progress_tick());
   if (planningSync.active && planningSync.progressMissingActive)
-    planning_progress_import_missing_tick();
+    STALL_STEP("WeTrakr: positions of titles not here yet", planning_progress_import_missing_tick());
   if (planningSync.active && planningSync.progressExportScanning)
-    planning_progress_export_tick();
+    STALL_STEP("WeTrakr: positions looked through to send", planning_progress_export_tick());
   if (planningSync.active && planningSync.exportResolving)
-    planning_export_tick();
+    STALL_STEP("WeTrakr: My List looked through to send", planning_export_tick());
   if (!initialized || !wetrakr_connected() || refreshRequest) return;
   time_t now = time(NULL);
   int full_due = !planningSyncNextAt || now >= planningSyncNextAt;
@@ -3315,13 +3316,13 @@ void wetrakr_tick(void) {
       (request_due || progress_retry_due || full_due)) {
     int progress_only = !full_due && !planningSyncFullRequested &&
                         (planningSyncProgressOnlyRequested || progress_retry_due);
-    planning_sync_start_mode(progress_only);
+    STALL_STEP("WeTrakr: a sync started", planning_sync_start_mode(progress_only));
   }
-  wetrakr_history_worker_tick(now);
+  STALL_STEP("WeTrakr: watched history", wetrakr_history_worker_tick(now));
   int busy = historyApply.active || planningSync.active || app_away() || (player_open() && !player_paused());
-  lib_history_names_tick(now, busy);
-  drops_tick(now, busy);
-  import_tick(now, busy || historyWorkerRunning);
+  STALL_STEP("WeTrakr: names looked up", lib_history_names_tick(now, busy));
+  STALL_STEP("WeTrakr: dropped titles", drops_tick(now, busy));
+  STALL_STEP("WeTrakr: titles imported", import_tick(now, busy || historyWorkerRunning));
   if (persistPending) {
     if (now < persistRetryAt) return;
     if (save_auth()) { persistPending = 0; persistRetryAt = 0; }
