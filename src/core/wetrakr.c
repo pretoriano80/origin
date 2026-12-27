@@ -835,6 +835,7 @@ static void planning_sync_finish(int ok) {
   }
   memset(&planningSync, 0, sizeof planningSync);
 }
+static int dropsDue; /* the lists were read: what was dropped is to go out of My List. 2: what was here did */
 static int tracking_status_cache_add(cJSON *cache, const cJSON *rows, const char *type, const char *status) {
   const cJSON *row;
   cJSON_ArrayForEach(row, rows) {
@@ -1041,7 +1042,9 @@ static void planning_sync_page(int status, const unsigned char *body, size_t len
           planningSync.progressOnly ? "Playing-only" : "Planning, Dropped and Now Playing",
           planningSync.movieCount, planningSync.showCount, planningSync.playingMovieCount,
           planningSync.playingEpisodeCount, planningSync.droppedMovieCount, planningSync.droppedShowCount);
-  if (!planningSync.progressOnly && !tracking_status_cache_replace())
+  if (!planningSync.progressOnly && tracking_status_cache_replace())
+    dropsDue = 1;
+  else if (!planningSync.progressOnly)
     SB_DEBUG_LOG("[wetrakr-tracking] complete remote lists fetched but status cache replacement failed; retaining prior cache\n");
   if (planningSync.progressOnly) {
     planningSync.progressImporting = 1;
@@ -1340,7 +1343,8 @@ static void planning_export_start(void) {
     Item it; memset(&it, 0, sizeof it);
     snprintf(it.id, sizeof it.id, "%s", js_str(entry, "_id", ""));
     snprintf(it.type, sizeof it.type, "%s", type);
-    if (!it.id[0] || lib_item_watched(&it) || !lib_wetrakr_planning_wanted(entry)) continue;
+    if (!it.id[0] || lib_item_watched(&it) || !lib_wetrakr_planning_wanted(entry) ||
+        lib_wetrakr_drop_waiting(type, it.id)) continue;
     /* Only explicit local My List additions are exported. Scanning every
      * unwatched Library item can move remote statuses into Planning or resurrect
      * a title that the user removed from Planning on another device. */
@@ -3216,6 +3220,32 @@ fail:
   fprintf(stderr, "[wetrakr-outbox] could not prepare outbound watched write; retained in queue\n");
 }
 
+static void drops_tick(time_t now, int busy) {
+  static time_t since, next;
+  if (!dropsDue || busy) return;
+  if (!wetrakr_tracking_list()) { /* (the next pass reads the lists again) */
+    dropsDue = 0;
+    return;
+  }
+  /* At once with what is here; those not found again once the account's own list was read, which may bring them */
+  int known = 1;
+  if (dropsDue == 1) {
+    known = sb_library_known();
+    since = next = 0;
+  } else {
+    if (now < next && next - now < 120) return;
+    known = library_known(now, &since);
+    if (known < 0) {
+      fprintf(stderr, "[wetrakr-tracking] dropped: the account's list was not read, looked at again in a minute\n");
+      since = 0;
+      next = now + 60;
+    }
+    if (known <= 0) return;
+  }
+  dropsDue = known ? 0 : 2;
+  int n = lib_wetrakr_drops_apply(known);
+  if (n) toast(Tn("Removed from My List: {n}", n), 4000, NULL);
+}
 static void import_tick(time_t now, int busy) {
   int done = 0, unnamed = 0, full = 0, mode = lib_wetrakr_import_state(NULL);
   if (!mode || !lib_wetrakr_import_tick(now, busy, &done, &unnamed, &full)) return;
@@ -3287,6 +3317,7 @@ void wetrakr_tick(void) {
   wetrakr_history_worker_tick(now);
   int busy = historyApply.active || planningSync.active || app_away() || (player_open() && !player_paused());
   lib_history_names_tick(now, busy);
+  drops_tick(now, busy);
   import_tick(now, busy || historyWorkerRunning);
   if (persistPending) {
     if (now < persistRetryAt) return;

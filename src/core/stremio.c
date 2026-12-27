@@ -4492,7 +4492,8 @@ static void pull_next(PullReq *r) {
     if (!r->missed) {
       libPulledGen = r->gen;
       libPulledT = SDL_GetTicks();
-    }
+    } else
+      fprintf(stderr, "[lib] the account's list was not read whole: %d titles were asked for\n", r->nwant);
     pull_tell(r);
     pull_free(r);
     return;
@@ -4533,6 +4534,7 @@ static void on_pull_meta(int st, const unsigned char *b, size_t n, void *ud) {
   PullRow *have = rows ? malloc(sizeof *have * (size_t)(cap + 1)) : NULL;
   r->want = have ? malloc(sizeof *r->want * (size_t)(cap + 1)) : NULL;
   if (!r->want) {
+    fprintf(stderr, "[lib] the account's list was not read: HTTP %d, %u bytes\n", st, (unsigned)n);
     free(have);
     net_json_free(j);
     libSyncing = 0;

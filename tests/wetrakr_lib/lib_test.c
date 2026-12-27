@@ -31,6 +31,15 @@ int wetrakr_local_remove_planning_show(const cJSON *ids) {
   (void)ids;
   return ++showsOut;
 }
+static int droppedOut;
+int wetrakr_local_remove_dropped_movie(const cJSON *ids) {
+  (void)ids;
+  return ++droppedOut;
+}
+int wetrakr_local_remove_dropped_show(const cJSON *ids) {
+  (void)ids;
+  return ++droppedOut;
+}
 int wetrakr_local_watch_movie(const cJSON *ids, int on, const char *at) {
   snprintf(watched, sizeof watched, "%s %d %d", cJSON_GetObjectItem(ids, "imdb")->valuestring, on, at && *at);
   return 1;
@@ -359,6 +368,76 @@ int main(void) {
   assert(lib_wetrakr_import_count() == 1);
   lib_wetrakr_import_start(WETRAKR_IMPORT_UNDOING);
   assert(import_run(&left) == 0);
+
+  /* Dropped at WeTrakr: out of My List once, its history kept, and nothing sent for it; saved again it stays */
+  static const char *const da[] = { "tt0000070", "tt0000071", "tt0000072", "tt0000073", "tt0000074" };
+  for (int i = 0; i < 5; i++) {
+    char b[420];
+    snprintf(b, sizeof b,
+             "{\"_id\":\"%s\",\"type\":\"%s\",\"name\":\"D\",\"removed\":%s,\"temp\":%s,\"state\":{\"timesWatched\":0,"
+             "\"timeOffset\":%d,\"duration\":900,\"video_id\":\"v\",\"lastWatched\":\"2024-01-01T00:00:00.000Z\"%s}}",
+             da[i], i == 1 ? "series" : "movie", i == 2 ? "true" : "false", i == 2 ? "true" : "false",
+             i == 2 ? 300 : 0, i == 1 ? ",\"watchedEpisodes\":[\"tt0000071:1:1\"]" : "");
+    cJSON_AddItemToObject(lib, da[i], cJSON_Parse(b));
+  }
+  /* the account has it dated ahead of this clock: a removal goes after that, or it would come back */
+  cJSON_AddStringToObject(at("tt0000070"), "_mtime", "2999-06-01T00:00:00.000Z");
+  cJSON_AddTrueToObject(at("tt0000073"), "_wetrakrPlanningPending"); /* waiting to be sent: the drop goes before it */
+  lib_invalidate();
+  cJSON_Delete(tracking);
+  tracking = NULL;
+  assert(!lib_wetrakr_drops_apply(1) && !drops); /* not read yet */
+  tracking = cJSON_Parse("[{\"type\":\"movie\",\"status\":\"dropped\",\"ids\":{\"imdb\":\"tt0000070\",\"tmdb\":70}},"
+                         "{\"type\":\"show\",\"status\":\"dropped\",\"ids\":{\"imdb\":\"tt0000071\"}},"
+                         "{\"type\":\"movie\",\"status\":\"dropped\",\"ids\":{\"imdb\":\"tt0000072\"}},"
+                         "{\"type\":\"movie\",\"status\":\"dropped\",\"ids\":{\"imdb\":\"tt0000073\"}},"
+                         "{\"type\":\"movie\",\"status\":\"dropped\",\"ids\":{\"imdb\":\"tt0000060\"}},"
+                         "{\"type\":\"movie\",\"status\":\"planning\",\"ids\":{\"imdb\":\"tt0000074\"}}]");
+  planningOut = showsOut = droppedOut = 0;
+  who = lib_identity_version();
+  assert(lib_wetrakr_drop_waiting("movie", "tt0000073") && lib_wetrakr_drops_apply(1) == 3);
+  assert(lib_identity_version() != who && !planningOut && !showsOut);
+  assert(!strcmp(cJSON_GetObjectItem(at("tt0000070"), "_mtime")->valuestring, "2999-06-01T00:00:01.000Z"));
+  assert(!lib_has("tt0000070") && !lib_has("tt0000071") && !lib_has("tt0000073") && !pending("tt0000073") &&
+         lib_has("tt0000074"));
+  assert(cJSON_GetArraySize(cJSON_GetObjectItem(cJSON_GetObjectItem(at("tt0000071"), "state"), "watchedEpisodes")) == 1);
+  assert(lib_cw_dismissed(at("tt0000072")) && marked("tt0000072", "temp"));
+  assert(!lib_wetrakr_drops_apply(1)); /* seen */
+  /* saved again: the film goes to Planning, the series begun leaves Dropped by itself; neither goes out again */
+  Item d70 = { .id = "tt0000070", .type = "movie", .name = "D" }, d71 = { .id = "tt0000071", .type = "series", .name = "D" };
+  lib_toggle(&d70);
+  assert(lib_has("tt0000070") && pending("tt0000070") && !droppedOut && !lib_wetrakr_drop_waiting("movie", "tt0000070"));
+  lib_toggle(&d71);
+  assert(lib_has("tt0000071") && droppedOut == 1);
+  assert(!lib_wetrakr_drops_apply(1) && lib_has("tt0000070") && lib_has("tt0000071"));
+  /* no longer dropped there, then dropped again: out again, and not sent to Planning though it waits */
+  cJSON *row = cJSON_DetachItemFromArray(tracking, 0);
+  assert(!lib_wetrakr_drops_apply(1) && lib_has("tt0000070"));
+  cJSON_AddItemToArray(tracking, row);
+  assert(lib_wetrakr_drop_waiting("movie", "tt0000070") && lib_wetrakr_drops_apply(1) == 1);
+  assert(!lib_has("tt0000070") && !pending("tt0000070") && lib_has("tt0000071"));
+  /* the account's list not read: what is here goes, what is not is looked at again; one saved in between stays */
+  cJSON *late = cJSON_DetachItemFromObject(lib, "tt0000074");
+  lib_invalidate();
+  cJSON_AddItemToArray(tracking, cJSON_Parse("{\"type\":\"movie\",\"status\":\"dropped\",\"ids\":{\"imdb\":\"tt0000075\"}}"));
+  int at74 = -1, ii = 0;
+  const cJSON *x74;
+  cJSON_ArrayForEach(x74, tracking) {
+    if (!strcmp(cJSON_GetObjectItem(cJSON_GetObjectItem(x74, "ids"), "imdb")->valuestring, "tt0000074")) at74 = ii;
+    ii++;
+  }
+  assert(at74 >= 0);
+  cJSON_ReplaceItemInObject(cJSON_GetArrayItem(tracking, at74), "status", cJSON_CreateString("dropped"));
+  assert(!lib_wetrakr_drops_apply(0));
+  cJSON_AddItemToObject(lib, "tt0000074", late);
+  Item d75 = { .id = "tt0000075", .type = "movie", .name = "D" };
+  lib_toggle(&d75);
+  assert(lib_wetrakr_drops_apply(0) == 1 && !lib_has("tt0000074") && lib_has("tt0000075"));
+  assert(!lib_wetrakr_drops_apply(1) && lib_has("tt0000075"));
+  cJSON_DeleteItemFromObject(lib, "tt0000075");
+  lib_toggle(&d71);
+  for (int i = 0; i < 5; i++) cJSON_DeleteItemFromObject(lib, da[i]);
+  lib_invalidate();
   /* Nuvio's list is read up to 6,000 titles: an import ends before that, with what fits */
   acctKind = "nuvio";
   cJSON_ReplaceItemInObject(at("tt0000050"), "_wetrakrTakenOut", cJSON_CreateFalse());

@@ -48,6 +48,11 @@ void lib_wetrakr_import_start(int mode); /* WETRAKR_IMPORT_NONE stops it where i
 /* one step; 1: it has just ended, with how many were added (or taken back), left without a name, and whether Nuvio's
    list is full */
 int lib_wetrakr_import_tick(time_t now, int busy, int *done, int *unnamed, int *full);
+/* titles newly dropped at WeTrakr go out of My List, their history kept: how many. Those dropped before and saved here
+   again since stay. Once wetrakr_tracking_list() was read. whole: the account's own list was too; without, a drop whose
+   title is not here stays to be looked at again */
+int lib_wetrakr_drops_apply(int whole);
+int lib_wetrakr_drop_waiting(const char *type, const char *id); /* newly dropped, and not taken out yet */
 const cJSON *wetrakr_tracking_list(void); /* [{type,ids,status}] of Planning and Dropped; NULL: not read yet */
 int wetrakr_origin_scope(char *out, size_t cap); /* the account and profile here, as text; 0: signed out */
 void lib_history_push_flush(void); /* what the history changed goes to the account now, not in half a minute */

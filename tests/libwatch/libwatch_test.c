@@ -22,6 +22,7 @@ static unsigned serial = 1;
 static int libReads;
 static NetCb pendCb;
 static void *pendUd;
+static cJSON *drops;
 cJSON *store_branch(const char *key, int create) {
   (void)create;
   if (!strcmp(key, "lib")) {
@@ -30,12 +31,15 @@ cJSON *store_branch(const char *key, int create) {
   }
   if (!strcmp(key, "idAliases"))
     return aliases;
+  if (!strcmp(key, "wetrakrDropsSeen"))
+    return drops ? drops : (drops = cJSON_CreateObject());
   return !strcmp(key, "cwDismissed") ? dismissed : NULL;
 }
 cJSON *store_node(const char *key) {
   return !strcmp(key, "lib")           ? lib
          : !strcmp(key, "cwDismissed") ? dismissed
          : !strcmp(key, "seriesKept")  ? kept
+         : !strcmp(key, "wetrakrDropsSeen") ? drops
          : !strcmp(key, "idAliases")   ? aliases
          : !strcmp(key, "addons")      ? addons
                                        : NULL;

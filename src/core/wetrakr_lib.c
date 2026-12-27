@@ -201,6 +201,8 @@ int lib_wetrakr_planning_wanted(const cJSON *l) {
   return cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(l, PENDING)) &&
          (strcmp(js_str(l, "type", ""), "series") || !series_begun(l));
 }
+static int drop_known(const char *type, const char *id);
+static void drop_note(const char *type, const char *id);
 static void on_added(const Item *it, cJSON *l) { /* saved by the viewer, not by an import */
   if (strcmp(it->type, "movie") && strcmp(it->type, "series"))
     return;
@@ -208,6 +210,17 @@ static void on_added(const Item *it, cJSON *l) { /* saved by the viewer, not by 
   mark_set(l, TAKEN_OUT, 0);
   mark_set(l, UNDONE, 0);
   pending_set(l, 1);
+  if (lib_wetrakr_drop_waiting(it->type, it->id)) drop_note(it->type, it->id); /* (saved after that drop) */
+  /* Planning takes it out of Dropped there; one already begun or watched does not go to Planning, so it is taken out by
+     itself */
+  if (wetrakr_connected() && (lib_item_watched(it) || !lib_wetrakr_planning_wanted(l)) && drop_known(it->type, it->id)) {
+    cJSON *ids = history_wetrakr_ids(it->type, js_str(l, "_id", ""));
+    if (ids && !strcmp(it->type, "movie"))
+      wetrakr_local_remove_dropped_movie(ids);
+    else if (ids)
+      wetrakr_local_remove_dropped_show(ids);
+    cJSON_Delete(ids);
+  }
   wetrakr_library_changed();
 }
 /* Removing an unwatched title takes it out of WeTrakr's Planning too. One watched, dropped or being watched keeps its
@@ -1097,6 +1110,22 @@ const char *lib_history_get_tracking_status(const char *origin_id) {
 
 
 
+/* the time of a change made here: now, but after the title's last one. The account keeps the newest, so one dated ahead
+   of this clock would come back as it was (stremio.c, next_mtime; Nuvio's sync goes by this clock) */
+static void changed_now(cJSON *l) {
+  char now[WETRAKR_SYNC_STAMP_CAP];
+  const cJSON *had = cJSON_GetObjectItemCaseSensitive(l, "_mtime");
+  int64_t was = cJSON_IsNumber(had) ? (int64_t)had->valuedouble : 0;
+  time_t t = time(NULL);
+  if (cJSON_IsString(had) && !wetrakr_sync_iso8601_to_ms(had->valuestring, &was)) was = 0;
+  if (!acct_is_nuvio() && was / 1000 >= t && was / 1000 < 32503680000ll /* the year 3000 */) t = (time_t)(was / 1000) + 1;
+  struct tm tm;
+  gmtime_r(&t, &tm);
+  strftime(now, sizeof now, "%Y-%m-%dT%H:%M:%S.000Z", &tm);
+  cJSON_DeleteItemFromObjectCaseSensitive(l, "_mtime");
+  cJSON_AddStringToObject(l, "_mtime", now);
+}
+
 /* ---- Import from WeTrakr ----
    The titles are here already, kept for their history (above): importing one makes it a saved title. What is left of an
    import is seen on the titles themselves, so a restart only has to know that one was going on: the store's
@@ -1143,6 +1172,16 @@ static void ids_put(IdSet *s, const char *type, const char *id) {
   s->id[i] = h;
   s->n++;
 }
+static int row_ids(const cJSON *row, char out[3][40]) { /* the ids a title of WeTrakr's may have here */
+  const cJSON *ids = cJSON_GetObjectItemCaseSensitive(row, "ids");
+  const char *imdb = js_str(ids, "imdb", "");
+  double tmdb = js_num(ids, "tmdb", 0), tvdb = js_num(ids, "tvdb", 0);
+  int n = 0;
+  if (*imdb && strlen(imdb) < 40) snprintf(out[n++], 40, "%s", imdb);
+  if (tmdb > 0) snprintf(out[n++], 40, "tmdb:%.0f", tmdb);
+  if (tvdb > 0) snprintf(out[n++], 40, "tvdb:%.0f", tvdb);
+  return n;
+}
 static void walk_end(ImportWalk *w) {
   free(w->saved.id);
   free(w->dropped.id);
@@ -1158,14 +1197,9 @@ static int walk_begin(ImportWalk *w) {
   cJSON_ArrayForEach(e, list) {
     if (strcmp(js_str(e, "status", ""), "dropped")) continue;
     const char *type = !strcmp(js_str(e, "type", ""), "movie") ? "movie" : "series";
-    const cJSON *ids = cJSON_GetObjectItemCaseSensitive(e, "ids");
-    char id[40];
-    ids_put(&w->dropped, type, js_str(ids, "imdb", ""));
-    double tmdb = js_num(ids, "tmdb", 0), tvdb = js_num(ids, "tvdb", 0);
-    snprintf(id, sizeof id, "tmdb:%.0f", tmdb);
-    if (tmdb > 0) ids_put(&w->dropped, type, id);
-    snprintf(id, sizeof id, "tvdb:%.0f", tvdb);
-    if (tvdb > 0) ids_put(&w->dropped, type, id);
+    char id[3][40];
+    int n = row_ids(e, id);
+    for (int i = 0; i < n; i++) ids_put(&w->dropped, type, id[i]);
   }
   return 1;
 }
@@ -1212,14 +1246,12 @@ static int walk_step(ImportWalk *w, int most, int save) {
     if (!save) continue;
     /* "Recently added" goes by when it was watched: hundreds at once would stand before what was saved by hand */
     int64_t ms = 0;
-    char at[WETRAKR_SYNC_STAMP_CAP], now[40];
+    char at[WETRAKR_SYNC_STAMP_CAP];
     snprintf(at, sizeof at, "%s", js_str(cJSON_GetObjectItemCaseSensitive(l, "state"), "lastWatched", ""));
     if (!wetrakr_sync_iso8601_to_ms(at, &ms) || ms < 31536000000ll) snprintf(at, sizeof at, "2000-01-01T00:00:00.000Z");
-    now_iso(now, sizeof now);
     cJSON_DeleteItemFromObjectCaseSensitive(l, "_ctime");
     cJSON_AddStringToObject(l, "_ctime", at);
-    cJSON_DeleteItemFromObjectCaseSensitive(l, "_mtime");
-    cJSON_AddStringToObject(l, "_mtime", now);
+    changed_now(l);
     mark_set(l, "removed", 0);
     cJSON_AddBoolToObject(l, "removed", 0);
     mark_set(l, "temp", 0);
@@ -1240,10 +1272,7 @@ static int undo_step(ImportWalk *w, int most) {
     if (!js_bool(l, IMPORTED, 0)) continue;
     mark_set(l, IMPORTED, 0);
     if (js_bool(l, "removed", 0)) continue;
-    char now[40];
-    now_iso(now, sizeof now);
-    cJSON_DeleteItemFromObjectCaseSensitive(l, "_mtime");
-    cJSON_AddStringToObject(l, "_mtime", now);
+    changed_now(l);
     mark_set(l, "removed", 1);
     mark_set(l, "temp", 1);
     mark_set(l, UNDONE, 1);
@@ -1357,4 +1386,132 @@ int lib_wetrakr_import_tick(time_t now, int busy, int *done, int *unnamed, int *
   import_keep();
   lib_history_push_flush();
   return 1;
+}
+
+/* ---- Dropped at WeTrakr ----
+   A title dropped there goes out of My List, once per drop: saved again later it stays. So the drops already seen are
+   kept, in the store's "wetrakrDropsSeen" by account and profile: ["movie tt1", "series tmdb:2", ...], every id of each */
+#define DROPS_NODE "wetrakrDropsSeen"
+static const cJSON *drops_seen(char *scope, size_t cap) { /* NULL: none were ever read */
+  if (!wetrakr_origin_scope(scope, cap)) scope[0] = 0;
+  return scope[0] ? cJSON_GetObjectItemCaseSensitive(store_node(DROPS_NODE), scope) : NULL;
+}
+static int drop_known(const char *type, const char *id) {
+  char scope[320], a[160], b[160];
+  const cJSON *e, *seen = drops_seen(scope, sizeof scope);
+  const char *other = id_alias_get(type, id);
+  snprintf(a, sizeof a, "%s %s", type, id);
+  snprintf(b, sizeof b, "%s %s", type, other ? other : id);
+  cJSON_ArrayForEach(e, seen)
+    if (cJSON_IsString(e) && (!strcmp(e->valuestring, a) || !strcmp(e->valuestring, b))) return 1;
+  return 0;
+}
+int lib_wetrakr_drop_waiting(const char *type, const char *id) {
+  const cJSON *list = wetrakr_tracking_list(), *e;
+  if (!list || drop_known(type, id)) return 0;
+  const char *remote = !strcmp(type, "movie") ? "movie" : "show", *other = id_alias_get(type, id);
+  cJSON_ArrayForEach(e, list) {
+    if (strcmp(js_str(e, "status", ""), "dropped") || strcmp(js_str(e, "type", ""), remote)) continue;
+    char ids[3][40];
+    for (int i = row_ids(e, ids) - 1; i >= 0; i--)
+      if (!strcmp(ids[i], id) || (other && !strcmp(ids[i], other))) return 1;
+  }
+  return 0;
+}
+static void drop_note(const char *type, const char *id) { /* this drop is dealt with */
+  char scope[320], t[160];
+  if (!drops_seen(scope, sizeof scope) && scope[0]) {
+    cJSON *all = store_branch(DROPS_NODE, 0), *mine = cJSON_CreateArray();
+    if (!all || !mine || !cJSON_AddItemToObject(all, scope, mine)) cJSON_Delete(mine);
+  }
+  cJSON *seen = (cJSON *)drops_seen(scope, sizeof scope);
+  snprintf(t, sizeof t, "%s %s", type, id);
+  if (seen) cJSON_AddItemToArray(seen, cJSON_CreateString(t));
+  store_touch_lazy();
+}
+static int drop_apply(const IdSet *fresh, IdSet *found) {
+  cJSON *l;
+  int n = 0;
+  cJSON_ArrayForEach(l, lib_all()) {
+    const char *type = js_str(l, "type", ""), *id = js_str(l, "_id", "");
+    if (!*id || (strcmp(type, "movie") && strcmp(type, "series"))) continue;
+    const char *other = id_alias_get(type, id);
+    if (!ids_has(fresh, type, id) && !ids_has(fresh, type, other)) continue;
+    ids_put(found, type, id);
+    ids_put(found, type, other);
+    if (js_bool(l, "removed", 0)) { /* only here for its history, which stays: no longer to be continued */
+      const cJSON *s = cJSON_GetObjectItemCaseSensitive(l, "state");
+      SB_DEBUG_LOG("[wetrakr-tracking] dropped: %s is not in My List\n", id);
+      if (js_bool(l, "temp", 0) && (js_num(s, "timeOffset", 0) > 0 || !strcmp(type, "series")) && !lib_cw_dismissed(l))
+        lib_cw_remove(id);
+      continue;
+    }
+    changed_now(l);
+    mark_set(l, "removed", 1);
+    pending_set(l, 0);
+    mark_set(l, IMPORTED, 0);
+    mark_set(l, UNDONE, 1);
+    history_push_note(id);
+    fprintf(stderr, "[wetrakr-tracking] dropped: %s goes out of My List\n", id);
+    n++;
+  }
+  return n;
+}
+int lib_wetrakr_drops_apply(int whole) {
+  char scope[320];
+  const cJSON *list = wetrakr_tracking_list(), *e, *seen = drops_seen(scope, sizeof scope);
+  if (!list || !scope[0]) return 0;
+  IdSet was = { calloc(IDS_CAP, sizeof *was.id), 0 }, fresh = { calloc(IDS_CAP, sizeof *fresh.id), 0 },
+        found = { calloc(IDS_CAP, sizeof *found.id), 0 };
+  cJSON *keep = cJSON_CreateArray(), *all = store_branch(DROPS_NODE, 0);
+  int n = 0, first = !seen, before = cJSON_GetArraySize(seen);
+  cJSON_ArrayForEach(e, seen) {
+    const char *t = cJSON_IsString(e) ? e->valuestring : "", *id = strchr(t, ' ');
+    if (id) ids_put(&was, t[0] == 'm' ? "movie" : "series", id + 1);
+  }
+  if (!was.id || !fresh.id || !found.id || !keep || !all || was.n >= IDS_CAP / 2) {
+    cJSON_Delete(keep);
+    free(was.id);
+    free(fresh.id);
+    free(found.id);
+    return 0;
+  }
+  cJSON_ArrayForEach(e, list) {
+    if (strcmp(js_str(e, "status", ""), "dropped")) continue;
+    const char *type = !strcmp(js_str(e, "type", ""), "movie") ? "movie" : "series";
+    char ids[3][40];
+    int k = row_ids(e, ids), old = 0;
+    for (int i = 0; i < k; i++) old |= ids_has(&was, type, ids[i]);
+    for (int i = 0; i < k && !old; i++) ids_put(&fresh, type, ids[i]);
+  }
+  if (fresh.n) n = drop_apply(&fresh, &found);
+  int later = 0;
+  cJSON_ArrayForEach(e, list) {
+    if (strcmp(js_str(e, "status", ""), "dropped")) continue;
+    const char *type = !strcmp(js_str(e, "type", ""), "movie") ? "movie" : "series";
+    char ids[3][40], t[64];
+    int k = row_ids(e, ids), done = whole;
+    for (int i = 0; i < k; i++) done |= ids_has(&was, type, ids[i]) || ids_has(&found, type, ids[i]);
+    if (!done) later++; /* not here: the account's own list may still bring it */
+    for (int i = 0; i < k && done; i++) {
+      snprintf(t, sizeof t, "%s %s", type, ids[i]);
+      cJSON_AddItemToArray(keep, cJSON_CreateString(t));
+    }
+  }
+  fprintf(stderr, "[wetrakr-tracking] dropped: ids listed=%d seen before=%d new=%u, titles taken out=%d, not here yet=%d (the account's list %s)\n",
+          cJSON_GetArraySize(keep), before, fresh.n, n, later, whole ? "read" : "not read");
+  if (first || fresh.n || cJSON_GetArraySize(keep) != before) {
+    cJSON_DeleteItemFromObjectCaseSensitive(all, scope);
+    if (cJSON_AddItemToObject(all, scope, keep)) keep = NULL;
+    store_touch_lazy();
+  }
+  cJSON_Delete(keep);
+  free(was.id);
+  free(fresh.id);
+  free(found.id);
+  if (n) {
+    lib_commit_lazy();
+    lib_history_push_flush();
+  }
+  return n;
 }
