@@ -1,5 +1,7 @@
 # WeTrakr watched-history model stage
 
+> A note from one step of the work, kept as it was written. How it works now: [WeTrakr](wetrakr.md).
+
 **Base:** `6bac428` plus the committed synchronization foundation/scrobble correction and the applied Journal core patch.
 
 This stage adds the compact, indexed model that will be populated by the first watched-history bootstrap and then updated by Journal events. It does not yet issue network requests or mutate Origin's Library.

@@ -1,0 +1,78 @@
+# What this fork changes
+
+This is a fork of [Origin](https://github.com/betterstremio/origin), kept on top of its releases. This page lists what is different here, and where each setting is. Everything else works as the [README](../README.md) says.
+
+Three things to know first:
+
+- **There are no releases and no update checks.** You build the app yourself ([Building](building.md)) and install a new version the way you installed this one. Settings > About has no update rows, and the app never asks for upstream's version.
+- **The keys are yours.** Your private keys file decides which services a build has: Nuvio, WeTrakr, TMDB, Trakt.
+- **Tested on:** an LG webOS TV. The other platforms share most of this code, but these changes have not been tried on them.
+
+## WeTrakr
+Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step with your library: what you play, what you watched, where you stopped, and the Planning and Dropped lists. [WeTrakr](wetrakr.md) has the whole guide.
+
+## Nuvio
+- **Sign-in with a code on self-hosted servers.** Nuvio has two such sign-ins, and self-hosted servers have a page for only one of them. A build uses the right one by the address of the approval page. See [Nuvio sign-in](nuvio-tv-login.md).
+- **The TV is in your account's list of devices**, also while Stremio is the account in use.
+- **The library syncs change by change.** The whole list is no longer replaced at each push. A removal that failed is sent again instead of bringing the title back, and a push that failed is tried again after 1, 2, 4 and 8 minutes, then every 15.
+- **A saved title keeps more**: its description, genres, rating, year and the addon it was found in.
+- **A TMDB key saved in Nuvio follows the profile.** It leaves when you change to a profile without one. A key you added on the TV is never touched.
+
+## My List and Continue Watching
+- **Every title is under one filter.** In progress has what you began, Watched what you finished, and Not watched the rest, with what you dismissed from Continue Watching.
+- **Type filter:** All, Movies or Shows, beside the order, on In progress, Watched and Not watched.
+- **No title twice.** One saved from two catalogues, under a TMDB id and an IMDb id, shows once.
+- **Steady numbers.** What Origin knows about a series is kept on the device, so the numbers are right after a start. While some are still being looked up, In progress, Watched and Not watched show "…".
+- **Settings > Appearance > Next episodes in Continue Watching:** how long a series you started stays there with its next episode. Off, 3 months, 1 year (default) or Always.
+
+## Home and browsing
+- **Settings > Appearance > Filter panel style** adds filters by type, catalogue and genre (or year):
+  - Original: as upstream (default).
+  - Original + filters: a bar above the first row of the Catalogue tab.
+  - Left menu + filters: a panel from the left edge on the Catalogue, Shows and Movies tabs.
+- **Settings > Appearance > Browse filters:** Automatic, Always show or Always hide. Touch screens have no filters.
+- With one catalogue picked, the focused card shows its whole description, with Play, Trailer, Library and Watched under it.
+- On Home, Left on the first card stays in its row. Up goes to the top menu.
+
+## Watching
+- **Settings > Preferences > Secondary Audio Language** and **Second subtitle language** are used when a film has nothing in the first ones. Romanian is in the short language list.
+- **Settings > Subtitles > Subtitles only if needed** (off by default): no subtitles come on by themselves when the audio that plays is in your Preferred Audio Language. Audio in the secondary language still gets them, and forced subtitles work as before.
+- **Settings > Playback > Trailer quality:** Auto starts with the MP4, which is quicker. High starts with the HLS stream, which seeks better. One that shows no picture in 15 seconds gives way to the MP4.
+
+## Performance and storage
+In **Settings > Performance**:
+
+| Setting | What it does | Where |
+|---|---|---|
+| Persistent Cache | How much of the available storage Origin may use: Auto (10%, default), Custom (20 to 50%) or Off, which also clears it. 150 MB always stays free | webOS |
+| Image decoder concurrency | How many pictures are decoded at once: Automatic (default), Balanced (2) or Faster. Needs a restart | All |
+| Decoded image memory guard | Keeps decoded pictures that wait to be shown near 96 MiB. On by default. Needs a restart | All |
+
+On webOS the app also writes less to the TV's own storage.
+
+### Debrid cache on a USB drive (webOS)
+**Settings > Playback** has these for each USB drive:
+
+- **Debrid/TorBox cache:** Off (default), Temporary (gone after playback) or Persistent, which keeps the parts of a film you streamed so that a later play reads them from the drive. Turning it off clears what was kept. HLS streams are not cached. A drive holds at most 20 GB of it, and one title at most 8 GB.
+- **Expire cached content after:** 1 to 30 days without use (7 by default), or Never.
+- **Clear Debrid/TorBox cache.**
+
+Everything is in Origin's own folder on the drive.
+
+**EXT4 drives.** Some TVs can read EXT4 but do not mount such a drive for apps. On a rooted TV with Homebrew Channel, Origin adds two start-up scripts that can do that. They stay idle until you allow it, as `root` on the TV:
+
+```sh
+printf 'I_APPROVE_EXTERNAL_USB_RW' > /var/lib/webosbrew/origin-usb-rw-enabled
+chmod 600 /var/lib/webosbrew/origin-usb-rw-enabled
+```
+
+After a restart of the TV, the drive is mounted for Origin alone. The script refuses when there is more than one EXT4 partition, or when the drive is already mounted elsewhere. It never formats a drive and touches nothing on it but Origin's folder. Delete the file to take the permission back.
+
+## Logs
+**Settings > About > Debug logs** (off by default) adds the detailed lines about playback, requests, memory and syncing. Turn it on before you repeat a problem, then use Share logs or Logs over the network. Errors are always logged.
+
+## For developers
+- `origin-build`, the folder with the toolchains and your keys, is beside the checkout. An existing `~/origin-build` is used while there is none beside it.
+- `tests/scriptsafe` fails when a script could delete a path made from an option that was left out.
+- The fork's own translations are in `assets/i18n/<language>.fork.json`, so upstream's files stay as they are.
+- When you bring in a new upstream version, upstream's README and privacy page still describe its own builds: the notes at the top of each point here.

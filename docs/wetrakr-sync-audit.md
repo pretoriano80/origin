@@ -1,5 +1,7 @@
 # WeTrakr synchronization audit
 
+> A note from one step of the work, kept as it was written. How it works now: [WeTrakr](wetrakr.md).
+
 **Audited Origin baseline:** `wetrakr-api-2` at `6bac428`
 
 **API documentation bundle:** `index-BYz5MMNJ.js`, documentation build `1.0.12`, dated 2026-12-16

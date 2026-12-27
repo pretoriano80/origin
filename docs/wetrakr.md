@@ -1,0 +1,64 @@
+# WeTrakr
+
+Origin can keep a [WeTrakr](https://wetrakr.com) account in step with your library. It works with a Stremio or a Nuvio account, and links the two: what WeTrakr knows reaches the account you use in Origin, and the other way round.
+
+## Set up
+1. Put your WeTrakr application's client ID in your private keys file and build the app ([Building](building.md)):
+
+   ```
+   WETRAKR_CLIENT_ID=...
+   ```
+
+2. On the TV, open **Settings > Keys > WeTrakr**, scan the code (or open `wetrakr.com/activate` and type it) and approve.
+
+In a build without the ID, that row says the ID is missing, and nothing is sent to WeTrakr.
+
+Origin holds one WeTrakr account at a time, for the whole device. Every account and profile you use in Origin syncs with it, so if several people share the TV, their titles meet in that one account. **Kids mode does not pause WeTrakr**, unlike the Trakt and Simkl [watch history](watch-history.md).
+
+## What is kept in step
+
+| | From Origin to WeTrakr | From WeTrakr to Origin |
+|---|---|---|
+| **Playing now** | Start, pause, seeking and stop. The start is told after a minute, and 90% counts as watched | |
+| **Watched** | Films and episodes, when you mark or unmark them too | The whole history, then what changes |
+| **Your place** | Where you stopped | Where you stopped elsewhere. The newer place wins |
+| **Planning** | Saved titles you have not begun | Added to My List |
+| **Dropped** | From a title's menu | The title leaves My List |
+
+What changes here goes out shortly after. Origin asks WeTrakr for news every 15 minutes, and for the lists every 30. **Settings > Keys > Sync WeTrakr now** does it at once. What could not be sent is kept on the device and sent later.
+
+### Planning
+WeTrakr keeps each title in one list only. A series you already began is therefore never sent to Planning, as that would take it out of Watching or Waiting. If you take back every watched mark of a series that is still saved, it is planned again.
+
+### Dropped
+Drop a title at WeTrakr and it leaves My List here, and so your Stremio or Nuvio account too. Its watched marks stay. A title that was never saved leaves Continue Watching.
+
+A drop acts once. To bring a title back, save it again: it goes to Planning, or, if you had begun it, is taken out of Dropped.
+
+### Titles that are not in My List
+A title you watched at WeTrakr and never saved shows its watched marks everywhere in Origin, but is not added to My List. One you are in the middle of is in Continue Watching.
+
+To have them in My List as well, choose **Settings > Keys > Import from WeTrakr**. Origin first says how many titles that is. It leaves out what you already have, what you removed, and what you dropped. The import goes on in the background, also after a restart. **Remove imported titles** takes them out again and keeps the watched marks.
+
+The import stops before a Nuvio list is too long to be read whole, at 6,000 titles.
+
+## In a title's menu
+Hold OK on a film or a series:
+
+- **Drop on WeTrakr**
+- **Move back to Planning**, for a dropped title
+- **Remove from WeTrakr**, for one in Planning or Dropped
+
+## Disconnect
+**Settings > Keys > Disconnect WeTrakr** removes the sign-in from the device and asks WeTrakr to end it. Your library stays as it is.
+
+## Numbers that differ
+- **WeTrakr shows fewer than In progress:** its Next to Watch lists have only series with an episode that is out. In progress also has films, and series you are part of the way through.
+- **My List shows "…":** Origin is still looking up some series. It changes to the number once it has them all.
+
+If a title stays wrong, turn on **Settings > About > Debug logs**, choose Sync WeTrakr now, and look for the lines that start with `[wetrakr]` and `[lib]`.
+
+## For developers
+`src/core/wetrakr.c` has the account, the requests and the timing; `src/core/wetrakr_lib.c` the library's side; `src/screens/playerwt.h` the player's. `wetrakr_history_*.c` read and keep the watched history, and `wetrakr_outbox*.c` what waits to be sent. The tests are `tests/wetrakr_*`.
+
+The files `docs/wetrakr-*-stage.md`, `wetrakr-sync-audit.md` and `origin-wetrakr-activity-snapshot-state-notes.md` are notes from while this was being built. Each describes the code as it was at that step.

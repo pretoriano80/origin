@@ -1,5 +1,7 @@
 # WeTrakr Journal ingestion core
 
+> A note from one step of the work, kept as it was written. How it works now: [WeTrakr](wetrakr.md).
+
 This stage adds the UI-independent parser and cursor rules used by the watched-history worker. It does not yet issue network requests or mutate the Origin library.
 
 ## API contract implemented

@@ -7,8 +7,11 @@ Every request carries your IP address, as any internet request does. Most of Ori
 version and the platform (`StremioOrigin/<version> (<platform>; native)`). Video playback and update downloads can send
 other User-Agents, and a stream request can carry headers that the addon supplied.
 
+**In this fork:** the update check below is never made, WeTrakr can be connected, and a TMDB key can be built in. Those
+parts say so.
+
 ## Without you doing anything
-- **The update check.** About eight seconds after Origin starts, once the start screen is gone and the app is idle, it
+- **The update check** (official releases only: this fork never makes it). About eight seconds after Origin starts, once the start screen is gone and the app is idle, it
   asks the project's website (`betterstremio.github.io`, on GitHub Pages) for the newest version. If the website has
   no answer for your package, it asks the GitHub API. It checks again about every 6 hours while the app stays open,
   waiting until nothing plays and no key is being pressed, and 10 minutes later if neither answered. The check sends
@@ -25,7 +28,11 @@ other User-Agents, and a stream request can carry headers that the addon supplie
   start, when the app comes back to the foreground, and from time to time while it is idle, and Origin sends your
   changes back. With Nuvio it also loads your profiles and their locks, your Home settings and, if you saved one there,
   your TMDB key, and it can load Nuvio's avatar catalogue and profile pictures from Nuvio or from the image address
-  Nuvio gives.
+  Nuvio gives. While you are signed in to Nuvio, also when Stremio is the account in use, Origin tells it which device
+  this is, for the account's list of devices: a random id made for this installation, Origin's version, the platform
+  and the device's name. It does so at start, about every 15 minutes and when the app comes back to the foreground.
+- **WeTrakr, if you connected it.** Origin asks `api.wetrakr.com` for your lists, history and places, and sends what
+  changed here, at start and while it is open (see "WeTrakr" below).
 - **Getting screens ready.** Origin can load rows and pictures before you open a tab. Continue Watching can ask matching
   addons, or Cinemeta, for the episode lists of series you watched recently. With the Anime tab on, Origin uses its
   copy of the Anime Kitsu addon's description while it is under seven days old, and otherwise loads it from
@@ -59,7 +66,7 @@ other User-Agents, and a stream request can carry headers that the addon supplie
   Search opens, Origin sends IMDb a sample query and loads those addons' descriptions, so the first results come
   faster. If a Collection's sources return nothing, Origin can search your addons for the Collection's name.
 - **Pictures and details** for the titles on screen: TMDB (with your own key, or the one saved in your Nuvio profile;
-  Origin has none built in), IMDb, Stremio's image services (`images.metahub.space`, `episodes.metahub.space`),
+  the official Origin has none built in, a build of this fork uses the one in its private keys file), IMDb, Stremio's image services (`images.metahub.space`, `episodes.metahub.space`),
   Wikidata and Wikipedia (ratings, reviews, cast pictures), AniList, Kitsu and `arm.haglund.dev` (anime), and Tiffara
   (the parents guide for IMDb titles, when you open a title or start playing it). They receive the title's id, and
   sometimes its name, cast names or your language.
@@ -99,6 +106,12 @@ other User-Agents, and a stream request can carry headers that the addon supplie
   service sees your IP address and Origin's version. Nothing is sent in Kids mode, and nothing you watched before is
   sent. The sign-in token stays on your device, unencrypted, until you disconnect
   (see [Watch history](watch-history.md)).
+- **WeTrakr** (Settings > Keys) is off until you approve a code on its site, and only in a build that has a WeTrakr
+  client id. WeTrakr then gets what you play (the title's ids and name, the episode, how far you are, and Origin's
+  version), the films and episodes you watched or marked and when, where you stopped, and the saved titles you have not
+  begun. That includes titles watched before you connected, and every account and profile used on this device. **It is
+  not paused in Kids mode.** The sign-in is kept on your device, unencrypted, until you disconnect, and so is a copy of
+  your WeTrakr history (see [WeTrakr](wetrakr.md)).
 - **Discord status** is off by default. When you turn on Settings > Playback > "Show what you watch on Discord" on a
   Mac or a PC, Origin tells the Discord app running on the same computer, over its local connection, the name of the
   film, series or channel that plays, the episode's number and title, the poster's address and where you are in it

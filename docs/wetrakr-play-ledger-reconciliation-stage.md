@@ -1,5 +1,7 @@
 # Exact per-play aggregate reconciliation
 
+> A note from one step of the work, kept as it was written. How it works now: [WeTrakr](wetrakr.md).
+
 **Baseline:** `6bac428` plus patches 0001–0004
 
 ## Change

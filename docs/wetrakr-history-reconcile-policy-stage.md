@@ -1,5 +1,7 @@
 # WeTrakr watched-history reconciliation policy core
 
+> A note from one step of the work, kept as it was written. How it works now: [WeTrakr](wetrakr.md).
+
 ## Scope
 
 This stage adds a pure, independently tested merge-policy module. It does not

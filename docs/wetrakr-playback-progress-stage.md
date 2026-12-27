@@ -1,5 +1,7 @@
 # WeTrakr playback-progress synchronization
 
+> A note from one step of the work, kept as it was written. How it works now: [WeTrakr](wetrakr.md).
+
 This stage adds bidirectional resume-position synchronization on top of patches 0001–0008.
 
 ## Inbound Playing positions

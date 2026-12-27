@@ -1,5 +1,7 @@
 # WeTrakr watched-history bootstrap worker
 
+> A note from one step of the work, kept as it was written. How it works now: [WeTrakr](wetrakr.md).
+
 ## Scope
 
 This stage connects the already-tested Journal parser, watched-history aggregate model and durable state to the live WeTrakr read API. It performs an initial account/profile-scoped bootstrap and persists a normalized remote history model. It deliberately does **not** mutate Origin's Library yet; metadata resolution and bounded Library application are a separate stage.

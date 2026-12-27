@@ -1,5 +1,7 @@
 # WeTrakr watched-history persistence stage
 
+> A note from one step of the work, kept as it was written. How it works now: [WeTrakr](wetrakr.md).
+
 Baseline: `6bac428` plus the committed synchronization foundation and the applied
 Journal core and watched-history model patches.
 

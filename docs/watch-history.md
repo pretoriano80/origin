@@ -1,6 +1,6 @@
 # Optional watch history
 
-Each profile can send new movie and episode completions to one account. Nothing is sent until you approve the device code. This integration is separate from the Trakt ratings key.
+Each profile can send new movie and episode completions to one account. Nothing is sent until you approve the device code. This integration is separate from the Trakt ratings key, and from [WeTrakr](wetrakr.md), which syncs both ways.
 
 ## Device setup
 

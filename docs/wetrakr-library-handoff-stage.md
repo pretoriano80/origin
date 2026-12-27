@@ -1,5 +1,7 @@
 # WeTrakr → Origin Library hand-off stage
 
+> A note from one step of the work, kept as it was written. How it works now: [WeTrakr](wetrakr.md).
+
 **Baseline:** `6bac428`
 **Dependencies:** `origin-wetrakr-audited-foundation.patch`, then `origin-wetrakr-planning-explicit-add-outbox.patch`
 **Status:** bounded inbound apply path connected for resolvable existing movie/series entries; not yet complete watched-history parity.

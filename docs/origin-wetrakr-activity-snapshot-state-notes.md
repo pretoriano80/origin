@@ -1,5 +1,7 @@
 # WeTrakr activity snapshot persistence
 
+> A note from one step of the work, kept as it was written. How it works now: [WeTrakr](wetrakr.md).
+
 ## Scope
 This patch adds durable persistence for the normalized `GET /sync/last_activities`
 snapshot in each existing WeTrakr account + Origin account/profile history scope.
