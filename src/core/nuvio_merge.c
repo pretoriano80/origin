@@ -398,7 +398,7 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds, Map *prevLocalIds) {
     if (!id || !*id)
       continue;
     cJSON *l = map_get(&c->items, id);
-    if (l && js_bool(l, "removed", 0) && !js_bool(l, "temp", 0) &&
+    if (l && js_bool(l, "removed", 0) && (!js_bool(l, "temp", 0) || js_bool(l, "_wetrakrUndone", 0)) &&
         map_get(prevLocalIds, id) && item_mtime(l) > last)
       continue; /* removed here since: stays removed (the push drops it) */
     if (!l)
@@ -406,6 +406,7 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds, Map *prevLocalIds) {
     if (js_bool(l, "removed", 1) || js_bool(l, "temp", 1)) {
       set_b(l, "removed", 0);
       set_b(l, "temp", 0);
+      cJSON_DeleteItemFromObjectCaseSensitive(l, "_wetrakrUndone");
       mark(c, l);
     }
     const char *k[3] = { "name", "poster", "background" };
@@ -496,8 +497,11 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds, Map *prevLocalIds) {
     /* until the row is gone there: a request that failed must not read as "saved on the phone" at the next sync */
     cJSON_AddItemToArray(o->libLocalIds, cJSON_CreateString(id));
   }
-  /* a library here much shorter than what came down is a fault on this side, never a user's few removals */
-  if (nr > 10 && n < nr / 2)
+  /* a library here much shorter than what came down is a fault on this side, never a user's few removals (an import
+     from WeTrakr taken back is many at once, and each says so) */
+  int undone = 0;
+  cJSON_ArrayForEach(it, in->lib) undone += js_bool(it, "removed", 1) && js_bool(it, "_wetrakrUndone", 0);
+  if (nr > 10 && n + undone < nr / 2)
     o->refusedShrink = 1;
   if (!in->libCapped && !o->refusedShrink) {
     o->nLib = cJSON_GetArraySize(rows);

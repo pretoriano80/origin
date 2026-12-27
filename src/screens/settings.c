@@ -553,7 +553,7 @@ static Setting searchS[2]; /* where the results come from (with two sources or m
 static Setting langS[2];
 /* (collections, TMDB key, remove it, the Nuvio key, Trakt, remove it, streaming server, the Usenet provider, remove it;
    then the Live TV playlists, and the rows that add one, fetch them again) */
-static Setting keyS[9 + 3 + 2 * IPTV_MAX_LISTS + 4]; /* (3: WeTrakr's) */
+static Setting keyS[9 + 5 + 2 * IPTV_MAX_LISTS + 4]; /* (5: WeTrakr's) */
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
 static Setting supS[9];
@@ -985,7 +985,10 @@ static int addon_opts(void) {
 }
 /* the user's own keys, added from the phone: TMDB (titles and descriptions in the app's language, its reviews) and
    Trakt (ratings, their spread, people's comments); Language points here */
-static int tmdbOn, traktOn, wetrakrOn;
+static int tmdbOn, traktOn, wetrakrOn, wetrakrImport; /* the last: what its import's rows were made for */
+static int wetrakr_import_rows(void) {
+  return !wetrakr_connected() ? 0 : 1 + lib_wetrakr_import_state(NULL) * 2 + (lib_wetrakr_imported() > 0);
+}
 static int lang_opts(void) {
   tmdbOn = tmdb_has_key();
   if (tmdb_builtin())
@@ -1232,6 +1235,7 @@ static int keys_opts(void) {
   if (traktOn && !trakt_builtin())
     set_act(&keyS[n++], "__traktOff", "Remove the Trakt id", "Ratings and comments from the other sources alone");
   wetrakrOn = wetrakr_connected();
+  wetrakrImport = wetrakr_import_rows();
   set_act(&keyS[n++], "__wetrakr", "WeTrakr",
           wetrakrOn              ? "Connected. OK to connect another account"
           : wetrakr_configured() ? "Connect your WeTrakr account"
@@ -1239,6 +1243,14 @@ static int keys_opts(void) {
   if (wetrakrOn) {
     set_act(&keyS[n++], "__wetrakrOff", "Disconnect WeTrakr", "Remove WeTrakr authorization from this device");
     set_act(&keyS[n++], "__wetrakrSync", "Sync WeTrakr now", "Sync watched history and Planning lists with WeTrakr");
+    int importing = lib_wetrakr_import_state(NULL);
+    set_act(&keyS[n++], "__wetrakrImport", "Import from WeTrakr",
+            importing == WETRAKR_IMPORT_ADDING    ? "Adding your titles to My List. OK to stop"
+            : importing == WETRAKR_IMPORT_UNDOING ? "Removing the imported titles. OK to stop"
+                                                  : "Add the titles you watched or started to My List");
+    if (!importing && lib_wetrakr_imported() > 0)
+      set_act(&keyS[n++], "__wetrakrUnimport", "Remove imported titles",
+              "Take them out of My List again. Your watched marks stay");
   }
   const char *server = store_get("lanStream", "");
   set_act(&keyS[n++], "__lanStream", "Streaming server",
@@ -2988,6 +3000,38 @@ static const char *debrid_drive_id(const char *key, const char *prefix) {
   size_t n = strlen(prefix);
   return !strncmp(key, prefix, n) && key[n] ? key + n : NULL;
 }
+static void wetrakr_import_yes(int yes, void *ud) {
+  (void)ud;
+  if (!yes)
+    return;
+  lib_wetrakr_import_start(WETRAKR_IMPORT_ADDING);
+  toast(T("Importing in the background\xe2\x80\xa6"), 2500, NULL);
+}
+static void wetrakr_import_undo(int yes, void *ud) {
+  (void)ud;
+  if (yes)
+    lib_wetrakr_import_start(WETRAKR_IMPORT_UNDOING);
+}
+static void wetrakr_import_ask(void) {
+  int done = 0;
+  if (lib_wetrakr_import_state(&done)) {
+    lib_wetrakr_import_start(WETRAKR_IMPORT_NONE);
+    toast(Tn("Import stopped. Titles done: {n}", done), 3000, NULL);
+    return;
+  }
+  int n = lib_wetrakr_import_count();
+  if (n < 0)
+    toast(T("WeTrakr is still syncing. Try again in a moment"), 3000, NULL);
+  else if (!n)
+    toast(T("Nothing to import: My List has it all"), 3000, NULL);
+  else {
+    char body[600];
+    snprintf(body, sizeof body, "%s %s", Tn("Titles to add to My List: {n}.", n),
+             T("They are the ones you watched or started on WeTrakr, and go to your account too. What you already have, "
+               "removed or dropped is left out."));
+    confirm_show(T("Import from WeTrakr"), body, T("Import"), T("Cancel"), wetrakr_import_yes, NULL);
+  }
+}
 static void on_debrid_off_confirmed(int yes, void *ud) {
   DebridConfirm *ask = ud;
   if (!yes || !ask || !ask->key[0] || !ask->driveId[0])
@@ -4365,6 +4409,16 @@ static int key(int k) {
         toast(T("Syncing…"), 2000, NULL);
         return 1;
       }
+      if (!strcmp(op->k, "__wetrakrImport")) {
+        wetrakr_import_ask();
+        return 1;
+      }
+      if (!strcmp(op->k, "__wetrakrUnimport")) {
+        confirm_show(T("Remove imported titles?"),
+                     T("They leave My List, here and in your account. What you watched and your place in it stay."),
+                     T("Remove"), T("Cancel"), wetrakr_import_undo, NULL);
+        return 1;
+      }
       if (!strcmp(op->k, "__traktOff")) {
         trakt_key_clear();
         relang();
@@ -4504,7 +4558,7 @@ static void tick(float dt) {
     play_layout();
     S.dirty = 1;
   } /* a drive came or went, or its switch moved */
-  if (wetrakr_connected() != wetrakrOn)
+  if (wetrakr_connected() != wetrakrOn || wetrakr_import_rows() != wetrakrImport)
     relang(); /* its card signed in, or its sign-in ended: the rows for it come and go */
   if (update_serial() != aboutSeen) {
     for (int i = 0; i < ncat; i++)

@@ -44,13 +44,43 @@ int wetrakr_local_watch_episodes(const cJSON *ids, const cJSON *eps, int on, con
 int debug_logs_on(void) {
   return 0;
 }
+static cJSON *at(const char *id) {
+  return cJSON_GetObjectItem(lib, id);
+}
+float app_idle(void) {
+  return 10;
+}
+static cJSON *tracking;
+const cJSON *wetrakr_tracking_list(void) {
+  return tracking;
+}
+int wetrakr_origin_scope(char *out, size_t cap) {
+  snprintf(out, cap, "stremio|u1");
+  return 1;
+}
+static int import_run(int *unnamed) { /* until it ends; how many ticks later */
+  int done = 0, full = 0;
+  static time_t now = 2000000000;
+  for (int i = 1; i < 200; i++, now++)
+    if (lib_wetrakr_import_tick(now, 0, &done, unnamed, &full)) {
+      assert(!full && !lib_wetrakr_import_state(NULL));
+      return done;
+    } else {
+      lib_history_names_tick(now, 0);
+      NetCb cb = pendCb; /* (no addon has the details) */
+      pendCb = NULL;
+      if (cb)
+        cb(404, NULL, 0, pendUd);
+    }
+  return -1;
+}
+static int marked(const char *id, const char *k) {
+  return cJSON_IsTrue(cJSON_GetObjectItem(at(id), k));
+}
 static int flushes;
 int store_flush(void) {
   flushes++;
   return 1;
-}
-static cJSON *at(const char *id) {
-  return cJSON_GetObjectItem(lib, id);
 }
 static double st(const char *id, const char *k) {
   const cJSON *v = cJSON_GetObjectItem(cJSON_GetObjectItem(at(id), "state"), k);
@@ -265,6 +295,95 @@ int main(void) {
   lib_toggle(&other);
   assert(planningOut == 1);
   cJSON_Delete(videos);
+
+  /* Import from WeTrakr. tt50: watched there; tt51: removed by hand once, then played; tt60: dropped there; tt61: saved
+     here as tmdb:61; tt62: no name to be had; tt63: played here alone, long finished */
+  static const char *const more[] = { "tt0000060", "tt0000061", "tt0000062", "tt0000063" };
+  for (int i = 0; i < 4; i++) {
+    cJSON *mids = cJSON_CreateObject();
+    cJSON_AddStringToObject(mids, "imdb", more[i]);
+    assert(lib_history_title_new("movie", more[i], mids, NULL, made, sizeof made) == 1);
+    cJSON_Delete(mids);
+    char u[300];
+    snprintf(u, sizeof u,
+             "[{\"_id\":\"%s\",\"type\":\"movie\",\"timesWatched\":1,\"play_ids\":[%s],\"unmappedPlays\":0,"
+             "\"lastWatched\":\"2023-05-0%dT00:00:00.000Z\"}]", more[i], i == 3 ? "" : "\"7\"", i + 1);
+    assert(apply(u) == 1);
+    if (i != 2) {
+      cJSON *n = cJSON_Parse("{\"name\":\"N\"}");
+      assert(lib_history_title_details(more[i], n));
+      cJSON_Delete(n);
+    }
+  }
+  cJSON_AddTrueToObject(at("tt0000051"), "_wetrakrTakenOut");
+  Item same61 = { .id = "tmdb:61", .type = "movie", .name = "N" };
+  lib_add(&same61);
+  cJSON_AddStringToObject(aliases, "movie_tmdb:61", "tt0000061");
+  lib_invalidate();
+  assert(lib_wetrakr_import_count() == -1); /* what was dropped is not known */
+  tracking = cJSON_Parse("[{\"type\":\"movie\",\"status\":\"dropped\",\"ids\":{\"imdb\":\"tt0000060\"}},"
+                         "{\"type\":\"movie\",\"status\":\"planning\",\"ids\":{\"imdb\":\"tt0000050\"}}]");
+  assert(lib_wetrakr_import_count() == 2 && !lib_has("tt0000050")); /* tt50 and the one without a name */
+  added = planningOut = 0;
+  int left = 0;
+  lib_wetrakr_import_start(WETRAKR_IMPORT_ADDING);
+  assert(lib_wetrakr_import_state(NULL) == WETRAKR_IMPORT_ADDING);
+  assert(import_run(&left) == 1 && left == 1);
+  assert(lib_has("tt0000050") && marked("tt0000050", "_wetrakrImported") && !marked("tt0000050", "temp"));
+  assert(!strcmp(cJSON_GetObjectItem(at("tt0000050"), "_ctime")->valuestring, "2024-02-01T00:00:00.000Z"));
+  assert(st("tt0000050", "timesWatched") == 2 && st("tt0000050", "timeOffset") == 600000);
+  assert(!lib_has("tt0000051") && !lib_has("tt0000060") && !lib_has("tt0000061") && !lib_has("tt0000062") &&
+         !lib_has("tt0000063"));
+  assert(!added && !pending("tt0000050")); /* nothing of it goes to Planning */
+  assert(lib_wetrakr_imported() == 1);
+  /* again: only the one without a name is left */
+  assert(lib_wetrakr_import_count() == 1);
+  /* taken back: kept for its history, as before */
+  lib_wetrakr_import_start(WETRAKR_IMPORT_UNDOING);
+  assert(import_run(&left) == 1 && !lib_wetrakr_imported());
+  assert(!lib_has("tt0000050") && marked("tt0000050", "temp") && !marked("tt0000050", "_wetrakrImported"));
+  assert(st("tt0000050", "timesWatched") == 2 && !planningOut && lib_has("tmdb:61"));
+  /* and in again; one removed by hand then stays out */
+  lib_wetrakr_import_start(WETRAKR_IMPORT_ADDING);
+  assert(import_run(&left) == 1 && lib_has("tt0000050"));
+  lib_toggle(&fifty);
+  assert(!lib_has("tt0000050"));
+  cJSON_ReplaceItemInObject(at("tt0000050"), "temp", cJSON_CreateTrue());
+  assert(lib_wetrakr_import_count() == 1);
+  lib_wetrakr_import_start(WETRAKR_IMPORT_UNDOING);
+  assert(import_run(&left) == 0);
+  /* Nuvio's list is read up to 6,000 titles: an import ends before that, with what fits */
+  acctKind = "nuvio";
+  cJSON_ReplaceItemInObject(at("tt0000050"), "_wetrakrTakenOut", cJSON_CreateFalse());
+  cJSON_AddItemToObject(lib, "tt0000064", cJSON_Duplicate(at("tt0000050"), 1));
+  cJSON_ReplaceItemInObject(at("tt0000064"), "_id", cJSON_CreateString("tt0000064"));
+  int saved = 0;
+  const cJSON *x;
+  cJSON_ArrayForEach(x, lib) saved += !cJSON_IsTrue(cJSON_GetObjectItem(x, "removed"));
+  cJSON *many = cJSON_CreateObject();
+  for (; saved < 5799; saved++) {
+    char k[20], b[120];
+    snprintf(k, sizeof k, "tt8%06d", saved);
+    snprintf(b, sizeof b, "{\"_id\":\"%s\",\"type\":\"movie\",\"name\":\"M\",\"removed\":false,\"temp\":false,\"state\":{}}", k);
+    cJSON_AddItemToObject(many, k, cJSON_Parse(b));
+  }
+  cJSON *last = lib->child->prev; /* (joined at once: one by one takes long) */
+  many->child->prev->next = NULL;
+  cJSON *end = many->child->prev;
+  last->next = many->child;
+  many->child->prev = last;
+  lib->child->prev = end;
+  many->child = NULL;
+  cJSON_Delete(many);
+  lib_invalidate();
+  assert(lib_wetrakr_import_count() == 3);
+  lib_wetrakr_import_start(WETRAKR_IMPORT_ADDING);
+  int full = 0, did = 0;
+  for (time_t now = 2100000000; !lib_wetrakr_import_tick(now, 0, &did, &left, &full); now++) assert(now < 2100000900);
+  assert(full && did == 1 && lib_has("tt0000050") && !lib_has("tt0000064"));
+  acctKind = NULL;
+  cJSON_Delete(tracking);
+  tracking = NULL;
   sb_account_moved();
   assert(syncs == 1);
   puts("wetrakr_lib ok");

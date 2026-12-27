@@ -1,9 +1,12 @@
 /* The library's side of WeTrakr (core/wetrakr.c): what is changed here noted for it (LibHooks), and what it knows
-   applied to the library: watched films and episodes, places in what is being watched, a title's status. Two marks are
-   kept on an item: "_wetrakrPlanningPending" (saved here, not yet in WeTrakr's Planning; never sent to an account) and
+   applied to the library: watched films and episodes, places in what is being watched, a title's status. The marks kept
+   on an item: "_wetrakrPlanningPending" (saved here, not yet in WeTrakr's Planning; never sent to an account) and
    its state's "wetrakrOwnership" (which plays came from WeTrakr and which were made here, so neither is counted
-   twice). Main thread only */
+   twice). And for the import at the end of this file: "_wetrakrImported" (it put the title in My List),
+   "_wetrakrTakenOut" (the viewer removed it: no import brings it back) and "_wetrakrUndone" (an import was taken back:
+   it is to leave Nuvio's list too). Main thread only */
 #include "core/stremio.h"
+#include "core/app.h"
 #include "core/debuglog.h"
 #include "core/json.h"
 #include "core/nuvio.h"
@@ -172,6 +175,14 @@ static cJSON *history_wetrakr_ids(const char *type, const char *id) {
 }
 
 /* ---- what changes here ---- */
+#define IMPORTED "_wetrakrImported" /* in My List by the import alone */
+#define TAKEN_OUT "_wetrakrTakenOut" /* removed by the viewer: an import leaves it out, whatever is played since */
+#define UNDONE "_wetrakrUndone" /* an import of it was taken back (nuvio_merge.c: many at once are meant) */
+static void mark_set(cJSON *l, const char *key, int on) {
+  cJSON_DeleteItemFromObjectCaseSensitive(l, key);
+  if (on)
+    cJSON_AddBoolToObject(l, key, 1);
+}
 static void pending_set(cJSON *l, int on) {
   cJSON_DeleteItemFromObjectCaseSensitive(l, PENDING);
   if (on)
@@ -180,6 +191,9 @@ static void pending_set(cJSON *l, int on) {
 static void on_added(const Item *it, cJSON *l) { /* saved by the viewer, not by an import */
   if (strcmp(it->type, "movie") && strcmp(it->type, "series"))
     return;
+  mark_set(l, IMPORTED, 0);
+  mark_set(l, TAKEN_OUT, 0);
+  mark_set(l, UNDONE, 0);
   pending_set(l, 1);
   wetrakr_library_changed();
 }
@@ -187,6 +201,8 @@ static void on_added(const Item *it, cJSON *l) { /* saved by the viewer, not by 
    place there */
 static void on_removed(const Item *it, cJSON *l) {
   pending_set(l, 0);
+  mark_set(l, IMPORTED, 0);
+  mark_set(l, TAKEN_OUT, 1);
   if (!wetrakr_connected() || lib_item_watched(it))
     return;
   cJSON *ids = history_wetrakr_ids(it->type, js_str(l, "_id", ""));
@@ -251,10 +267,18 @@ static void on_episodes(cJSON *l, const cJSON *videos, const int *before, const 
 }
 static void on_sending(cJSON *copy) { /* what goes to the account */
   pending_set(copy, 0);
+  mark_set(copy, IMPORTED, 0);
+  mark_set(copy, TAKEN_OUT, 0);
+  mark_set(copy, UNDONE, 0);
 }
 static void on_pulled(const cJSON *was, cJSON *now) { /* a newer copy of a title from the account */
   if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(was, PENDING)))
     pending_set(now, 1);
+  int out = js_bool(now, "removed", 0);
+  if (!out && js_bool(was, IMPORTED, 0))
+    mark_set(now, IMPORTED, 1);
+  if (out && js_bool(was, TAKEN_OUT, 0))
+    mark_set(now, TAKEN_OUT, 1);
 }
 static const LibHooks HOOKS = { on_added,   on_removed, on_movie, on_episodes, wetrakr_progress_changed,
                                 on_sending, on_pulled,  wetrakr_sync_request };
@@ -433,7 +457,8 @@ int lib_history_resolve_id(const char *remote_type, const cJSON *remote_ids,
    Kept as the app keeps what was played without being saved (lib_new_item: removed + temp): in no list of saved titles,
    but with its marks and its place wherever the title is shown, and sent to the account like the others. */
 static struct {
-  int at, waiting, unsaved, filled, wanted;
+  int at, waiting, unsaved, filled, wanted, fast;
+  unsigned walks; /* gone through to the end so many times */
   unsigned gen;
   time_t asked, next, saved;
   char type[16], id[128];
@@ -536,6 +561,7 @@ int lib_history_title_new(const char *type, const char *id, const cJSON *ids, co
    of the library; one without an answer waits for the next walk */
 #define NAMES_GAP_S 1
 #define NAMES_WAIT_S 25
+#define NAMES_WAIT_FAST_S 8 /* an import waits for them: one after another */
 #define NAMES_SAVE_S 60
 #define NAMES_AGAIN_S 21600
 static void names_save(time_t now) {
@@ -549,12 +575,13 @@ void lib_history_names_tick(time_t now, int busy) {
     memset(&names, 0, sizeof names);
     names.gen = sb_account_generation();
   }
+  names.fast = lib_wetrakr_import_state(NULL) == WETRAKR_IMPORT_ADDING;
   history_push_tick(now);
   if (names.waiting) {
     const cJSON *meta = sb_meta_cached(names.type, names.id);
-    if (!meta && now - names.asked < NAMES_WAIT_S && now >= names.asked) return;
+    if (!meta && now - names.asked < (names.fast ? NAMES_WAIT_FAST_S : NAMES_WAIT_S) && now >= names.asked) return;
     names.waiting = 0;
-    names.next = now + NAMES_GAP_S;
+    names.next = now + (names.fast ? 0 : NAMES_GAP_S);
     if (meta && lib_history_title_details(names.id, meta)) names.unsaved = names.filled = 1;
     if (now - names.saved >= NAMES_SAVE_S) names_save(now);
     return;
@@ -578,6 +605,7 @@ void lib_history_names_tick(time_t now, int busy) {
     return;
   }
   names.at = 0;
+  names.walks++;
   names.next = now + NAMES_AGAIN_S;
   names_save(now);
   if (names.filled) { names.filled = 0; lib_state_changed(); }
@@ -1057,3 +1085,265 @@ const char *lib_history_get_tracking_status(const char *origin_id) {
 }
 
 
+
+/* ---- Import from WeTrakr ----
+   The titles are here already, kept for their history (above): importing one makes it a saved title. What is left of an
+   import is seen on the titles themselves, so a restart only has to know that one was going on: the store's
+   "wetrakrImport", by account and profile: { mode, done, kept } */
+#define IMPORT_NODE "wetrakrImport"
+#define IMPORT_NUVIO_MAX 5800 /* past 6,000 titles Nuvio's list cannot be read whole, and is not kept in step any more */
+#define IMPORT_TELL_S 5       /* My List is made again at most so often while titles come in */
+#define IMPORT_STEP 24        /* titles looked at in a frame while the remote is in use */
+#define IMPORT_STEP_IDLE 96
+#define IDS_CAP 32768u
+typedef struct {
+  unsigned long long *id; /* hashes of the ids My List has, and of the other ones they go by; 0: free */
+  unsigned n;
+} IdSet;
+typedef struct {
+  IdSet saved, dropped;
+  int phase, at, savedCount, added, unnamed; /* added, unnamed: in this walk */
+} ImportWalk;
+static struct {
+  char scope[320];
+  unsigned gen, namesFrom;
+  int mode, done, kept, untold, namesAsked;
+  time_t told, next;
+  ImportWalk w;
+} imp;
+
+static unsigned long long id_hash(const char *type, const char *id) {
+  unsigned long long h = 1469598103934665603ull ^ (unsigned char)type[0];
+  for (h *= 1099511628211ull; *id; id++) h = (h ^ (unsigned char)*id) * 1099511628211ull;
+  return h ? h : 1;
+}
+static int ids_has(const IdSet *s, const char *type, const char *id) {
+  if (!s->id || !id || !*id) return 0;
+  unsigned long long h = id_hash(type, id);
+  for (unsigned i = (unsigned)h & (IDS_CAP - 1); s->id[i]; i = (i + 1) & (IDS_CAP - 1))
+    if (s->id[i] == h) return 1;
+  return 0;
+}
+static void ids_put(IdSet *s, const char *type, const char *id) {
+  if (!s->id || !id || !*id || s->n >= IDS_CAP / 2 || ids_has(s, type, id)) return;
+  unsigned long long h = id_hash(type, id);
+  unsigned i = (unsigned)h & (IDS_CAP - 1);
+  while (s->id[i]) i = (i + 1) & (IDS_CAP - 1);
+  s->id[i] = h;
+  s->n++;
+}
+static void walk_end(ImportWalk *w) {
+  free(w->saved.id);
+  free(w->dropped.id);
+  memset(w, 0, sizeof *w);
+}
+static int walk_begin(ImportWalk *w) {
+  const cJSON *list = wetrakr_tracking_list(), *e;
+  walk_end(w);
+  if (!list) return 0;
+  w->saved.id = calloc(IDS_CAP, sizeof *w->saved.id);
+  w->dropped.id = calloc(IDS_CAP, sizeof *w->dropped.id);
+  if (!w->saved.id || !w->dropped.id) { walk_end(w); return 0; }
+  cJSON_ArrayForEach(e, list) {
+    if (strcmp(js_str(e, "status", ""), "dropped")) continue;
+    const char *type = !strcmp(js_str(e, "type", ""), "movie") ? "movie" : "series";
+    const cJSON *ids = cJSON_GetObjectItemCaseSensitive(e, "ids");
+    char id[40];
+    ids_put(&w->dropped, type, js_str(ids, "imdb", ""));
+    double tmdb = js_num(ids, "tmdb", 0), tvdb = js_num(ids, "tvdb", 0);
+    snprintf(id, sizeof id, "tmdb:%.0f", tmdb);
+    if (tmdb > 0) ids_put(&w->dropped, type, id);
+    snprintf(id, sizeof id, "tvdb:%.0f", tvdb);
+    if (tvdb > 0) ids_put(&w->dropped, type, id);
+  }
+  return 1;
+}
+static int plays_at_wetrakr(const cJSON *state) {
+  const cJSON *e;
+  cJSON_ArrayForEach(e, cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership")) {
+    if (!cJSON_IsObject(e) || js_bool(e, "suppress_remote", 0)) continue; /* (unwatched here since) */
+    if (cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(e, "play_ids")) > 0 || js_num(e, "unmapped", 0) > 0) return 1;
+  }
+  return 0;
+}
+static int import_wants(const cJSON *l, const char *type) {
+  if (!js_bool(l, "removed", 0) || !js_bool(l, "temp", 0) || js_bool(l, TAKEN_OUT, 0) ||
+      (strcmp(type, "movie") && strcmp(type, "series"))) return 0;
+  const cJSON *state = cJSON_GetObjectItemCaseSensitive(l, "state");
+  return plays_at_wetrakr(state) || (js_num(state, "timeOffset", 0) > 0 && !lib_cw_dismissed(l));
+}
+/* Some titles further. 1: at the end. save: made part of My List, else only counted */
+static int walk_step(ImportWalk *w, int most, int save) {
+  const cJSON *lib = lib_all();
+  cJSON *l = lib ? lib->child : NULL;
+  for (int i = 0; l && i < w->at; i++) l = l->next;
+  for (; l && most > 0; l = l->next, w->at++, most--) {
+    const char *type = js_str(l, "type", ""), *id = js_str(l, "_id", "");
+    if (!*id) continue;
+    if (!w->phase) {
+      if (js_bool(l, "removed", 1)) continue;
+      w->savedCount++;
+      ids_put(&w->saved, type, id);
+      ids_put(&w->saved, type, id_alias_get(type, id));
+      continue;
+    }
+    if (!import_wants(l, type)) continue;
+    const char *other = id_alias_get(type, id);
+    if (ids_has(&w->saved, type, id) || ids_has(&w->saved, type, other) || ids_has(&w->dropped, type, id) ||
+        ids_has(&w->dropped, type, other)) continue;
+    int named = js_str(l, "name", "")[0] != 0;
+    if (save && !named) { w->unnamed++; continue; }
+    if (save && acct_is_nuvio() && w->savedCount >= IMPORT_NUVIO_MAX) return -1;
+    ids_put(&w->saved, type, id);
+    ids_put(&w->saved, type, other);
+    w->savedCount++;
+    w->added++;
+    if (!save) continue;
+    /* "Recently added" goes by when it was watched: hundreds at once would stand before what was saved by hand */
+    int64_t ms = 0;
+    char at[WETRAKR_SYNC_STAMP_CAP], now[40];
+    snprintf(at, sizeof at, "%s", js_str(cJSON_GetObjectItemCaseSensitive(l, "state"), "lastWatched", ""));
+    if (!wetrakr_sync_iso8601_to_ms(at, &ms) || ms < 31536000000ll) snprintf(at, sizeof at, "2000-01-01T00:00:00.000Z");
+    now_iso(now, sizeof now);
+    cJSON_DeleteItemFromObjectCaseSensitive(l, "_ctime");
+    cJSON_AddStringToObject(l, "_ctime", at);
+    cJSON_DeleteItemFromObjectCaseSensitive(l, "_mtime");
+    cJSON_AddStringToObject(l, "_mtime", now);
+    mark_set(l, "removed", 0);
+    cJSON_AddBoolToObject(l, "removed", 0);
+    mark_set(l, "temp", 0);
+    cJSON_AddBoolToObject(l, "temp", 0);
+    mark_set(l, UNDONE, 0);
+    mark_set(l, IMPORTED, 1);
+    history_push_note(id);
+  }
+  if (l) return 0;
+  w->at = 0;
+  return ++w->phase > 1;
+}
+static int undo_step(ImportWalk *w, int most) {
+  const cJSON *lib = lib_all();
+  cJSON *l = lib ? lib->child : NULL;
+  for (int i = 0; l && i < w->at; i++) l = l->next;
+  for (; l && most > 0; l = l->next, w->at++, most--) {
+    if (!js_bool(l, IMPORTED, 0)) continue;
+    mark_set(l, IMPORTED, 0);
+    if (js_bool(l, "removed", 0)) continue;
+    char now[40];
+    now_iso(now, sizeof now);
+    cJSON_DeleteItemFromObjectCaseSensitive(l, "_mtime");
+    cJSON_AddStringToObject(l, "_mtime", now);
+    mark_set(l, "removed", 1);
+    mark_set(l, "temp", 1);
+    mark_set(l, UNDONE, 1);
+    w->added++;
+    history_push_note(js_str(l, "_id", ""));
+  }
+  return !l;
+}
+static void import_load(void) { /* this account's and profile's */
+  char scope[sizeof imp.scope] = "";
+  if (imp.gen == sb_account_generation() && imp.scope[0]) return;
+  if (!wetrakr_origin_scope(scope, sizeof scope)) scope[0] = 0;
+  walk_end(&imp.w);
+  memset(&imp, 0, sizeof imp);
+  imp.gen = sb_account_generation();
+  snprintf(imp.scope, sizeof imp.scope, "%s", scope);
+  const cJSON *kept = scope[0] ? cJSON_GetObjectItemCaseSensitive(store_node(IMPORT_NODE), scope) : NULL;
+  imp.mode = (int)js_num(kept, "mode", 0);
+  imp.done = (int)js_num(kept, "done", 0);
+  imp.kept = (int)js_num(kept, "kept", 0);
+}
+static void import_keep(void) {
+  cJSON *all = store_branch(IMPORT_NODE, 0), *mine = cJSON_CreateObject();
+  if (!all || !mine || !imp.scope[0]) { cJSON_Delete(mine); return; }
+  cJSON_AddNumberToObject(mine, "mode", imp.mode);
+  cJSON_AddNumberToObject(mine, "done", imp.done);
+  cJSON_AddNumberToObject(mine, "kept", imp.kept);
+  cJSON_DeleteItemFromObjectCaseSensitive(all, imp.scope);
+  if (!cJSON_AddItemToObject(all, imp.scope, mine)) cJSON_Delete(mine);
+  store_touch_lazy();
+}
+static void import_tell(time_t now) {
+  if (!imp.untold) return;
+  imp.untold = 0;
+  imp.told = now;
+  import_keep();
+  lib_commit_lazy();
+}
+
+int lib_wetrakr_import_count(void) {
+  ImportWalk w = { 0 };
+  if (!walk_begin(&w)) return -1;
+  while (!walk_step(&w, 1 << 30, 0)) {}
+  int n = w.added;
+  walk_end(&w);
+  return n;
+}
+int lib_wetrakr_imported(void) {
+  import_load();
+  return imp.kept;
+}
+int lib_wetrakr_import_state(int *done) {
+  import_load();
+  if (done) *done = imp.done;
+  return imp.mode;
+}
+void lib_wetrakr_import_start(int mode) {
+  import_load();
+  if (!imp.scope[0]) return;
+  import_tell(time(NULL));
+  walk_end(&imp.w);
+  imp.mode = mode;
+  if (mode) imp.done = 0;
+  else lib_history_push_flush();
+  imp.namesAsked = 0;
+  imp.next = 0;
+  import_keep();
+}
+int lib_wetrakr_import_tick(time_t now, int busy, int *done, int *unnamed, int *full) {
+  import_load();
+  *done = *unnamed = *full = 0;
+  if (!imp.mode || busy || now < imp.next) return 0;
+  int end, before = imp.w.added, most = app_idle() < 3 ? IMPORT_STEP : IMPORT_STEP_IDLE;
+  if (imp.mode == WETRAKR_IMPORT_UNDOING) {
+    end = undo_step(&imp.w, most);
+    imp.kept -= imp.w.added - before;
+  } else {
+    if (!imp.w.saved.id && !walk_begin(&imp.w)) { imp.next = now + 2; return 0; }
+    before = imp.w.added;
+    end = walk_step(&imp.w, most, 1);
+    imp.kept += imp.w.added - before;
+  }
+  imp.done += imp.w.added - before;
+  imp.untold |= imp.w.added != before;
+  if (now - imp.told >= IMPORT_TELL_S || now < imp.told || end) import_tell(now);
+  if (!end) return 0;
+  if (imp.mode == WETRAKR_IMPORT_ADDING && end > 0) {
+    int left = imp.w.unnamed, added = imp.w.added;
+    walk_end(&imp.w);
+    /* Those without a name wait for it: the library is gone through once for the names, and what has none then is
+       left as it was, for another time */
+    if (left && !imp.namesAsked) {
+      imp.namesAsked = 1;
+      names.at = 0;
+      names.next = 0;
+      imp.namesFrom = names.walks;
+      imp.next = now + 2;
+      return 0;
+    }
+    if (added || (left && names.walks == imp.namesFrom)) {
+      imp.next = now + 2;
+      return 0;
+    }
+    *unnamed = left;
+  }
+  walk_end(&imp.w);
+  *done = imp.done;
+  *full = end < 0;
+  if (imp.kept < 0 || imp.mode == WETRAKR_IMPORT_UNDOING) imp.kept = 0;
+  imp.mode = WETRAKR_IMPORT_NONE;
+  import_keep();
+  lib_history_push_flush();
+  return 1;
+}

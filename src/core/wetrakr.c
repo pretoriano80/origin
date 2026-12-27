@@ -892,6 +892,12 @@ static void tracking_status_cache_invalidate(void) {
   trackingStatusTokenGeneration = 0;
 }
 
+const cJSON *wetrakr_tracking_list(void) {
+  char scope[WETRAKR_HISTORY_WORKER_SCOPE_CAP];
+  return trackingStatusCache && history_origin_identity(scope, sizeof scope) && !strcmp(scope, trackingStatusScope) &&
+         trackingStatusAccountGeneration == sb_account_generation() &&
+         trackingStatusTokenGeneration == tokenGeneration ? trackingStatusCache : NULL;
+}
 const char *wetrakr_tracking_status(const char *type, const cJSON *ids) {
   if (!type || !ids || !cJSON_IsObject(ids) || !trackingStatusCache) return NULL;
   char scope[WETRAKR_HISTORY_WORKER_SCOPE_CAP];
@@ -2622,6 +2628,8 @@ static int current_origin_scope(char *out, size_t cap) {
   return n > 0 && (size_t)n < cap;
 }
 
+int wetrakr_origin_scope(char *out, size_t cap) { return current_origin_scope(out, cap); }
+
 /* Build a per-account outbox path: data_dir/wetrakr.outbox.<sha256(origin)>.json.
  * The hash keeps the filename safe regardless of what the origin string contains. */
 static int outbox_path_for_origin(const char *origin, char *out, size_t cap) {
@@ -3209,6 +3217,21 @@ fail:
   fprintf(stderr, "[wetrakr-outbox] could not prepare outbound watched write; retained in queue\n");
 }
 
+static void import_tick(time_t now, int busy) {
+  int done = 0, unnamed = 0, full = 0, mode = lib_wetrakr_import_state(NULL);
+  if (!mode || !lib_wetrakr_import_tick(now, busy, &done, &unnamed, &full)) return;
+  SB_DEBUG_LOG("[wetrakr-import] %s titles=%d without-name=%d full=%d\n",
+               mode == WETRAKR_IMPORT_ADDING ? "added" : "taken back", done, unnamed, full);
+  if (mode == WETRAKR_IMPORT_UNDOING) toast(Tn("Removed from My List: {n}", done), 4000, NULL);
+  else if (full) toast(Tn("Added to My List: {n}. Nuvio\xe2\x80\x99s list has no room for more", done), 6000, NULL);
+  else if (unnamed) {
+    char n[16];
+    snprintf(n, sizeof n, "%d", unnamed);
+    char all[16];
+    snprintf(all, sizeof all, "%d", done);
+    toast(T2("Added to My List: {n}. Left out, with no details found: {left}", "n", all, "left", n), 6000, NULL);
+  } else toast(Tn("Added to My List: {n}", done), 4000, NULL);
+}
 void wetrakr_tick(void) {
   scrobble_tick();
   wetrakr_outbox_tick(time(NULL));
@@ -3263,8 +3286,9 @@ void wetrakr_tick(void) {
     planning_sync_start_mode(progress_only);
   }
   wetrakr_history_worker_tick(now);
-  lib_history_names_tick(now, historyApply.active || planningSync.active || app_away() ||
-                                  (player_open() && !player_paused()));
+  int busy = historyApply.active || planningSync.active || app_away() || (player_open() && !player_paused());
+  lib_history_names_tick(now, busy);
+  import_tick(now, busy || historyWorkerRunning);
   if (persistPending) {
     if (now < persistRetryAt) return;
     if (save_auth()) { persistPending = 0; persistRetryAt = 0; }

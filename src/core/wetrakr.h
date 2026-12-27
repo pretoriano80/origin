@@ -36,6 +36,19 @@ int lib_history_title_new(const char *type, const char *id, const cJSON *ids, co
                           size_t cap);
 int lib_history_title_details(const char *id, const cJSON *meta); /* the name and pictures of one without; 1: it has them now */
 void lib_history_names_tick(time_t now, int busy); /* asks for those still missing, one at a time, unless busy */
+/* "Import from WeTrakr": what was watched or begun there and is only kept for its history becomes part of My List. A few
+   titles at a time, going on after a restart; each with its name first, dated when it was watched. Not those dropped at
+   WeTrakr, removed by the viewer, or in My List under another id. Taken back, they are kept for their history again */
+enum { WETRAKR_IMPORT_NONE, WETRAKR_IMPORT_ADDING, WETRAKR_IMPORT_UNDOING };
+int lib_wetrakr_import_count(void); /* how many it would add; -1: what was dropped there is not known yet */
+int lib_wetrakr_imported(void); /* how many an import added, not taken back */
+int lib_wetrakr_import_state(int *done);
+void lib_wetrakr_import_start(int mode); /* WETRAKR_IMPORT_NONE stops it where it is */
+/* one step; 1: it has just ended, with how many were added (or taken back), left without a name, and whether Nuvio's
+   list is full */
+int lib_wetrakr_import_tick(time_t now, int busy, int *done, int *unnamed, int *full);
+const cJSON *wetrakr_tracking_list(void); /* [{type,ids,status}] of Planning and Dropped; NULL: not read yet */
+int wetrakr_origin_scope(char *out, size_t cap); /* the account and profile here, as text; 0: signed out */
 void lib_history_push_flush(void); /* what the history changed goes to the account now, not in half a minute */
 void wetrakr_tick(void); /* main thread, after net_pump(): refreshes expiring credentials */
 int wetrakr_configured(void);

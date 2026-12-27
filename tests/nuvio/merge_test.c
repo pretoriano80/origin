@@ -187,6 +187,38 @@ static void t_shrink_refused(void) {
   cJSON_Delete(e);
   cJSON_Delete(ids);
 }
+/* an import from WeTrakr taken back is many titles at once, and meant: they leave Nuvio, and do not come back from it */
+static void t_import_undone(void) {
+  cJSON *lib = cJSON_CreateObject(), *rl = cJSON_CreateArray(), *e = J("[]"), *ids = cJSON_CreateArray(),
+        *mine = cJSON_CreateArray();
+  for (int i = 0; i < 40; i++) {
+    char b[120];
+    snprintf(b, sizeof b, "{\"content_id\":\"tt%d\",\"content_type\":\"movie\",\"name\":\"x\"}", i);
+    cJSON_AddItemToArray(rl, J(b));
+    snprintf(b, sizeof b, "tt%d", i);
+    cJSON_AddItemToArray(ids, cJSON_CreateString(b));
+    cJSON_AddItemToArray(mine, cJSON_CreateString(b));
+    cJSON *it = item(b, "movie", i >= 5, i >= 5 ? NEW : OLD, OLD, 0, 0, "");
+    if (i >= 5) {
+      cJSON_ReplaceItemInObject(it, "temp", cJSON_CreateTrue());
+      cJSON_AddTrueToObject(it, "_wetrakrUndone");
+    }
+    cJSON_AddItemToObject(lib, b, it);
+  }
+  NmIn in = base(lib, rl, e, e);
+  in.prevIds = ids;
+  in.prevLocalIds = mine;
+  NmOut o;
+  nm_merge(&in, &o);
+  CHECK(!o.refusedShrink && o.nLibDel == 35, "an import taken back leaves Nuvio too");
+  CHECK(js_bool(cJSON_GetObjectItem(lib, "tt7"), "removed", 0), "and stays out of the library here");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(rl);
+  cJSON_Delete(e);
+  cJSON_Delete(ids);
+  cJSON_Delete(mine);
+}
 static void t_capped_no_push(void) {
   cJSON *lib = obj_with(item("tt9", "movie", 0, NEW, OLD, 0, 0, "")), *e = J("[]"), *ids = J("[\"tt9\"]");
   NmIn in = base(lib, e, e, e);
@@ -646,6 +678,7 @@ int main(void) {
   t_partial_pull();
   t_removed_on_phone();
   t_shrink_refused();
+  t_import_undone();
   t_capped_no_push();
   t_progress_down();
   t_progress_up();

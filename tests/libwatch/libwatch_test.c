@@ -15,7 +15,7 @@
 #include <sys/wait.h>
 
 static cJSON *lib, *dismissed, *kept, *aliases, *addons;
-static const char *cwUpcoming, *cwNext;
+static const char *cwUpcoming, *cwNext, *acctKind;
 static unsigned ticks;
 static int cwStale;
 static unsigned serial = 1;
@@ -70,6 +70,8 @@ unsigned net_post_json(const char *url, const char *json, NetCb cb, void *ud) {
   return 0;
 }
 const char *store_get(const char *key, const char *fallback) {
+  if (!strcmp(key, "acctKind") && acctKind)
+    return acctKind;
   if (!strcmp(key, "cwNext") && cwNext)
     return cwNext;
   return !strcmp(key, "cwUpcoming") && cwUpcoming ? cwUpcoming : fallback;

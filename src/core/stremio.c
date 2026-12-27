@@ -2743,6 +2743,11 @@ void lib_commit(void) {
   libWho++;
   store_set_node("lib", store_node("lib"));
 }
+void lib_commit_lazy(void) {
+  libVer++;
+  libWho++;
+  store_touch_lazy();
+}
 unsigned lib_version(void) {
   return libVer;
 }

@@ -296,6 +296,7 @@ void lib_set_progress(const char *id, const Item *it, const char *vid, double ti
                       int force);
 void lib_invalidate(void);
 void lib_commit(void); /* many items changed in place: one version bump, one save */
+void lib_commit_lazy(void); /* the same, on the disk within a minute: for many changes in a row */
 unsigned lib_version(void); /* bumps on every change: boards rebuild when it moves */
 
 /* ---- streams ---- */
