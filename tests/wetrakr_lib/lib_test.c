@@ -98,6 +98,15 @@ int main(void) {
   lib = cJSON_CreateObject();
   dismissed = cJSON_CreateObject();
   aliases = cJSON_CreateObject();
+
+  /* right after a start, before anything moved the library's version, the index is made all the same */
+  char first[64] = "";
+  cJSON *fids = cJSON_Parse("{\"imdb\":\"tt0000001\"}");
+  assert(lib_identity_version() == 0 && sb_account_generation() == 0);
+  assert(lib_history_resolve_id("movie", fids, first, sizeof first) == WETRAKR_RESOLVE_PENDING);
+  lib_history_resolver_tick();
+  assert(lib_history_resolve_id("movie", fids, first, sizeof first) == WETRAKR_RESOLVE_MISSING);
+  cJSON_Delete(fids);
   lib_invalidate();
 
   /* a build without WeTrakr: nothing is noted */
@@ -146,7 +155,7 @@ int main(void) {
   /* a batch with a title that is not in the library: none of it */
   assert(apply("[{\"_id\":\"tt0000001\",\"type\":\"movie\",\"timesWatched\":1,\"play_ids\":[\"13\"],"
                "\"unmappedPlays\":0,\"lastWatched\":\"\"},{\"_id\":\"tt0000009\",\"type\":\"movie\","
-               "\"timesWatched\":1,\"play_ids\":[\"14\"],\"unmappedPlays\":0,\"lastWatched\":\"\"}]") == -1);
+               "\"timesWatched\":1,\"play_ids\":[\"14\"],\"unmappedPlays\":0,\"lastWatched\":\"\"}]") == LIB_HISTORY_REFUSED);
   assert(st("tt0000001", "timesWatched") == 0);
 
   /* episodes: only those that changed are queued, and all seen takes the show out of Planning */
@@ -165,6 +174,13 @@ int main(void) {
   assert(episode_from(videos, "true", "[\"21\"]") == 1);
   assert(episode_from(videos, "false", "[]") == 1);
   assert(episode_from(videos, "true", "[\"22\"]") == 3);
+  /* an episode the addon does not list keeps nothing back */
+  const char *extra = "[{\"_id\":\"tt0000002\",\"type\":\"series\",\"lastWatched\":\"2026-01-03T00:00:00.000Z\","
+                      "\"episodes\":[{\"season\":9,\"episode\":9,\"watched\":true,\"play_ids\":[\"31\"],\"unmappedPlays\":0}]}]";
+  cJSON *eu = cJSON_Parse(extra);
+  cJSON_AddItemToObject(eu->child, "videos", cJSON_Duplicate(videos, 1));
+  assert(lib_history_apply_batch(eu) == 1);
+  cJSON_Delete(eu);
 
   /* places: a newer one is taken, an older one is not */
   assert(places_apply("[{\"_id\":\"tt0000003\",\"type\":\"movie\",\"video_id\":\"tt0000003\",\"position_ms\":600000,"

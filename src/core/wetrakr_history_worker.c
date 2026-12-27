@@ -6,7 +6,6 @@
 #include "core/wetrakr_journal.h"
 #include "core/wetrakr_sync_scope.h"
 #include "core/wetrakr_sync_state.h"
-#include "sha256.h"
 #include "cJSON.h"
 
 #include <ctype.h>
@@ -231,21 +230,10 @@ static int fetch_account_id(const HistoryTask *task, char account_id[128]) {
       http_clear(&response);
     }
   }
-  /* Fallback: derive an account id from the access token so the sync scope
-   * can still be computed even when the settings endpoint is unavailable. */
-  SHA256_CTX ctx;
-  unsigned char digest[SHA256_BLOCK_SIZE];
-  sha256_init(&ctx);
-  sha256_update(&ctx, (const unsigned char *)task->access_token, strlen(task->access_token));
-  sha256_final(&ctx, digest);
-  static const char hex[] = "0123456789abcdef";
-  for (size_t i = 0; i < sizeof digest; i++) {
-    account_id[i * 2] = hex[digest[i] >> 4];
-    account_id[i * 2 + 1] = hex[digest[i] & 15];
-  }
-  account_id[64] = 0;
-  memset(digest, 0, sizeof digest);
-  return 1;
+  /* No answer: the caller tries again later. A made-up id would be another account
+   * to the saved history and to the writes still queued for this one. */
+  account_id[0] = 0;
+  return 0;
 }
 
 static int save_state(WetrakrHistorySyncState *state, const char *path) {
@@ -618,6 +606,19 @@ static int run_incremental(const HistoryTask *task, WetrakrHistorySyncState *sta
   return 2;
 }
 
+/* The Journal no longer goes back to the saved checkpoint: as the API asks, the whole
+ * watched history is read again. It holds what the events still waiting for the Library
+ * said, so they go with the old state. */
+static int restart_expired(const char *path, size_t *journal_count, char *message, size_t message_cap) {
+  *journal_count = 0;
+  if (unlink(path) != 0 && errno != ENOENT) {
+    snprintf(message, message_cap, "Journal expired and the saved state could not be replaced");
+    return 0;
+  }
+  SB_DEBUG_LOG("[wetrakr-history] Journal expired; reading the whole watched history again\n");
+  return 1;
+}
+
 static int run_bootstrap(const HistoryTask *task, const char *scope,
                          char *message, size_t message_cap,
                          size_t *movie_count, size_t *episode_count, size_t *journal_count,
@@ -644,26 +645,13 @@ static int run_bootstrap(const HistoryTask *task, const char *scope,
       }
       int incremental = run_incremental(task, state, path, journal_count, playback_changed, message, message_cap);
       wetrakr_history_state_free(state);
+      if (incremental == -3 && attempt == 0 && restart_expired(path, journal_count, message, message_cap)) continue;
       return incremental;
     }
     int status = continue_bootstrap(task, state, path, journal_count);
     if (status == -3 && attempt == 0) {
-      /* Never discard a staged apply queue while rebuilding an expired Journal. */
-      if (wetrakr_history_apply_queue_count(state->apply_queue) != 0) {
-        wetrakr_history_state_free(state);
-        snprintf(message, message_cap, "Journal expired with pending Library events; preserving queue for reconciliation");
-        return 0;
-      }
-      /* The 30-day Journal retention expired while an interrupted bootstrap was
-       * parked. A fresh compact snapshot reflects current state and avoids guessing
-       * which old plays were removed. */
       wetrakr_history_state_free(state);
-      *journal_count = 0;
-      if (unlink(path) != 0 && errno != ENOENT) {
-        snprintf(message, message_cap, "Journal expired and stale bootstrap state could not be replaced");
-        return 0;
-      }
-      snprintf(message, message_cap, "Journal expired; restarting from a fresh watched-history snapshot");
+      if (!restart_expired(path, journal_count, message, message_cap)) return 0;
       continue;
     }
     if (status != 1) {

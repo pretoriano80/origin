@@ -63,4 +63,6 @@ cJSON *wetrakr_outbox_build_payload(const cJSON *item, int *is_remove, int *is_d
  * notFound/errored are empty. action is one of: add, drop, remove_planning,
  * remove_dropped, restore_to_planning, delete_play, unwatch. */
 int wetrakr_outbox_response_confirmed(const cJSON *reply, const char *action);
+/* A 2xx that names the item in notFound or errored: final, the same request gets it again. */
+int wetrakr_outbox_response_refused(const cJSON *reply);
 #endif

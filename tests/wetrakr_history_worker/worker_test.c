@@ -95,6 +95,7 @@ int net_pipe_sync(const char *url, const char *headers, int head,
   (void)headers; (void)head; (void)stallSec;
   calls++;
   if (strstr(url, "/account/settings")) {
+    if (scenario == 8) return 0;
     if (scenario == 5) wetrakr_history_worker_set_generation(99, 3);
     return send_response(hs, sink, ud, 200, "Content-Type: application/json", "{\"user\":{\"id\":42}}" );
   }
@@ -377,7 +378,8 @@ int main(void) {
   check(movie_page_calls == 2 && episode_calls == 1 && show_calls == 2,
         "incremental Journal cycle does not redownload compact history");
 
-  scenario = 7;
+  scenario = 7; /* the Journal never goes back far enough: asked once more after a fresh read, then left for later */
+  movie_page_calls = 0;
   activities_json = "{\"journal_visible_until\":\"2026-12-25T12:00:10.000Z\","
                     "\"movies\":{\"last_tracking_watched_at\":\"2026-12-25T12:00:10.000Z\"},"
                     "\"shows\":{},\"episodes\":{}}";
@@ -386,13 +388,22 @@ int main(void) {
   check(started == 1 && wait_worker(&result, message, sizeof message, returned_scope,
                                    &movies, &episodes, &journal),
         "start incremental worker with expired Journal");
-  check(result == WETRAKR_HISTORY_WORKER_JOURNAL_EXPIRED,
-        "Journal expiry is reported distinctly, not as cancellation");
-  state = NULL;
-  check(wetrakr_history_state_load_file(state_path, scope, &state) == 1 && state &&
-        wetrakr_history_apply_queue_count(state->apply_queue) >= 2,
-        "Journal expiry preserves the prior model and pending apply queue");
-  wetrakr_history_state_free(state);
+  check(result == WETRAKR_HISTORY_WORKER_FAILED && movie_page_calls == 2,
+        "an incremental check with an expired Journal reads the whole history again, once");
+  scenario = 0;
+  started = wetrakr_history_worker_start("client-test", "token-test", 7, 3,
+                                         "stremio", origin, dir);
+  check(started == 1 && wait_worker(&result, message, sizeof message, returned_scope,
+                                   &movies, &episodes, &journal) &&
+        result == WETRAKR_HISTORY_WORKER_BOOTSTRAPPED,
+        "the next run finishes the fresh history");
+  scenario = 8;
+  started = wetrakr_history_worker_start("client-test", "token-test", 7, 3,
+                                         "stremio", origin, dir);
+  check(started == 1 && wait_worker(&result, message, sizeof message, returned_scope,
+                                   &movies, &episodes, &journal) &&
+        result == WETRAKR_HISTORY_WORKER_FAILED && !returned_scope[0],
+        "no account answer: no made-up account, tried again later");
   scenario = 0;
 
   char dir2[] = "/tmp/wetrakr-history-resume-XXXXXX";

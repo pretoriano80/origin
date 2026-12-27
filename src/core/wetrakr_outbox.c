@@ -286,6 +286,9 @@ cJSON *wetrakr_outbox_build_payload(const cJSON *item, int *is_remove, int *is_d
 static int error_strings_match(const cJSON *v, const char *needle, int *seen) {
   if (!v) return 1;
   if (cJSON_IsString(v)) {
+    /* An errored row repeats what was sent (ids, status) beside its error text. */
+    if (v->string && strcmp(v->string, "error") && strcmp(v->string, "reason") &&
+        strcmp(v->string, "message")) return 1;
     if (!v->valuestring || !strcasestr(v->valuestring, needle)) return 0;
     *seen = 1;
     return 1;
@@ -295,6 +298,9 @@ static int error_strings_match(const cJSON *v, const char *needle, int *seen) {
     cJSON_ArrayForEach(child, v) if (!error_strings_match(child, needle, seen)) return 0;
   }
   return 1;
+}
+int wetrakr_outbox_response_refused(const cJSON *reply){
+  return cJSON_IsObject(reply)&&(has_positive(get(reply,"notFound"))||has_positive(get(reply,"errored")));
 }
 int wetrakr_outbox_response_confirmed(const cJSON *reply,const char *action){
   if(!cJSON_IsObject(reply)||has_positive(get(reply,"notFound")))return 0;

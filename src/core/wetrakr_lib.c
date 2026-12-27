@@ -331,7 +331,7 @@ static unsigned historyResolverBuildVersion;
 static unsigned historyResolverBuildAccountGeneration;
 static unsigned historyResolverFailureVersion;
 static unsigned historyResolverFailureAccountGeneration;
-static int historyResolverBuildFailed;
+static int historyResolverBuildFailed, historyResolverFailed; /* Failed: the Failure pair above is set (0, 0 is a real pair) */
 
 static int history_resolver_build_start(void) {
   WetrakrHistoryResolver *next = wetrakr_history_resolver_new_empty(10000u);
@@ -397,6 +397,7 @@ void lib_history_resolver_tick(void) {
     }
   }
   if (historyResolverBuildFailed) {
+    historyResolverFailed = 1;
     historyResolverFailureVersion = historyResolverBuildVersion;
     historyResolverFailureAccountGeneration = historyResolverBuildAccountGeneration;
     wetrakr_history_resolver_free(historyResolverBuilding);
@@ -421,7 +422,7 @@ int lib_history_resolve_id(const char *remote_type, const cJSON *remote_ids,
   if (!remote_type || !remote_ids || !origin_id || !origin_id_cap) return WETRAKR_RESOLVE_INVALID;
   if (!historyResolver || historyResolverVersion != lib_identity_version() ||
       historyResolverAccountGeneration != sb_account_generation()) {
-    if (!historyResolverBuilding &&
+    if (!historyResolverBuilding && historyResolverFailed &&
         historyResolverFailureVersion == lib_identity_version() &&
         historyResolverFailureAccountGeneration == sb_account_generation())
       return WETRAKR_RESOLVE_INVALID;
@@ -538,7 +539,7 @@ int lib_history_apply_batch(const cJSON *updates) {
             unmapped->valuedouble > 1000000 || unmapped->valuedouble != (double)(int)unmapped->valuedouble) {
           ok = 0; break;
         }
-        int found = 0, k = 0;
+        int k = 0;
         const cJSON *video;
         cJSON_ArrayForEach(video, videos) {
           const cJSON *vs = cJSON_GetObjectItemCaseSensitive(video, "season");
@@ -559,11 +560,11 @@ int lib_history_apply_batch(const cJSON *updates) {
               ok = 0; break;
             }
             prepared[i].flags[k] = merged_watched;
-            found = 1;
           }
           k++;
         }
-        if (!ok || !found) { ok = 0; break; }
+        /* An episode the addon does not list has no mark here: the others are not kept waiting for it. */
+        if (!ok) break;
       }
     }
     const char *effective_local_last_watched =
@@ -578,7 +579,7 @@ int lib_history_apply_batch(const cJSON *updates) {
       free(prepared[i].flags);
       cJSON_Delete(prepared[i].ownership_root);
     }
-    free(prepared); cJSON_Delete(changed); return -1;
+    free(prepared); cJSON_Delete(changed); return LIB_HISTORY_REFUSED;
   }
 
   /* All targets are now known. Apply without touching resume position/duration/video_id. */

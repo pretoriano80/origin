@@ -13,8 +13,10 @@ void wetrakr_init(void); /* after store_init() and net_init() */
 void wetrakr_lib_init(void); /* core/wetrakr_lib.c: the library tells WeTrakr what changes in it (by wetrakr_init) */
 /* explicit additions WeTrakr confirmed ([{id,type}]): no longer waiting to be sent. How many; 0: none, nothing changed */
 int lib_wetrakr_planning_pending_clear(const cJSON *entries);
-/* watched films and episodes applied to titles in the library, all of them or none: how many, -1 when one is unknown or
-   not valid. Of an episode only the mark is changed, never the place in it */
+/* watched films and episodes applied to titles in the library, all of them or none: how many; LIB_HISTORY_REFUSED when
+   one is unknown or not valid (nothing changed, and the same rows are refused again); -1 when they could not be kept.
+   Of an episode only the mark is changed, never the place in it; one its addon does not list is passed over */
+#define LIB_HISTORY_REFUSED (-2)
 int lib_history_apply_batch(const cJSON *updates);
 /* places from WeTrakr's Playing list ({_id,type,video_id,position_ms,duration_ms,lastWatched}), only those newer than
    the library's: how many, -1 when one is not valid or it could not be saved */

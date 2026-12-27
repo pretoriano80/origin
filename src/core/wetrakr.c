@@ -113,14 +113,14 @@ typedef struct {
   int progressMetaReady, progressMetaFailed;
   cJSON *progressBatch, *progressUpload;
   cJSON *progressUploadMovies, *progressUploadShows, *progressExportWalk;
-  int progressExportScanning, progressUploadWaiting;
+  int progressExportScanning, progressUploadWaiting, progressUploadDeferred;
   size_t progressUploadCount, progressUploadSent, progressImported, progressSkipped, progressUploadRejected;
   int progressMetaWarmCount;
   /* Playing items found remotely but missing from the local library. Queued here
    * during progress import so they can be added to the library before their
    * resume position is applied (fresh Origin accounts). */
   cJSON *progressMissingItems;
-  int progressMissingWaiting, progressMissingIndex;
+  int progressMissingActive, progressMissingWaiting, progressMissingIndex;
   unsigned progressMissingRequestToken;
   int progressMissingDone;
 } WetrakrPlanningSync;
@@ -180,11 +180,9 @@ static int planning_sync_current(void) {
 
 static void planning_log_origin_identity(const char *event) {
   const char *origin = acct_is_nuvio() ? "nuvio" : "stremio";
-  const char *email = sb_user_email();
   const char *identity = sb_user_id();
-  SB_DEBUG_LOG("[wetrakr-sync] %s origin=%s account=%s identity=%s\n", event ? event : "Origin identity",
-               origin, email && *email ? email : "(unknown)",
-               identity && *identity ? identity : "(unavailable)");
+  SB_DEBUG_LOG("[wetrakr-sync] %s origin=%s identity=%s\n", event ? event : "Origin identity",
+               origin, identity && *identity ? identity : "(unavailable)");
 }
 
 static void headers(char *out, size_t cap, const char *bearer) {
@@ -282,6 +280,7 @@ static void clear_auth(void) {
   cJSON_Delete(planningSync.progressUpload);
   cJSON_Delete(planningSync.progressUploadMovies);
   cJSON_Delete(planningSync.progressUploadShows);
+  cJSON_Delete(planningSync.progressMissingItems);
   memset(&planningSync, 0, sizeof planningSync);
   planningSyncNextAt = 0;
   planningSyncRequestedAt = 0;
@@ -802,11 +801,11 @@ static void planning_sync_finish(int ok) {
   cJSON_Delete(planningSync.progressMissingItems);
   time_t now = time(NULL);
   if (planningSync.progressOnly) {
-    planningSyncProgressRetryAt = ok ? 0 : now + 300;
+    planningSyncProgressRetryAt = !ok ? now + 300 : planningSync.progressUploadDeferred ? now + 60 : 0;
     if (!planningSyncNextAt) planningSyncNextAt = now + 1800;
   } else {
     planningSyncNextAt = now + (ok ? 1800 : 300);
-    planningSyncProgressRetryAt = 0;
+    planningSyncProgressRetryAt = ok && planningSync.progressUploadDeferred ? now + 60 : 0;
   }
   memset(&planningSync, 0, sizeof planningSync);
 }
@@ -1151,12 +1150,14 @@ static void planning_export_answer(int status, const unsigned char *body, size_t
   /* The public Tracking Update response reports per-list added/existing counts.
    * The local marker ledger must also exactly match the submitted payload: a
    * stale/re-entered stage must never clear markers for an unsubmitted item. */
-  int fully_confirmed = queuedEntries == expectedEntries &&
-                        !missingMovies && !missingShows && !errorMovies && !errorShows &&
-                        confirmedMovies == expectedMovies && confirmedShows == expectedShows;
-  int cleared = fully_confirmed ? lib_wetrakr_planning_pending_clear(planningSync.exportQueuedEntries) : 0;
-  if (fully_confirmed && cleared != expectedMovies + expectedShows) fully_confirmed = 0;
-  if (fully_confirmed && cleared == 128) {
+  int answered = cJSON_IsObject(reply);
+  /* A title WeTrakr does not know, or will not take, is answered for good: the
+   * same request gets the same answer, so its marker goes as an added one's does. */
+  int accounted = answered && queuedEntries == expectedEntries &&
+                  confirmedMovies + missingMovies + errorMovies >= expectedMovies &&
+                  confirmedShows + missingShows + errorShows >= expectedShows;
+  int cleared = accounted ? lib_wetrakr_planning_pending_clear(planningSync.exportQueuedEntries) : 0;
+  if (accounted && cleared == 128) {
     planningSyncFullRequested = 1;
     planningSyncProgressOnlyRequested = 0;
     planningSyncRequestedAt = time(NULL) + 3;
@@ -1165,7 +1166,8 @@ static void planning_export_answer(int status, const unsigned char *body, size_t
           status, missingMovies, missingShows, errorMovies, errorShows,
           confirmedMovies, confirmedShows, cleared);
   net_json_free(reply);
-  planning_sync_finish(fully_confirmed || (expectedEntries == 0 && queuedEntries == 0));
+  /* Markers still kept are sent with the next ordinary pass: the lists were read. */
+  planning_sync_finish(answered);
 }
 static void planning_export_submit(void) {
   if (!planningSync.exportQueued) {
@@ -1534,7 +1536,7 @@ static void planning_progress_start_export(void) {
 
 static void planning_progress_tick(void) {
   if (!planning_sync_current() || !planningSync.progressImporting || planningSync.progressWaiting ||
-      (planningSync.progressMissingItems && !planningSync.progressMissingDone)) return;
+      planningSync.progressMissingActive) return;
   /* Never replace a live local player's resume point. A paused player is safe:
    * the remote timestamp comparison still decides which saved position wins. */
   if (player_open() && !player_paused()) {
@@ -1579,7 +1581,7 @@ static void planning_progress_tick(void) {
         planningSync.progressMissingIndex = 0;
         planningSync.progressMissingWaiting = 0;
         planningSync.progressMissingRequestToken = 0;
-        planning_progress_import_missing_tick();
+        planningSync.progressMissingActive = 1;
         return;
       }
       planning_progress_start_export();
@@ -1599,23 +1601,23 @@ static void planning_progress_tick(void) {
       planningSync.progressIndex--;
       return;
     }
-    if (resolved != WETRAKR_RESOLVE_FOUND) {
-      planningSync.progressSkipped++;
-      continue;
-    }
     /* The remote Playing title is known to WeTrakr but not yet in the local
      * Library. Queue it for import so its resume position can be applied once
-     * the title exists locally (fresh Origin accounts). */
-    if (!lib_has(origin_id)) {
+     * the title exists locally (fresh Origin accounts). One the viewer removed
+     * here has a record still, and is not brought back. */
+    if (resolved == WETRAKR_RESOLVE_MISSING && !planningSync.progressMissingDone &&
+        planning_entry_id(episode ? cJSON_GetObjectItemCaseSensitive(row, "show") : row,
+                          origin_id, sizeof origin_id) && !lib_get(origin_id)) {
       cJSON *missing = cJSON_CreateObject();
       if (missing &&
           cJSON_AddStringToObject(missing, "_id", origin_id) &&
           cJSON_AddStringToObject(missing, "type", episode ? "series" : "movie") &&
-          cJSON_AddItemToArray(planningSync.progressMissingItems, missing)) {
-        planningSync.progressMissingDone = 0;
+          cJSON_AddItemToArray(planningSync.progressMissingItems, missing))
         missing = NULL;
-      }
       cJSON_Delete(missing);
+      continue; /* (counted when the rows are walked again) */
+    }
+    if (resolved != WETRAKR_RESOLVE_FOUND) {
       planningSync.progressSkipped++;
       continue;
     }
@@ -1680,17 +1682,20 @@ static void progress_missing_meta_answer(cJSON *meta, void *ud) {
  * metadata resolution per tick, bounded by the main-loop budget. When complete,
  * sets progressMissingDone so the progress import pass can run again and apply
  * resume positions to the newly imported titles. */
+static void progress_missing_done(void) {
+  planningSync.progressMissingDone = 1;
+  planningSync.progressMissingActive = 0;
+  cJSON_Delete(planningSync.progressMissingItems);
+  planningSync.progressMissingItems = NULL;
+  /* The Playing rows are walked once more, for the titles just added. */
+  planningSync.progressTarget = 0;
+  planningSync.progressIndex = 0;
+}
 static void planning_progress_import_missing_tick(void) {
-  if (!planning_sync_current() || !planningSync.progressMissingItems) return;
+  if (!planning_sync_current() || !planningSync.progressMissingActive) return;
   int count = cJSON_GetArraySize(planningSync.progressMissingItems);
   if (planningSync.progressMissingIndex >= count) {
-    planningSync.progressMissingDone = 1;
-    planningSync.progressMissingItems = NULL;
-    /* Re-run progress import so resume positions are applied to the titles just
-     * imported. Reset to the first Playing target. */
-    planningSync.progressTarget = 0;
-    planningSync.progressIndex = 0;
-    planningSync.progressImporting = 1;
+    progress_missing_done();
     return;
   }
   if (planningSync.progressMissingWaiting) return;
@@ -1699,11 +1704,7 @@ static void planning_progress_import_missing_tick(void) {
   while (budget-- > 0) {
     if (wetrakr_tick_expired(deadline)) return;
     if (planningSync.progressMissingIndex >= count) {
-      planningSync.progressMissingDone = 1;
-      planningSync.progressMissingItems = NULL;
-      planningSync.progressTarget = 0;
-      planningSync.progressIndex = 0;
-      planningSync.progressImporting = 1;
+      progress_missing_done();
       return;
     }
     cJSON *entry = cJSON_GetArrayItem(planningSync.progressMissingItems,
@@ -1775,8 +1776,8 @@ static int progress_remote_blocks_upload(const cJSON *meta, int episode, int sea
       playback = cJSON_GetObjectItemCaseSensitive(row, "playback");
       if (!strcmp(js_str(playback, "status", ""), "playing")) return 1;
       const char *remote_at = js_str(playback, "tracked_at", "");
-      int newer = wetrakr_progress_remote_is_newer(remote_at, local_at);
-      return newer != 1; /* malformed or equal/newer remote data is never overwritten */
+      int local_newer = wetrakr_progress_remote_is_newer(local_at, remote_at);
+      return local_newer != 1; /* malformed or equal/newer remote data is never overwritten */
     }
     return 0;
   }
@@ -1923,8 +1924,11 @@ static void planning_progress_upload_submit(void) {
   planningSync.progressExportScanning = 0;
   if (!planningSync.progressUploadCount) { planning_progress_after_uploads(); return; }
   if (!outboxScopeReady || !activeOutboxScope[0]) {
+    /* The history worker finds the account out, and waits for this pass: the pass goes on without
+     * the upload, and only the places are asked for again. */
     fprintf(stderr, "[wetrakr-progress] upload deferred until WeTrakr account scope is known\n");
-    planning_sync_finish(0); return;
+    planningSync.progressUploadDeferred = 1;
+    planning_progress_after_uploads(); return;
   }
   if (player_open() && !player_paused()) {
     fprintf(stderr, "[wetrakr-progress] upload deferred while local playback is active\n");
@@ -2315,6 +2319,20 @@ static int history_apply_batch_now(time_t now) {
   update_count = cJSON_GetArraySize(updates);
   if (update_count > 0) {
     int applied = lib_history_apply_batch(updates);
+    if (applied == LIB_HISTORY_REFUSED) {
+      /* One title's row the library cannot take: the others go in one by one, and
+       * the rest of the history is not kept waiting for it. */
+      SB_DEBUG_LOG("[wetrakr-history] manifest page has a title the Library cannot take; applying one by one\n");
+      historyApply.allResolved = 0;
+      applied = update_count;
+      for (cJSON *u; (u = cJSON_DetachItemFromArray(updates, 0));) {
+        cJSON *one = cJSON_CreateArray();
+        if (!one || !cJSON_AddItemToArray(one, u)) { cJSON_Delete(u); cJSON_Delete(one); applied = -1; break; }
+        int r = update_count > 1 ? lib_history_apply_batch(one) : LIB_HISTORY_REFUSED;
+        cJSON_Delete(one);
+        if (r != 1 && r != LIB_HISTORY_REFUSED) { applied = -1; break; }
+      }
+    }
     cJSON_Delete(updates);
     if (applied != update_count) {
       history_apply_fail(now, "provider Library persistence did not confirm the complete batch");
@@ -2516,8 +2534,7 @@ static void wetrakr_history_worker_tick(time_t now) {
     historyWorkerRunning = 1;
     historySyncRequestedAt = 0;
     historySyncNextAt = now + 300;
-    SB_DEBUG_LOG("[wetrakr-history] background watched-history bootstrap started origin=%s account=%s\n",
-                 originKind, sb_user_email() && *sb_user_email() ? sb_user_email() : "(unknown)");
+    SB_DEBUG_LOG("[wetrakr-history] background watched-history bootstrap started origin=%s\n", originKind);
   } else if (started == 0) {
     historySyncNextAt = now + 60;
     SB_DEBUG_LOG("[wetrakr-history] background worker is already running\n");
@@ -2984,10 +3001,14 @@ static void outbox_answer(int status, const unsigned char *body, size_t len,
   int confirmed = item && reply && wetrakr_outbox_response_confirmed(reply, action);
   /* DELETE /sync/tracklogs/{id} 404: play already gone, desired state holds. */
   if (!confirmed && is_delete_play && status == 404 && item) confirmed = 1;
-  if (confirmed && wetrakr_outbox_ack(outbox, outboxInFlightKey) && outbox_save_async()) {
+  /* Refused for good (a title WeTrakr does not know, or a change it will not make):
+   * sent again it gets the same answer, and everything queued after it would wait. */
+  int refused = item && !confirmed && wetrakr_outbox_response_refused(reply);
+  if ((confirmed || refused) && wetrakr_outbox_ack(outbox, outboxInFlightKey) && outbox_save_async()) {
     outboxRetryDelay = 5;
     outboxRetryAt = 0;
-    fprintf(stderr, "[wetrakr-outbox] confirmed and durably acknowledged key=%s\n", outboxInFlightKey);
+    fprintf(stderr, refused ? "[wetrakr-outbox] refused by WeTrakr, dropped key=%s\n"
+                            : "[wetrakr-outbox] confirmed and durably acknowledged key=%s\n", outboxInFlightKey);
     if (!strcmp(action, "drop") || !strcmp(action, "restore_to_planning") ||
         !strcmp(action, "remove_planning") || !strcmp(action, "remove_dropped")) {
       tracking_status_cache_invalidate();
@@ -3001,7 +3022,7 @@ static void outbox_answer(int status, const unsigned char *body, size_t len,
     else if (!strcmp(action, "restore_to_planning")) new_status = "planning";
     /* remove_planning / remove_dropped clear the local tracking label; the next
      * WeTrakr fetch will restore the correct status if the title is in another list. */
-    if (item) {
+    if (item && confirmed) {
       char origin_id[128] = "";
       int resolved = lib_history_resolve_id(js_str(item, "type", ""),
           cJSON_GetObjectItemCaseSensitive(item, "ids"), origin_id, sizeof origin_id);
@@ -3048,6 +3069,7 @@ static void wetrakr_outbox_tick(time_t now) {
    * persisted outbound events hostage. Bootstrap still gates delivery because
    * it establishes the active scope and durable outbox binding. */
   if (!wetrakr_connected() || !outboxScopeReady || outboxRequest || now < outboxRetryAt ||
+      planningSync.exporting || planningSync.progressUploadWaiting || /* (WeTrakr takes two writes at once) */
       historyWorkerRunning || refreshRequest) return;
   char origin[256];
   if (!outboxScopeReady || !current_origin_scope(origin, sizeof origin) ||
@@ -3085,12 +3107,13 @@ static void wetrakr_outbox_tick(time_t now) {
   outboxInFlightTokenGeneration = tokenGeneration;
   outboxInFlightAccountGeneration = sb_account_generation();
   unsigned req = 0;
+  outboxRequest = 1; /* one write at a time: the item stays the first until its answer */
   if (is_delete_play) {
     const char *play_id = js_str(cJSON_GetObjectItemCaseSensitive(item, "ids"), "play_id", "");
-    if (!play_id[0]) { cJSON_Delete(bodyRoot); cJSON_Delete(item); goto fail; }
+    if (!play_id[0]) goto fail;
     char url[256];
     if (snprintf(url, sizeof url, "%s/sync/tracklogs/%s", WETRAKR_API, play_id) >= (int)sizeof url) {
-      cJSON_Delete(bodyRoot); cJSON_Delete(item); goto fail;
+      goto fail;
     }
     req = net_send("DELETE", url, h, NULL, 0, 20000, outbox_delete_answer, NULL);
     cJSON_Delete(bodyRoot); cJSON_Delete(item);
@@ -3100,7 +3123,7 @@ static void wetrakr_outbox_tick(time_t now) {
                        (is_remove ? "/sync/tracking/remove" : "/sync/tracking");
     char url[256];
     if (snprintf(url, sizeof url, "%s%s", WETRAKR_API, path) >= (int)sizeof url) {
-      free(body); cJSON_Delete(bodyRoot); cJSON_Delete(item); goto fail;
+      free(body); goto fail;
     }
     req = net_post_hdr_ex(url, body, "application/json", h, 20000, outbox_answer, NULL);
     memset(body, 0, strlen(body)); free(body);
@@ -3109,6 +3132,9 @@ static void wetrakr_outbox_tick(time_t now) {
   if (!req) { outboxRequest = 0; outboxRetryAt = now + outboxRetryDelay; }
   return;
 fail:
+  cJSON_Delete(bodyRoot);
+  cJSON_Delete(item);
+  outboxRequest = 0;
   outboxRetryAt = now + 300;
   fprintf(stderr, "[wetrakr-outbox] could not prepare outbound watched write; retained in queue\n");
 }
@@ -3149,7 +3175,7 @@ void wetrakr_tick(void) {
     planning_import_tick();
   if (planningSync.active && planningSync.progressImporting)
     planning_progress_tick();
-  if (planningSync.active && planningSync.progressMissingItems && !planningSync.progressMissingDone)
+  if (planningSync.active && planningSync.progressMissingActive)
     planning_progress_import_missing_tick();
   if (planningSync.active && planningSync.progressExportScanning)
     planning_progress_export_tick();

@@ -175,6 +175,15 @@ static void test_unwatch_undoes_latest_play(void) {
   assert(wetrakr_outbox_response_confirmed(removed,"unwatch"));
   cJSON *nothing=parse("{\"errored\":{\"movies\":[{\"reason\":\"nothing to remove\"}]}}");
   assert(wetrakr_outbox_response_confirmed(nothing,"unwatch"));
+  /* the documented row: the error beside what was sent */
+  cJSON *documented=parse("{\"notFound\":{\"movies\":[]},\"errored\":{\"movies\":[{\"ids\":{\"tmdb\":603},\"status\":\"watched\",\"error\":\"Nothing to remove\"}]}}");
+  assert(wetrakr_outbox_response_confirmed(documented,"unwatch"));
+  assert(!wetrakr_outbox_response_confirmed(documented,"add")&&wetrakr_outbox_response_refused(documented));
+  cJSON *unknown=parse("{\"added\":{\"total\":0},\"notFound\":{\"movies\":[{\"ids\":{\"imdb\":\"tt1\"},\"status\":\"watched\"}]}}");
+  assert(!wetrakr_outbox_response_confirmed(unknown,"add")&&wetrakr_outbox_response_refused(unknown));
+  cJSON *empty=parse("{\"added\":{\"total\":0},\"notFound\":{\"movies\":[]}}");
+  assert(!wetrakr_outbox_response_refused(empty)&&!wetrakr_outbox_response_refused(removed)&&!wetrakr_outbox_response_refused(NULL));
+  cJSON_Delete(documented); cJSON_Delete(unknown); cJSON_Delete(empty);
   cJSON_Delete(removed); cJSON_Delete(nothing); cJSON_Delete(body); cJSON_Delete(item);
   assert(wetrakr_outbox_ack(o,key));
   cJSON *eps=parse("[{\"season\":1,\"episode\":2},{\"season\":1,\"episode\":3}]");
