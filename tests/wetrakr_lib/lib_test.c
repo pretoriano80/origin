@@ -151,7 +151,7 @@ int main(void) {
 
   /* the viewer's own addition waits for Planning; one that came from WeTrakr does not */
   lib_toggle(&film);
-  assert(pending("tt0000001") && added == 1);
+  assert(pending("tt0000001") && lib_wetrakr_planning_wanted(at("tt0000001")) && added == 1);
   lib_add(&show);
   assert(at("tt0000002") && !pending("tt0000002") && added == 1);
 
@@ -188,17 +188,24 @@ int main(void) {
                "\"timesWatched\":1,\"play_ids\":[\"14\"],\"unmappedPlays\":0,\"lastWatched\":\"\"}]") == LIB_HISTORY_REFUSED);
   assert(st("tt0000001", "timesWatched") == 0);
 
-  /* episodes: only those that changed are queued, and all seen takes the show out of Planning */
+  /* episodes: only those that changed are queued. A show with one seen is never sent to Planning, which would take it
+     out of WeTrakr's Watching or Waiting; with every one taken back it is planned again */
   connected = 1;
   cJSON *videos = cJSON_Parse("[{\"id\":\"tt0000002:1:1\",\"season\":1,\"episode\":1},"
                               "{\"id\":\"tt0000002:1:2\",\"season\":1,\"episode\":2}]");
   const char *both[] = { "tt0000002:1:1", "tt0000002:1:2" };
   lib_set_eps_watched(at("tt0000002"), videos, both, 1, 1);
-  assert(!strcmp(watched, "tt0000002 1 1 [{\"season\":1,\"episode\":1}]") && pending("tt0000002"));
+  assert(!strcmp(watched, "tt0000002 1 1 [{\"season\":1,\"episode\":1}]") && !pending("tt0000002"));
+  cJSON_AddTrueToObject(at("tt0000002"), "_wetrakrPlanningPending"); /* a mark an older build left, or saved since */
+  assert(!lib_wetrakr_planning_wanted(at("tt0000002")));
   lib_set_eps_watched(at("tt0000002"), videos, both, 2, 1);
   assert(!strcmp(watched, "tt0000002 1 1 [{\"season\":1,\"episode\":2}]") && !pending("tt0000002"));
   lib_set_eps_watched(at("tt0000002"), videos, both + 1, 1, 0);
-  assert(!strcmp(watched, "tt0000002 0 0 [{\"season\":1,\"episode\":2}]") && pending("tt0000002"));
+  assert(!strcmp(watched, "tt0000002 0 0 [{\"season\":1,\"episode\":2}]") && !pending("tt0000002"));
+  cJSON *mine = cJSON_Duplicate(at("tt0000002"), 1);
+  lib_set_eps_watched(at("tt0000002"), videos, both, 1, 0);
+  assert(pending("tt0000002") && lib_wetrakr_planning_wanted(at("tt0000002")));
+  cJSON_ReplaceItemInObject(lib, "tt0000002", mine);
   assert(own("tt0000002", "episode:1:1") && own("tt0000002", "episode:1:2"));
   /* just marked not watched: the play WeTrakr still has does not bring the mark back until it is gone there too */
   assert(episode_from(videos, "true", "[\"21\"]") == 1);

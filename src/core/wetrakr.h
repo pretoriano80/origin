@@ -15,6 +15,7 @@ void wetrakr_init(void); /* after store_init() and net_init() */
 void wetrakr_lib_init(void); /* core/wetrakr_lib.c: the library tells WeTrakr what changes in it (by wetrakr_init) */
 /* explicit additions WeTrakr confirmed ([{id,type}]): no longer waiting to be sent. How many; 0: none, nothing changed */
 int lib_wetrakr_planning_pending_clear(const cJSON *entries);
+int lib_wetrakr_planning_wanted(const cJSON *item); /* saved here, to go to Planning: never a series already begun */
 /* watched films and episodes applied to titles the library has a record of, in My List or not, all of them or none: how many; LIB_HISTORY_REFUSED when
    one is unknown or not valid (nothing changed, and the same rows are refused again); -1 when they could not be kept.
    Of an episode only the mark is changed, never the place in it; one its addon does not list is passed over */

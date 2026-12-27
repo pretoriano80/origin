@@ -1340,8 +1340,7 @@ static void planning_export_start(void) {
     Item it; memset(&it, 0, sizeof it);
     snprintf(it.id, sizeof it.id, "%s", js_str(entry, "_id", ""));
     snprintf(it.type, sizeof it.type, "%s", type);
-    if (!it.id[0] || lib_item_watched(&it) ||
-        !js_bool(entry, "_wetrakrPlanningPending", 0)) continue;
+    if (!it.id[0] || lib_item_watched(&it) || !lib_wetrakr_planning_wanted(entry)) continue;
     /* Only explicit local My List additions are exported. Scanning every
      * unwatched Library item can move remote statuses into Planning or resurrect
      * a title that the user removed from Planning on another device. */

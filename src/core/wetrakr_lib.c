@@ -188,6 +188,19 @@ static void pending_set(cJSON *l, int on) {
   if (on)
     cJSON_AddBoolToObject(l, PENDING, 1);
 }
+/* Planning is for what is not begun: WeTrakr keeps a title in one list, so writing a series there takes it out of
+   Watching or Waiting. Begun: an episode is marked here, or was played at WeTrakr */
+static int plays_at_wetrakr(const cJSON *state);
+static int series_begun(const cJSON *l) {
+  const cJSON *s = cJSON_GetObjectItemCaseSensitive(l, "state");
+  return js_num(s, "timesWatched", 0) > 0 || cJSON_GetArraySize(js_arr(s, "watchedEpisodes")) > 0 ||
+         cJSON_GetArraySize(js_arr(s, "nvEps")) > 0 || sb_watched_bits_any(js_str(s, "watched", "")) ||
+         plays_at_wetrakr(s);
+}
+int lib_wetrakr_planning_wanted(const cJSON *l) {
+  return cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(l, PENDING)) &&
+         (strcmp(js_str(l, "type", ""), "series") || !series_begun(l));
+}
 static void on_added(const Item *it, cJSON *l) { /* saved by the viewer, not by an import */
   if (strcmp(it->type, "movie") && strcmp(it->type, "series"))
     return;
@@ -239,11 +252,9 @@ static void on_movie(cJSON *l, int on, int plays, int flagged) {
 static void on_episodes(cJSON *l, const cJSON *videos, const int *before, const int *after, int on) {
   cJSON *s = cJSON_GetObjectItemCaseSensitive(l, "state"), *changed = cJSON_CreateArray();
   const cJSON *v;
-  int k = 0, all = 1;
+  int k = 0;
   cJSON_ArrayForEach(v, videos) {
     int se = (int)js_num(v, "season", -1), ep = (int)js_num(v, "episode", js_num(v, "number", 0));
-    if (!after[k])
-      all = 0;
     if (before[k] != after[k] && se >= 0 && ep > 0) {
       char key[48];
       snprintf(key, sizeof key, "episode:%d:%d", se, ep);
@@ -256,7 +267,7 @@ static void on_episodes(cJSON *l, const cJSON *videos, const int *before, const 
     }
     k++;
   }
-  pending_set(l, !all);
+  pending_set(l, !on && !series_begun(l)); /* (all of it taken back: planned again) */
   if (wetrakr_connected() && cJSON_GetArraySize(changed)) {
     cJSON *ids = history_wetrakr_ids("series", js_str(l, "_id", ""));
     if (!ids || !wetrakr_local_watch_episodes(ids, changed, on, on ? js_str(s, "lastWatched", NULL) : NULL))
