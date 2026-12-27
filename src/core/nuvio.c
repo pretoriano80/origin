@@ -1963,6 +1963,8 @@ static void job_tick(Job *j) {
   send_body("sync_push_watch_progress", &o->pushProg, o->nProg, "progress", ps);
   send_body("sync_delete_watched_items", &o->delW, 0, "", ps);
   send_body("sync_push_watched_items", &o->pushW, o->nW, "watched", ps);
+  if (o->nDated)
+    fprintf(stderr, "[nuvio] of these, given their real date: %d\n", o->nDated);
   if (ps)
     pushes_settle(ps);
   else { /* (no memory to follow them: as before, the sync counts as done) */

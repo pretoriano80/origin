@@ -386,6 +386,53 @@ static void t_watched(void) {
   cJSON_Delete(rw);
   cJSON_Delete(pw);
 }
+/* episodes go up with the day they were watched, and the ones sent before with the time of a sync are given theirs */
+static void t_watched_dates(void) {
+  cJSON *
+      lib = obj_with(item("tt8", "series", 0, OLD, OLD, 0, 0, "")),
+     *e = J("[]"),
+     *rw = J(
+         "[{\"content_id\":\"tt8\",\"content_type\":\"series\",\"title\":\"E\",\"season\":1,\"episode\":1,\"watched_at\":1795000000000},"
+         "{\"content_id\":\"tt8\",\"content_type\":\"series\",\"title\":\"E\",\"season\":1,\"episode\":2,\"watched_at\":1795000000000},"
+         "{\"content_id\":\"tt8\",\"content_type\":\"series\",\"title\":\"E\",\"season\":1,\"episode\":3,\"watched_at\":1795000000123},"
+         "{\"content_id\":\"tt8\",\"content_type\":\"series\",\"title\":\"E\",\"season\":1,\"episode\":4,\"watched_at\":1795000005000}]");
+  cJSON *s = cJSON_GetObjectItem(cJSON_GetObjectItem(lib, "tt8"), "state");
+  cJSON_AddItemToObject(s, "nvEps", J("[\"1:1\",\"1:2\",\"1:3\",\"1:4\",\"1:5\",\"1:6\"]"));
+  cJSON_AddItemToObject(s, "wetrakrOwnership",
+                        J("{\"episode:1:1\":{\"at\":1700000001000},\"episode:1:3\":{\"at\":1700000003000},"
+                          "\"episode:1:4\":{\"at\":1700000004000},\"episode:1:5\":{\"at\":1700000005000}}"));
+  NmIn in = base(lib, e, e, rw);
+  NmOut o;
+  nm_merge(&in, &o);
+  CHECK(o.nW == 3 && o.nDated == 1, "one date put right, two new episodes, and nothing else goes up");
+  CHECK(o.pushW && strstr(o.pushW, "\"episode\":1,\"watched_at\":1700000001000"),
+        "a time shared by one sync gives way");
+  CHECK(o.pushW && !strstr(o.pushW, "\"episode\":2,"), "one with no known date stays");
+  CHECK(o.pushW && !strstr(o.pushW, "\"episode\":3,") && !strstr(o.pushW, "\"episode\":4,"),
+        "so does one another app dated, and one watched by itself");
+  CHECK(o.pushW && strstr(o.pushW, "\"episode\":5,\"watched_at\":1700000005000"), "a new one has its own day");
+  char lw[80];
+  snprintf(lw, sizeof lw, "\"episode\":6,\"watched_at\":%.0f", nm_row_ms(cJSON_GetObjectItem(s, "lastWatched")));
+  CHECK(o.pushW && strstr(o.pushW, lw), "or the title's");
+  CHECK(!has_changed(&o, "tt8"), "the title here is not touched");
+  nm_out_free(&o);
+  in.watCapped = 1;
+  nm_merge(&in, &o);
+  CHECK(!o.pushW && !o.nDated, "a list too long to read whole is left alone");
+  nm_out_free(&o);
+  in.watCapped = 0;
+  cJSON_Delete(rw);
+  in.rWat = rw = J(
+      "[{\"content_id\":\"tt8\",\"season\":1,\"episode\":1,\"watched_at\":1700000001000},{\"content_id\":\"tt8\",\"season\":1,\"episode\":2,\"watched_at\":1700000001000},"
+      "{\"content_id\":\"tt8\",\"season\":1,\"episode\":3,\"watched_at\":5},{\"content_id\":\"tt8\",\"season\":1,\"episode\":4,\"watched_at\":5},"
+      "{\"content_id\":\"tt8\",\"season\":1,\"episode\":5,\"watched_at\":5},{\"content_id\":\"tt8\",\"season\":1,\"episode\":6,\"watched_at\":5}]");
+  nm_merge(&in, &o);
+  CHECK(!o.pushW, "and it is done once");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(e);
+  cJSON_Delete(rw);
+}
 static void t_watched_up(void) {
   cJSON *lib = obj_with(item("tt3", "movie", 0, NEW, NEW, 0, 0, "")), *e = J("[]");
   cJSON *s = cJSON_GetObjectItem(cJSON_GetObjectItem(lib, "tt3"), "state");
@@ -705,6 +752,7 @@ int main(void) {
   t_progress_finished();
   t_watched();
   t_watched_up();
+  t_watched_dates();
   t_watched_push_failed();
   t_removal_retried();
   t_unwatched_retried();

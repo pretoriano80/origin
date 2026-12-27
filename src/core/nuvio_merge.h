@@ -25,6 +25,7 @@ typedef struct {
                                removed here, NM_LIB_BATCH a body */
   int nPushLib, nDelLib; /* how many bodies */
   int nLib, nLibDel, nProg, nW; /* the rows in those pushes (the log) */
+  int nDated; /* of nW: rows already there that get the date they were watched */
   cJSON *libIds, *wKeys; /* to keep for next time (prevIds, prevW); owned here */
   cJSON *libLocalIds; /* titles saved here after this merge, and those whose removal here is on its way; owned here */
   int refusedShrink; /* a library push that would have emptied most of the list: not sent */

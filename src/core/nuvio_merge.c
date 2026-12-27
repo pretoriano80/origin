@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <limits.h>
+#include <math.h>
 #include <string.h>
 
 #define EP_PREFIX "__nuvio_episode__:"
@@ -695,6 +696,41 @@ static void w_keep(cJSON *keys, Map *seen, const char *key) {
   cJSON_AddItemToArray(keys, e);
   map_put(seen, e->valuestring, e);
 }
+/* when WeTrakr has this episode watched (core/wetrakr_lib.c keeps it), 0 when it does not say */
+static double wt_at(const cJSON *s, int se, int ep, double now) {
+  char k[48];
+  snprintf(k, sizeof k, "episode:%d:%d", se, ep);
+  double at = js_num(fld(fld(s, "wetrakrOwnership"), k), "at", 0);
+  return at > now ? now : at;
+}
+static int cmp_dbl(const void *a, const void *b) {
+  double x = *(const double *)a, y = *(const double *)b;
+  return (x > y) - (x < y);
+}
+/* the dates Origin made up: episodes used to go up with the time of the sync, a whole second, the same for all of one
+   sync. (NULL: none, or no memory) */
+static double *sync_stamps(const cJSON *rows, int *count) {
+  int n = 0, m = 0, k = 0;
+  const cJSON *r;
+  double *v = malloc((size_t)(cJSON_GetArraySize(rows) + 1) * sizeof *v);
+  *count = 0;
+  if (!v)
+    return NULL;
+  cJSON_ArrayForEach(r, rows) {
+    double t = t_of(r, "watched_at");
+    if (t > 0 && fmod(t, 1000) == 0 && cJSON_IsNumber(fld(r, "episode")))
+      v[n++] = t;
+  }
+  qsort(v, (size_t)n, sizeof *v, cmp_dbl);
+  for (int i = 0; i < n; i = m) {
+    for (m = i + 1; m < n && v[m] == v[i]; m++)
+      ;
+    if (m - i > 1)
+      v[k++] = v[i];
+  }
+  *count = k;
+  return v;
+}
 static void merge_watched(Cx *c, Map *prevW) {
   const NmIn *in = c->in;
   NmOut *o = c->out;
@@ -706,7 +742,8 @@ static void merge_watched(Cx *c, Map *prevW) {
   map_init(&seen, in->rWat ? (unsigned)cJSON_GetArraySize(in->rWat) + 64 : 64);
   map_init(&dels, 16);
   cJSON *rows = cJSON_CreateArray(), *del = cJSON_CreateArray(), *delNames = cJSON_CreateArray();
-  int diff = 0;
+  int nStamps = 0;
+  double *stamps = sync_stamps(in->rWat, &nStamps);
   cJSON_ArrayForEach(row, in->rWat) {
     const char *id = js_str(row, "content_id", NULL);
     if (!id || !*id)
@@ -731,7 +768,6 @@ static void merge_watched(Cx *c, Map *prevW) {
       map_put(&dels, nm->valuestring, nm);
       /* until the row is gone there: a request that failed must not mark it watched again at the next sync */
       cJSON_AddItemToArray(o->wKeys, cJSON_CreateString(key));
-      diff = 1;
       continue;
     }
     if (!here) {
@@ -744,9 +780,14 @@ static void merge_watched(Cx *c, Map *prevW) {
       mark(c, l);
     }
     w_keep(o->wKeys, &seen, key);
-    w_row(rows, id, js_str(row, "content_type", "movie"), row_str2(row, "title", "name"), isEp, sn, en,
-          t_of(row, "watched_at"));
+    /* what Nuvio has stays as it is there, but for a made-up date where the real one is known */
+    double at = t_of(row, "watched_at"), real = isEp ? wt_at(s, sn, en, in->now) : 0;
+    if (real > 0 && at - real > 3600e3 && nStamps && bsearch(&at, stamps, (size_t)nStamps, sizeof at, cmp_dbl)) {
+      w_row(rows, id, js_str(row, "content_type", "series"), row_str2(row, "title", "name"), 1, sn, en, real);
+      o->nDated++;
+    }
   }
+  free(stamps);
   /* removed on the phone since the last sync: unwatched here too */
   if (!in->watCapped && cJSON_IsArray(in->prevW)) {
     const cJSON *k;
@@ -781,7 +822,6 @@ static void merge_watched(Cx *c, Map *prevW) {
       double lw = t_of(s, "lastWatched");
       w_row(rows, id, ty, js_str(it, "name", ""), 0, 0, 0, lw ? lw : in->now);
       w_keep(o->wKeys, &seen, id);
-      diff = 1;
     }
     const cJSON *eps = js_arr(s, "nvEps"), *e;
     if (eps)
@@ -792,9 +832,11 @@ static void merge_watched(Cx *c, Map *prevW) {
         w_key(key, sizeof key, id, 1, se, ep);
         if (map_get(&seen, key))
           continue;
-        w_row(rows, id, "series", js_str(it, "name", ""), 1, se, ep, in->now);
+        double at = wt_at(s, se, ep, in->now), lw = t_of(s, "lastWatched");
+        if (at <= 0) /* (a mark made here sets the title's date) */
+          at = lw > 0 && lw < in->now ? lw : in->now;
+        w_row(rows, id, "series", js_str(it, "name", ""), 1, se, ep, at);
         w_keep(o->wKeys, &seen, key);
-        diff = 1;
       }
   }
   if (cJSON_GetArraySize(del) && !in->watCapped) {
@@ -807,7 +849,7 @@ static void merge_watched(Cx *c, Map *prevW) {
   map_free(&seen);
   map_free(&dels);
   int n = cJSON_GetArraySize(rows);
-  if (diff && n && !in->watCapped) {
+  if (n && !in->watCapped) {
     cJSON *p = params_as_client(in);
     cJSON_AddItemToObject(p, "p_items", rows);
     o->pushW = body_of(p);
@@ -815,6 +857,7 @@ static void merge_watched(Cx *c, Map *prevW) {
   } else
     cJSON_Delete(rows);
   if (in->watCapped) { /* nothing was sent, and a partial pull cannot confirm absence: the last whole list stays */
+    o->nDated = 0;
     cJSON_Delete(o->wKeys);
     o->wKeys = cJSON_IsArray(in->prevW) ? cJSON_Duplicate(in->prevW, 1) : cJSON_CreateArray();
   }

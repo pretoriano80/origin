@@ -365,6 +365,7 @@ typedef struct {
   int is_series, same;
   double movie_count;
   char last_watched[WETRAKR_SYNC_STAMP_CAP];
+  cJSON *dates; /* a Nuvio account: "episode:S:E" -> when WeTrakr has it watched (ms), where that is new here */
 } HistoryApplyPrepared;
 
 static WetrakrHistoryResolver *historyResolver;
@@ -648,6 +649,31 @@ static int *episode_codes(const cJSON *videos, int n) {
   }
   return codes;
 }
+/* The day WeTrakr has an episode watched is kept beside whose play it is ("at"), for its row at Nuvio. The one kept is
+ * carried over to the new record, so that a date alone never makes the title a changed one; a new one waits in dates. */
+static int history_date_note(cJSON **dates, cJSON *root, const cJSON *before, const char *key, const char *iso) {
+  cJSON *entry = cJSON_GetObjectItemCaseSensitive(root, key);
+  double kept = js_num(cJSON_GetObjectItemCaseSensitive(before, key), "at", 0);
+  int64_t ms = 0;
+  if (!entry) return 0;
+  if (kept > 0 && !cJSON_AddNumberToObject(entry, "at", kept)) return 0;
+  if (!iso[0] || !wetrakr_sync_iso8601_to_ms(iso, &ms) || ms <= 0 || (double)ms == kept) return 1;
+  if (!*dates && !(*dates = cJSON_CreateObject())) return 0;
+  return cJSON_AddNumberToObject(*dates, key, (double)ms) != NULL;
+}
+/* (takes the dates) */
+static int history_dates_keep(cJSON *state, cJSON *dates) {
+  cJSON *root = cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"), *d;
+  int n = 0;
+  cJSON_ArrayForEach(d, dates) {
+    cJSON *entry = cJSON_GetObjectItemCaseSensitive(root, d->string);
+    if (!entry) continue;
+    cJSON_DeleteItemFromObjectCaseSensitive(entry, "at");
+    n += cJSON_AddNumberToObject(entry, "at", d->valuedouble) != NULL;
+  }
+  cJSON_Delete(dates);
+  return n;
+}
 int lib_history_apply_batch(const cJSON *updates) {
   int n = cJSON_GetArraySize(updates);
   if (!cJSON_IsArray(updates) || n <= 0 || n > 128)
@@ -767,6 +793,9 @@ int lib_history_apply_batch(const cJSON *updates) {
               ok = 0; break;
             }
             prepared[i].flags[k] = merged_watched;
+            if (acct_is_nuvio() && !history_date_note(&prepared[i].dates, prepared[i].ownership_root,
+                    cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"), ownership_key,
+                    cJSON_IsTrue(watched) ? js_str(ep, "lastWatched", "") : "")) { ok = 0; break; }
           }
         }
         /* An episode the addon does not list has no mark here: the others are not kept waiting for it. */
@@ -795,15 +824,17 @@ int lib_history_apply_batch(const cJSON *updates) {
       free(prepared[i].before);
       free(prepared[i].codes);
       cJSON_Delete(prepared[i].ownership_root);
+      cJSON_Delete(prepared[i].dates);
     }
     free(prepared); return LIB_HISTORY_REFUSED;
   }
 
   /* All targets are now known. Apply without touching resume position/duration/video_id. */
-  int incomplete = 0, written = 0;
+  int incomplete = 0, written = 0, dated = 0;
   for (int i = 0; i < n; i++) {
     HistoryApplyPrepared *p = &prepared[i];
     if (p->same) {
+      dated += history_dates_keep(p->state, p->dates); /* (no change to the title: its _mtime stays) */
       free(p->flags);
       free(p->before);
       free(p->codes);
@@ -874,9 +905,13 @@ int lib_history_apply_batch(const cJSON *updates) {
     free(p->codes);
     cJSON_Delete(p->ownership_root);
     p->ownership_root = NULL;
+    history_dates_keep(p->state, p->dates);
   }
   free(prepared);
-  if (!written) return n;
+  if (!written) {
+    if (dated) store_touch_lazy();
+    return n;
+  }
   lib_state_changed();
   /* On the disk within a minute (writing the whole state for each page would hold the main thread every time), and
    * before the history is acknowledged. A crash before that just means the same batch again. */
