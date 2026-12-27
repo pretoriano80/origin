@@ -617,6 +617,7 @@ static struct {
   int langsSet; /* langPri, langFb, langFb2: the audio languages for this playback, fixed the first time asked */
   char langPri[4], langFb[4], langFb2[4];
   int subNeedWait; /* "Subtitles only if needed" waits for the file's tracks: auto_sub is asked again */
+  int subNeedSaid; /* (its answer is in the log, once) */
   struct { /* the track choices remembered for this series (core/trackmem.h), read once per playback */
     int loaded, aOn, sOn, subDone, said;
     TmPick a, s;
@@ -3113,10 +3114,11 @@ static int audio_rank(const char *const *want, int nw, const char *lang, const c
       return 2 * (WANT_LANGS - k) + def;
   return def;
 }
-/* "Subtitles only if needed" (Settings > Subtitles): a file with a track in a language the viewer wants to hear gets no
-   default subtitles, only a forced track in it ("Forced subtitles"). 1: go on and choose the default subtitles; 0: no
-   more to do now. The tracks are not listed at once: asked again until they are, and 15 s into the picture without a
-   list the subtitles are chosen as they always were */
+/* "Subtitles only if needed" (Settings > Subtitles): a file that plays in the viewer's own language (Preferred Audio
+   Language) gets no default subtitles, only a forced track in it ("Forced subtitles"). The other languages the sound
+   may be in (Secondary Audio Language, the original one, what this series remembers) are heard, but read along with.
+   1: go on and choose the default subtitles; 0: no more to do now. The tracks are not listed at once: asked again
+   until they are, and 15 s into the picture without a list the subtitles are chosen as they always were */
 static int auto_sub_needed(void) {
   if (strcmp(store_get("subsNeeded", "false"), "true") || !audiolang_auto())
     return 1;
@@ -3132,16 +3134,24 @@ static int auto_sub_needed(void) {
     P.subNeedWait = 1;
     return 0;
   }
-  int has = 0;
-  for (int k = 0; k < nw && !has; k++) {
-    for (int i = 0; i < a.nFile && !has; i++)
-      has = lang_match(a.file[i].lang, want[k]);
-    for (int i = 0; i < a.nNative && !has; i++)
-      has = lang_match(a.native[i].lang, want[k]);
+  const char *heard = "", *own = P.langFb[0] ? P.langFb : P.langPri; /* (Force original language: the default is next) */
+  int score = 0;
+  for (int i = 0; i < a.nFile + a.nNative; i++) { /* (the track auto_audio and dts_tick go for) */
+    const MkvAudio *f = i < a.nFile ? &a.file[i] : NULL;
+    const VidTrack *v = f ? NULL : &a.native[i - a.nFile];
+    int rank = f ? audio_rank(want, nw, f->lang, f->name, f->def) : audio_rank(want, nw, v->lang, v->name, 0);
+    if (rank > score) {
+      score = rank;
+      heard = f ? f->lang : v->lang;
+    }
   }
-  if (has)
+  int needed = !lang_match(heard, own) && !lang_match(heard, subs_lang_fallback(own));
+  if (!P.subNeedSaid++)
+    fprintf(stderr, "[subs] only if needed: sound in %s, own language %s: %s\n", *heard ? heard : "another language", own,
+            needed ? "needed" : "not needed");
+  if (!needed)
     auto_forced_sub(); /* (it waits for the embedded list by itself) */
-  return !has;
+  return needed;
 }
 static int audio_file_default(const AudioTracks *a) {
   const char *want[WANT_LANGS];
