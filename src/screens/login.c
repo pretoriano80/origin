@@ -43,6 +43,7 @@ static struct {
   double qrAgain; /* no code came: when it is asked for again (0: not) */
   int qrFails;
   unsigned pollReq;
+  char qrKey[256]; /* the session the code brought */
   int revealed;
   double revealAt;
   Timer1 in;
@@ -82,6 +83,37 @@ static void on_again(int ok, const char *err, void *ud) {
   L.started = 0;
   start_qr(); /* (that code is used up) */
 }
+static void qr_signed_in(const char *key) {
+  if (L.again) {
+    L.qrOk = 0;
+    sb_sign_in_again(key, on_again, NULL);
+  } else
+    login_finish(key);
+}
+/* The code's page hands over the session of the browser it was opened in: a log out there would end it here too. So
+   Stremio is asked for one of this device's own; without one, the browser's is used */
+static void on_own_session(int status, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  (void)ud;
+  L.pollReq = 0;
+  if (L.done || L.svc)
+    return;
+  cJSON *j = status == 200 ? net_json(body) : NULL;
+  const cJSON *r = js_obj(j, "result");
+  const char *ak = js_str(r, "authKey", "");
+  int own = *ak && *js_str(js_obj(r, "user"), "_id", "") && strlen(ak) < sizeof L.qrKey && strcmp(ak, L.qrKey);
+  if (own)
+    snprintf(L.qrKey, sizeof L.qrKey, "%s", ak);
+  fprintf(stderr, "[account] signed in to Stremio with the code: %s\n",
+          own   ? "this device has a session of its own"
+          : *ak ? "the same session as the browser's, Stremio gave no other"
+                : "the same session as the browser's, Stremio refused another");
+  if (!own && !*ak)
+    fprintf(stderr, "[account] its answer: HTTP %d, %.120s\n", status,
+            js_str(js_obj(j, "error"), "message", "no reason"));
+  net_json_free(j);
+  qr_signed_in(L.qrKey);
+}
 static void on_read(int status, const unsigned char *body, size_t len, void *ud) {
   (void)len;
   (void)ud;
@@ -96,16 +128,16 @@ static void on_read(int status, const unsigned char *body, size_t len, void *ud)
   if (!ak)
     ak = js_str(r, "auth_key", NULL);
   if (ak && *ak) {
-    char k[256];
-    snprintf(k, sizeof k, "%s", ak);
-    cJSON_Delete(j);
-    if (L.again) {
-      L.qrOk = 0;
-      sb_sign_in_again(k, on_again, NULL);
-      return;
-    }
-    login_finish(k);
-    return;
+    snprintf(L.qrKey, sizeof L.qrKey, "%s", ak);
+    cJSON *o = cJSON_CreateObject();
+    cJSON_AddStringToObject(o, "type", "LoginWithToken");
+    cJSON_AddStringToObject(o, "token", ak);
+    char *ask = cJSON_PrintUnformatted(o);
+    cJSON_Delete(o);
+    L.pollReq = ask ? net_post_json(STREMIO_API "/api/loginWithToken", ask, on_own_session, NULL) : 0;
+    free(ask);
+    if (!L.pollReq)
+      qr_signed_in(L.qrKey);
   }
   cJSON_Delete(j);
 }

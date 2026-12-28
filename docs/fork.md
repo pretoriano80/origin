@@ -31,6 +31,7 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
 ## Stremio
 - **When Stremio ends the session** (after a password change, for example), Origin says so once per start. Press the red key, or use **Settings > Account > Sign in**. Before, syncing just stopped without a word.
 - Signing in again keeps the library on this device and then sends Stremio everything that changed meanwhile. It must be the same account; another one is refused, so two libraries never mix. **Log out** still removes the library from the device.
+- **Signing in with the code** asks Stremio for a session of the device's own. Stremio's page hands over the one of the browser it was opened in, and logging out there would sign the device out too. Where Stremio gives no other, the browser's is used, as before; the debug log says which.
 
 ## Home and browsing
 - **Settings > Appearance > Filter panel style** adds filters by type, catalogue and genre (or year):
