@@ -100,7 +100,7 @@ After a restart of the TV, the drive is mounted for Origin alone. The script ref
 |---|---|
 | `[setup]` | The version, the main choices that differ from the usual, and each setting changed |
 | `[account]` | Which account and profile are in use: at start, on a switch, a sign-in or a sign-out |
-| `[stremio]`, `[lib]` | What Stremio took or refused, with its reason, and how many titles are newer on each side |
+| `[stremio]`, `[lib]` | What Stremio took or refused, with its reason, and how many titles are newer on each side, and the titles Stremio was sent but does not show |
 | `[usb-cache]` | What the expiry check removed and kept, what was cleared, and which cached title a stream is |
 | `[torbox]` | Which download a film played is and how it was found, when it is to be deleted, and why it was kept. Written also with the debug logs off |
 | `[ahead]` | Once a minute: how much of a Debrid film is ready, how fast it comes in, what came from memory, the drive or the network, and each time the player had to wait |

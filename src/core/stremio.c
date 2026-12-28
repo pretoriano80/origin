@@ -1,6 +1,7 @@
 #include <ctype.h>
 #include <limits.h>
 #include "core/anime_map.h"
+#include "core/isotime.h"
 #include "core/stremio.h"
 #include "core/debuglog.h"
 #include "core/streamid.h"
@@ -69,22 +70,6 @@ static void iso_at(char *out, size_t cap, time_t t) {
 }
 static void now_iso(char *out, size_t cap) {
   iso_at(out, cap, time(NULL));
-}
-static double tms(const cJSON *v) { /* _mtime as epoch ms or ISO text */
-  if (cJSON_IsNumber(v))
-    return v->valuedouble;
-  if (cJSON_IsString(v) && v->valuestring) {
-    struct tm tm;
-    memset(&tm, 0, sizeof tm);
-    int ms = 0;
-    if (sscanf(v->valuestring, "%d-%d-%dT%d:%d:%d.%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min,
-               &tm.tm_sec, &ms) >= 6) {
-      tm.tm_year -= 1900;
-      tm.tm_mon -= 1;
-      return (double)timegm(&tm) * 1000 + ms;
-    }
-  }
-  return 0;
 }
 int sb_is_imdb(const char *id) {
   return id && id[0] == 't' && id[1] == 't';
@@ -199,6 +184,7 @@ static void session_new(const char *ak, const cJSON *user) {
     store_set_node("user", cJSON_Duplicate(user, 1));
   store_flush();
 }
+static cJSON *lotSent; /* {id: _mtime} of the lots this session sent: what still counts as newer is not sent again */
 static int sendMore; /* the last lot was taken, and there is another */
 static int sendLeft; /* titles newer here that wait for the next lot (on_pull_meta) */
 /* library changes sent to the account: nothing waits for the answer, but a refusal must not go unseen */
@@ -220,6 +206,10 @@ static void on_lot_sent(int st, const unsigned char *b, size_t n, void *ud) {
   int taken = js_obj(j, "result") || (j && !js_obj(j, "error"));
   net_json_free(j);
   on_lib_sent(st, b, n, ud);
+  if (!taken) {
+    cJSON_Delete(lotSent);
+    lotSent = NULL;
+  }
   sendMore = taken && sendLeft > 0;
   send_more();
 }
@@ -2920,7 +2910,7 @@ static void push_item(cJSON *it) {
    sync compares with this device's own clock instead) */
 static void next_mtime(const cJSON *it, char *out, size_t cap) {
   time_t now = time(NULL);
-  double was = acct_is_nuvio() ? 0 : tms(cJSON_GetObjectItemCaseSensitive(it, "_mtime")) / 1000;
+  double was = acct_is_nuvio() ? 0 : iso_time_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime")) / 1000;
   iso_at(out, cap, was >= (double)now && was < 32503680000.0 /* the year 3000 */ ? (time_t)was + 1 : now);
 }
 static void lib_store(cJSON *it, int push, int lazy) {
@@ -3395,7 +3385,7 @@ void lib_cw_tick(void) {
 /* taken off Continue Watching, and nothing of it played since */
 static int cw_dismissed(const cJSON *it, const cJSON *dismissed) {
   const cJSON *mark = cJSON_GetObjectItemCaseSensitive(dismissed, js_str(it, "_id", "")), *s = js_obj(it, "state");
-  return mark && (tms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched")) <= js_num(mark, "at", 0) ||
+  return mark && (iso_time_ms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched")) <= js_num(mark, "at", 0) ||
                   (js_num(s, "timeOffset", 0) == js_num(mark, "offset", 0) &&
                    !strcmp(js_str(s, "video_id", ""), js_str(mark, "vid", ""))));
 }
@@ -3425,7 +3415,7 @@ int lib_cw_items_k(ItemList *out, int kind) {
       continue;
     if (!js_str(it, "name", "")[0])
       continue;
-    double watched = tms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched"));
+    double watched = iso_time_ms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched"));
     if (up && !(watched > 0 && watched > upFrom))
       continue;
     if (cw_dismissed(it, dismissed))
@@ -3450,7 +3440,7 @@ int lib_cw_items_k(ItemList *out, int kind) {
       picks = grow;
       cap = ncap;
     }
-    double recency = watched > 0 ? watched : tms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"));
+    double recency = watched > 0 ? watched : iso_time_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"));
     picks[n++] = (CwPick){ .item = it, .watched = recency, .up = up };
   }
   if (n)
@@ -3514,7 +3504,7 @@ int lib_cw_remove(const char *id) {
   if (!dismissed)
     return 0;
   double now = (double)time(NULL) * 1000;
-  double watched = tms(cJSON_GetObjectItemCaseSensitive(state, "lastWatched"));
+  double watched = iso_time_ms(cJSON_GetObjectItemCaseSensitive(state, "lastWatched"));
   cJSON *mark = cJSON_CreateObject();
   if (!mark)
     return 0;
@@ -3553,7 +3543,7 @@ int lib_watch_again_items(ItemList *out, int noAnime, int max) {
         !lib_movie_watched(it))
       continue;
     const cJSON *s = js_obj(it, "state");
-    double watched = tms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched"));
+    double watched = iso_time_ms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched"));
     if (watched <= 0 || watched >= cutoff || (n == max && watched <= picks[n - 1].watched))
       continue;
     int at = n < max ? n++ : n - 1;
@@ -4537,7 +4527,7 @@ static int lib_whole_times(cJSON *it, cJSON *s) {
   }
   if (ch) {
     char iso[40];
-    iso_at(iso, sizeof iso, (time_t)(tms(cJSON_GetObjectItemCaseSensitive(it, "_mtime")) / 1000) + 1);
+    iso_at(iso, sizeof iso, (time_t)(iso_time_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime")) / 1000) + 1);
     set_str(it, "_mtime", iso);
   }
   return ch;
@@ -4674,8 +4664,8 @@ static void on_pull_get(int st, const unsigned char *b, size_t n, void *ud) {
       cJSON *live = id ? cJSON_GetObjectItemCaseSensitive(lib, id) : NULL, *in;
       /* (not lib_get: this loop swaps titles. One changed here since it was asked for stays: it is newer) */
       if (!id ||
-          (live && tms(cJSON_GetObjectItemCaseSensitive(live, "_mtime")) >
-                       tms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"))) ||
+          (live && iso_time_ms(cJSON_GetObjectItemCaseSensitive(live, "_mtime")) >
+                       iso_time_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"))) ||
           !(in = cJSON_Duplicate(it, 1)))
         continue;
       if (live) {
@@ -4763,30 +4753,41 @@ static void on_pull_meta(int st, const unsigned char *b, size_t n, void *ud) {
     const cJSON *id = cJSON_GetArrayItem(row, 0), *mt = cJSON_GetArrayItem(row, 1);
     if (!cJSON_IsArray(row) || !cJSON_IsString(id) || !mt)
       continue;
-    have[nr++] = (PullRow){ id->valuestring, tms(mt) };
+    have[nr++] = (PullRow){ id->valuestring, iso_time_ms(mt) };
     const cJSON *loc = lib_get(id->valuestring);
-    if (loc && tms(cJSON_GetObjectItemCaseSensitive(loc, "_mtime")) >= tms(mt))
+    if (loc && iso_time_ms(cJSON_GetObjectItemCaseSensitive(loc, "_mtime")) >= iso_time_ms(mt))
       continue;
     char *own = strdup(id->valuestring);
     if (own)
-      r->want[r->nwant++] = (PullRow){ own, tms(mt) };
+      r->want[r->nwant++] = (PullRow){ own, iso_time_ms(mt) };
   }
   qsort(have, (size_t)nr, sizeof *have, cmp_row_id);
   qsort(r->want, (size_t)r->nwant, sizeof *r->want, cmp_row_new);
   /* what we have newer than the account (or it never saw) */
   cJSON *push = cJSON_CreateArray();
-  int np = 0, newer = 0;
+  int np = 0, newer = 0, kept = 0;
   const cJSON *it;
   cJSON_ArrayForEach(it, lib_arr()) {
     PullRow key = { js_str(it, "_id", NULL), 0 };
     if (!key.id || !strcmp(js_str(it, "type", ""), "other") || iptv_is_id(key.id))
       continue;
     const PullRow *rm = bsearch(&key, have, (size_t)nr, sizeof *have, cmp_row_id);
-    if (rm ? tms(cJSON_GetObjectItemCaseSensitive(it, "_mtime")) > rm->mt
+    if (rm ? iso_time_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime")) > rm->mt
            : (!js_bool(it, "removed", 0) || js_bool(it, "temp", 0))) {
+      const char *mt = js_str(it, "_mtime", "");
+      if (*mt && !strcmp(js_str(lotSent, key.id, ""), mt)) {
+        if (kept++ < 20)
+          SB_DEBUG_LOG("[lib] sent already, and the account does not show it: %s (%s), %s here, %.0f there\n", key.id,
+                       js_str(it, "name", ""), mt, rm ? rm->mt : 0);
+        continue;
+      }
       newer++;
       if (np >= 100)
         continue; /* (the rest once these are taken) */
+      if (!lotSent)
+        lotSent = cJSON_CreateObject();
+      cJSON_DeleteItemFromObjectCaseSensitive(lotSent, key.id);
+      cJSON_AddStringToObject(lotSent, key.id, mt);
       cJSON_AddItemToArray(push, cJSON_Duplicate(it, 1));
       np++;
     }
@@ -4843,6 +4844,8 @@ void sb_pull_library(void (*cb)(int, void *), void *ud) {
 void sb_account_moved(void) {
   acctGen++;
   sendMore = sendLeft = 0;
+  cJSON_Delete(lotSent);
+  lotSent = NULL;
   libWho++;
   libSyncing = 0;
   if (libHooks)

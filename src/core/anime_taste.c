@@ -1,4 +1,5 @@
 #include "core/anime_taste.h"
+#include "core/isotime.h"
 #include "core/anilist.h"
 #include "core/anime_map.h"
 #include "core/json.h"
@@ -33,22 +34,6 @@ static char topStudio[48];
 static int hasAlid[64], nhas; /* every anime of the library that was resolved (left out of the picks) */
 static int begun;
 
-static double mtime_ms(const cJSON *v) {
-  if (cJSON_IsNumber(v))
-    return v->valuedouble;
-  if (cJSON_IsString(v) && v->valuestring) {
-    struct tm tm;
-    int ms = 0;
-    memset(&tm, 0, sizeof tm);
-    if (sscanf(v->valuestring, "%d-%d-%dT%d:%d:%d.%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min,
-               &tm.tm_sec, &ms) >= 6) {
-      tm.tm_year -= 1900;
-      tm.tm_mon -= 1;
-      return (double)timegm(&tm) * 1000 + ms;
-    }
-  }
-  return 0;
-}
 static void add_key(const char *name, float w, int tag) {
   for (int i = 0; i < ngk; i++)
     if (!strcmp(gk[i].k, name)) {
@@ -167,7 +152,7 @@ void anime_taste_begin(void) {
     const cJSON *st = js_obj(it, "state");
     double to = js_num(st, "timeOffset", 0), d = js_num(st, "duration", 0);
     int done = js_num(st, "timesWatched", 0) > 0 || js_bool(st, "flaggedWatched", 0);
-    double at = mtime_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"));
+    double at = iso_time_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"));
     double days = at > 0 ? (now - at) / 86400000.0 : 90;
     float rec = (float)exp(-days / 60.0);
     if (rec < 0.12f)

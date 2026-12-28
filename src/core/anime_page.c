@@ -1,4 +1,5 @@
 #include "core/anime_page.h"
+#include "core/isotime.h"
 #include "core/anime_addon.h"
 #include "core/anime_map.h"
 #include "core/anime_taste.h"
@@ -464,22 +465,6 @@ int anime_page_billboard(ItemList *out) {
   out->total = src->n;
   return out->n;
 }
-static double mtime_ms(const cJSON *v) {
-  if (cJSON_IsNumber(v))
-    return v->valuedouble;
-  if (cJSON_IsString(v) && v->valuestring) {
-    struct tm tm;
-    memset(&tm, 0, sizeof tm);
-    int ms = 0;
-    if (sscanf(v->valuestring, "%d-%d-%dT%d:%d:%d.%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min,
-               &tm.tm_sec, &ms) >= 6) {
-      tm.tm_year -= 1900;
-      tm.tm_mon -= 1;
-      return (double)timegm(&tm) * 1000 + ms;
-    }
-  }
-  return 0;
-}
 typedef struct {
   const cJSON *it;
   double at;
@@ -502,7 +487,7 @@ int anime_page_mylist(ItemList *out) {
     if (js_bool(it, "removed", 0) || js_bool(it, "temp", 0) || !js_str(it, "name", "")[0] || !lib_item_is_anime(it))
       continue;
     pk[n].it = it;
-    pk[n++].at = mtime_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"));
+    pk[n++].at = iso_time_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"));
   }
   if (n) {
     qsort(pk, (size_t)n, sizeof pk[0], pick_cmp);

@@ -388,6 +388,40 @@ static void test_session_ended(void) {
   sb_forget_local();
 }
 
+/* titles last written by one of Stremio's own apps, with nine decimals; and one the account takes but never keeps */
+static void test_sent_once(void) {
+  sign_in();
+  store_set_node("lib", cJSON_CreateObject());
+  sb_account_moved();
+  cJSON_AddItemToObject(account, "tt1", item("tt1", "2026-01-01T10:00:00.123456789Z", 0));
+  sb_pull_library(on_told, NULL);
+  answer_all();
+  assert(lib_get("tt1"));
+  cJSON_ReplaceItemInObject(cJSON_GetObjectItem(account, "tt1"), "_mtime", cJSON_CreateNumber(1767261600123.0));
+  sb_pull_library(on_told, NULL);
+  assert(answer(200) && !nAsked); /* the same time: nothing to send, nothing to ask for */
+  lib_save(lib_get("tt1"));
+  time_t n = time(NULL);
+  char soon[40];
+  iso(soon, sizeof soon, 5);
+  assert(n > 0 && strcmp(str(lib_get("tt1"), "_mtime"), soon) <= 0); /* (dated now, not a day and a half ahead) */
+  answer_all();
+  cJSON_AddItemToObject(store_node("lib"), "tt2", item("tt2", "2026-01-02T10:00:00.000Z", 0));
+  sb_pull_library(on_told, NULL);
+  assert(answer(200) && nAsked == 1); /* sent */
+  answer_all();
+  cJSON_DeleteItemFromObject(account, "tt2");
+  sb_pull_library(on_told, NULL);
+  assert(answer(200) && !nAsked); /* not again */
+  cJSON_ReplaceItemInObject(cJSON_GetObjectItem(store_node("lib"), "tt2"), "_mtime",
+                            cJSON_CreateString("2026-01-03T10:00:00.000Z"));
+  sb_pull_library(on_told, NULL);
+  assert(answer(200) && nAsked == 1); /* a new change is */
+  assert(answer(500));
+  sb_pull_library(on_told, NULL);
+  assert(answer(200) && nAsked == 1); /* and one that was refused */
+  answer_all();
+}
 int main(void) {
   root = cJSON_CreateObject();
   test_large();
@@ -398,6 +432,7 @@ int main(void) {
   test_added();
   test_no_request();
   test_session_ended();
+  test_sent_once();
   cJSON_Delete(account);
   cJSON_Delete(root);
   puts("library sync passed");

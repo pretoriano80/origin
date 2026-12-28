@@ -5,6 +5,7 @@
 #include "screens/board.h"
 #include "screens/lib.h"
 #include "core/videos.h"
+#include "core/isotime.h"
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/iptv_lists.h"
@@ -153,22 +154,6 @@ static float pic_h(const Item *it) {
 static unsigned lib_ver(void) {
   return lib_version() + iptv_meta_rev();
 }
-static double iso_ms(const cJSON *v) {
-  if (cJSON_IsNumber(v))
-    return v->valuedouble;
-  if (cJSON_IsString(v) && v->valuestring) {
-    struct tm tm;
-    memset(&tm, 0, sizeof tm);
-    int ms = 0;
-    if (sscanf(v->valuestring, "%d-%d-%dT%d:%d:%d.%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday, &tm.tm_hour, &tm.tm_min,
-               &tm.tm_sec, &ms) >= 6) {
-      tm.tm_year -= 1900;
-      tm.tm_mon -= 1;
-      return (double)timegm(&tm) * 1000 + ms;
-    }
-  }
-  return 0;
-}
 /* a resume point that is not at the very end (Continue Watching's rule; the length may be unknown) */
 static int playing(const cJSON *st) {
   double to = js_num(st, "timeOffset", 0), d = js_num(st, "duration", 0);
@@ -190,7 +175,7 @@ static double when_ms(const cJSON *v) {
       break;
   }
   if (!s || shape[i] || f[1] < 1 || f[1] > 12)
-    return iso_ms(v);
+    return iso_time_ms(v);
   int ms = s[19] == '.' ? atoi(s + 20) : 0;
   long y = f[0] - (f[1] <= 2), era = (y >= 0 ? y : y - 399) / 400, yoe = y - era * 400,
        doy = (153 * (f[1] + (f[1] > 2 ? -3 : 9)) + 2) / 5 + f[2] - 1, doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
