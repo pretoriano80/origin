@@ -443,6 +443,8 @@ void lib_history_resolver_tick(void) {
     }
   }
   if (historyResolverBuildFailed) {
+    SB_DEBUG_LOG("[wetrakr-history] Library identity resolver could not be built, after %zu titles\n",
+                 wetrakr_history_resolver_items(historyResolverBuilding));
     historyResolverFailed = 1;
     historyResolverFailureVersion = historyResolverBuildVersion;
     historyResolverFailureAccountGeneration = historyResolverBuildAccountGeneration;

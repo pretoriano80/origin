@@ -78,6 +78,20 @@ int main(void) {
   wetrakr_history_resolver_free(r);
   cJSON_Delete(typed_library);
 
+  /* a title with an id no history can name is left out; it does not stop the others */
+  cJSON *odd = parse("{\"https://a.test/x y\":{\"type\":\"movie\"},\"tt12:1:2\":{\"type\":\"series\"},"
+                     "\"tt0111161\":{\"type\":\"movie\"}}");
+  r = wetrakr_history_resolver_new(odd, 10);
+  assert(r);
+  cJSON *odd_alias = cJSON_CreateString("tt12:1:2");
+  assert(wetrakr_history_resolver_add_alias(r, "series", "imdb", odd_alias, "tt12:1:2", 0));
+  cJSON_Delete(odd_alias);
+  ids = parse("{\"imdb\":\"tt0111161\"}");
+  assert(wetrakr_history_resolver_resolve(r, "movie", ids, out, sizeof out) == WETRAKR_RESOLVE_FOUND);
+  cJSON_Delete(ids);
+  wetrakr_history_resolver_free(r);
+  cJSON_Delete(odd);
+
   /* a saved title and hidden ones under the same ids: the saved one, whichever came first */
   cJSON *twins = parse(
     "{\"tmdb:7\":{\"type\":\"movie\",\"removed\":true,\"ids\":{\"imdb\":\"tt7\"}},"

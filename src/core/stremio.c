@@ -3848,7 +3848,8 @@ static WMemo wMemo[256];
 /* has the series ended? 1 yes, 0 still going, -1 can't tell. An announced episode (a future date or TBA) means it
    goes on; else the addon's "status" (Cinemeta: Continuing / Ended; Kitsu: current / finished); else releaseInfo's
    range ("2022-" still going, "2008-2013" over). A bare year says nothing. */
-int sb_series_ended(const cJSON *meta) {
+static int series_ended(const cJSON *meta, int *sure) { /* sure: its addon says so, or an episode has a date to come */
+  *sure = 0;
   if (!meta)
     return -1;
   const cJSON *v;
@@ -3860,7 +3861,7 @@ int sb_series_ended(const cJSON *meta) {
       continue;
     time_t at;
     if (!sb_video_is_tba(v) || (sb_video_release_at(v, &at) && at > time(NULL)))
-      return 0; /* an episode with a date still to come (also one still named TBA) */
+      return *sure = 1, 0; /* an episode with a date still to come (also one still named TBA) */
     tba = 1; /* a TBA placeholder: weaker than the addon's own "Ended" (they linger), stronger than a year range */
   }
   static const char *END[] = { "ended", "canceled", "cancelled", "finished", "concluded", "completed" },
@@ -3869,10 +3870,10 @@ int sb_series_ended(const cJSON *meta) {
   const char *st = js_str(meta, "status", "");
   for (size_t i = 0; i < sizeof END / sizeof *END; i++)
     if (!strcasecmp(st, END[i]))
-      return 1;
+      return *sure = 1;
   for (size_t i = 0; i < sizeof ON / sizeof *ON; i++)
     if (!strcasecmp(st, ON[i]))
-      return 0;
+      return *sure = 1, 0;
   if (tba)
     return 0;
   const char *r = js_str(meta, "releaseInfo", "");
@@ -3899,6 +3900,10 @@ int sb_series_ended(const cJSON *meta) {
              ? 1
              : -1;
 }
+int sb_series_ended(const cJSON *meta) {
+  int sure;
+  return series_ended(meta, &sure);
+}
 /* a series' last answer given from its episode list, by title: its own table (the memo's slots are shared by every
    card), 16 places looked at per title; when all are taken the oldest-hashed one is reused */
 typedef struct {
@@ -3909,6 +3914,9 @@ typedef struct {
   long long at; /* when its episode list was last read */
   unsigned char begun; /* 0: its marks name no episode (not kept on disk) */
   int who; /* the account it was for: another's is good only for the very same marks */
+  /* its addon does not say whether the series is over: Cinemeta is asked for that alone (over_tick) */
+  unsigned char unsure, over; /* over: 0 not known, 1 it is, 2 it goes on */
+  long long overAt; /* when it was asked */
 } SKeep;
 #define SKEEP_N 4096
 static SKeep sKeep[SKEEP_N];
@@ -3963,9 +3971,14 @@ static SKeep *skeep_at(const char *id) {
       unsigned stamp;
       int on, caught;
       long long air, at;
+      int unsure = 0, over = 0, n;
+      long long overAt = 0;
       if (!e->string || !e->string[0] || !cJSON_IsString(e) ||
-          sscanf(e->valuestring, "%u %d %d %lld %lld", &stamp, &on, &caught, &air, &at) != 5)
+          (n = sscanf(e->valuestring, "%u %d %d %lld %lld %d %d %lld", &stamp, &on, &caught, &air, &at, &unsure, &over,
+                      &overAt)) < 5)
         continue;
+      if (n < 8 && caught == 1) /* kept before it was told whether its addon knew: its list is read again */
+        at = SDL_min(at, (long long)time(NULL) - SKEEP_DAYS * 86400LL);
       SKeep *k = skeep_slot(e->string);
       copy_str(k->id, sizeof k->id, e->string);
       k->stamp = stamp;
@@ -3975,6 +3988,9 @@ static SKeep *skeep_at(const char *id) {
       k->at = at;
       k->begun = 1;
       k->who = acctGen;
+      k->unsure = unsure == 1;
+      k->over = (unsigned char)(over == 1 || over == 2 ? over : 0);
+      k->overAt = overAt;
     }
   }
   return skeep_slot(id);
@@ -3994,10 +4010,11 @@ void lib_answers_save(void) {
   long long old = (long long)time(NULL) - SKEEP_DROP_DAYS * 86400LL;
   for (int i = 0; i < SKEEP_N; i++) {
     const SKeep *k = &sKeep[i];
-    char v[96];
+    char v[160];
     if (!k->id[0] || !k->begun || k->at < old)
       continue;
-    snprintf(v, sizeof v, "%u %d %d %lld %lld", k->stamp, k->on, k->caught, k->nextAir, k->at);
+    snprintf(v, sizeof v, "%u %d %d %lld %lld %d %d %lld", k->stamp, k->on, k->caught, k->nextAir, k->at, k->unsure,
+             k->over, k->overAt);
     cJSON_AddStringToObject(o, k->id, v);
   }
   store_set_node("seriesKept", o);
@@ -4032,15 +4049,22 @@ static SKeep *series_answer_make(const cJSON *l, const char *id, const cJSON *m,
       nextAir = (long long)at;
   }
   int all = lib_series_watched(l, js_arr(m, "videos"));
-  int on = all && sb_series_ended(m) == 1, caught = all && !on; /* a show still going (or one we can't tell) is never
-                                                                   "watched" */
   SKeep *k = skeep_at(id);
+  if (strcmp(k->id, id)) { /* (another title's place) */
+    k->over = 0;
+    k->overAt = 0;
+  }
+  int sure, ended = series_ended(m, &sure) == 1;
+  if (!ended && !sure && k->over == 1)
+    ended = 1;
+  int on = all && ended, caught = all && !on; /* a show still going (or one we can't tell) is never "watched" */
   unsigned stamp = lib_stamp(l);
   long long at = now - (long long)age;
   int same = !strcmp(k->id, id) && k->begun;
   if (!same || k->on != on || k->caught != caught)
     ansVer++;
-  if (!same || k->stamp != stamp || k->on != on || k->caught != caught || k->nextAir != nextAir || at - k->at > 86400)
+  if (!same || k->stamp != stamp || k->on != on || k->caught != caught || k->nextAir != nextAir || k->unsure != !sure ||
+      at - k->at > 86400)
     skeep_changed(); /* (the time alone is worth a write once a day) */
   copy_str(k->id, sizeof k->id, id);
   k->stamp = stamp;
@@ -4050,6 +4074,11 @@ static SKeep *series_answer_make(const cJSON *l, const char *id, const cJSON *m,
   k->at = at;
   k->begun = 1;
   k->who = acctGen;
+  k->unsure = (unsigned char)!sure;
+  if (caught)
+    SB_DEBUG_LOG(
+        "[lib] %s: watched as far as it is out, its addon does not call it over: status \"%s\", years \"%s\"%s\n", id,
+        js_str(m, "status", ""), js_str(m, "releaseInfo", ""), nextAir ? ", an episode to come" : "");
   return k;
 }
 static int series_marks(const cJSON *l) {
@@ -4082,7 +4111,8 @@ int lib_series_answer(const cJSON *l, int *on, int *caught, int *begun) {
     } else if (!exact && !lib_seen(l)) { /* (marks that name no episode; looked at once, they are packed) */
       copy_str(k->id, sizeof k->id, id);
       k->stamp = lib_stamp(l);
-      k->on = k->caught = k->begun = 0;
+      k->on = k->caught = k->begun = k->unsure = k->over = 0;
+      k->overAt = 0;
       k->nextAir = 0;
       k->at = (long long)time(NULL);
       exact = 1;
@@ -4276,6 +4306,63 @@ static int ask_next(Ask *a) { /* the unknown ones first */
   asks.q[at] = asks.q[asks.head++];
   return 1;
 }
+/* a series watched to its last episode counts as watched once it is over. An addon that does not say whether it is
+   ("status", or both years) left every such series In progress: Cinemeta is asked, a few at a time, again after
+   OVER_GOES_DAYS when it goes on and OVER_DAYS when it is over (it may have been taken up again) */
+#define OVER_GOES_DAYS 3
+#define OVER_DAYS 30
+static struct {
+  int at, n;
+  Uint32 rest; /* until then, not asked (no answer came) */
+  int resting;
+} over;
+static void on_over(int st, const unsigned char *b, size_t n, void *ud) {
+  char *id = ud;
+  (void)n;
+  over.n--;
+  cJSON *j = st == 200 ? net_json(b) : NULL;
+  const cJSON *m = cJSON_GetObjectItemCaseSensitive(j, "meta");
+  SKeep *k = skeep_at(id);
+  if (st <= 0 || st == 429 || st >= 500) {
+    over.resting = 1;
+    over.rest = SDL_GetTicks() + ASK_AGAIN_S * 1000u;
+    if (!strcmp(k->id, id))
+      k->overAt = 0;
+  } else if (!strcmp(k->id, id)) {
+    int is = series_ended(m, &(int){ 0 }) == 1;
+    k->over = is ? 1 : 2;
+    k->overAt = (long long)time(NULL);
+    if (k->unsure && (is ? k->caught : k->on)) {
+      k->on = (unsigned char)is;
+      k->caught = (unsigned char)!is;
+      ansVer++;
+    }
+    skeep_changed();
+    SB_DEBUG_LOG("[lib] %s: its addon does not say whether the series is over; Cinemeta: %s\n", id,
+                 is ? "over" : js_str(m, "status", "not known"));
+  }
+  net_json_free(j);
+  free(id);
+}
+static void over_tick(void) {
+  if (over.resting && (Sint32)(SDL_GetTicks() - over.rest) < 0)
+    return;
+  over.resting = 0;
+  long long now = (long long)time(NULL);
+  for (int left = 64; left && over.n < 3; left--, over.at = (over.at + 1) & (SKEEP_N - 1)) {
+    SKeep *k = &sKeep[over.at];
+    if (!k->id[0] || !k->begun || !k->unsure || !(k->caught || k->on) || !imdb_id_ok(k->id) ||
+        (k->overAt <= now && now - k->overAt < (k->over == 1 ? OVER_DAYS : OVER_GOES_DAYS) * 86400LL))
+      continue;
+    char url[256], *id = strdup(k->id);
+    if (!id)
+      return;
+    k->overAt = now; /* (not twice at once; not kept on the disk until it is answered) */
+    snprintf(url, sizeof url, "%s/meta/series/%s.json", CINEMETA, id);
+    over.n++;
+    net_get_bg_max(url, 10000, META_PREFETCH_MAX, on_over, id);
+  }
+}
 void lib_answers_tick(float idle, int playing) {
   Uint32 now = SDL_GetTicks();
   long minute = (long)(time(NULL) / 60);
@@ -4301,6 +4388,7 @@ void lib_answers_tick(float idle, int playing) {
   }
   if (playing)
     return;
+  over_tick();
   if (asks.gen != metaGen) { /* other addons may answer */
     asks.gen = metaGen;
     memset(asks.tried, 0, sizeof asks.tried);

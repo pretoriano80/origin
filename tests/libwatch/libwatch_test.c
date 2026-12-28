@@ -21,6 +21,12 @@ static int cwStale;
 static unsigned serial = 1;
 static int libReads;
 static NetCb pendCb;
+static struct {
+  char url[256];
+  NetCb cb;
+  void *ud;
+} pend[64]; /* all asked, in order */
+static int npend;
 static void *pendUd;
 static cJSON *drops;
 cJSON *store_branch(const char *key, int create) {
@@ -153,9 +159,13 @@ void net_json_free(cJSON *j) {
   cJSON_Delete(j);
 }
 unsigned net_get(const char *url, NetCb cb, void *ud) {
-  (void)url;
   pendCb = cb;
   pendUd = ud;
+  if (npend < 64) {
+    snprintf(pend[npend].url, sizeof pend[0].url, "%s", url);
+    pend[npend].cb = cb;
+    pend[npend++].ud = ud;
+  }
   return 1;
 }
 unsigned net_get_timeout(const char *url, int timeoutMs, NetCb cb, void *ud) {
@@ -178,10 +188,11 @@ static void meta_cb(cJSON *m, void *ud) {
   (void)ud;
 }
 /* the title's metadata comes from the (stubbed) addon and lands in the app's memory */
+static const char *metaStatus = "Continuing";
 static void load_meta(const char *id, const char *videos) {
   char body[2048];
-  snprintf(body, sizeof body,
-           "{\"meta\":{\"id\":\"%s\",\"type\":\"series\",\"status\":\"Continuing\",\"videos\":[%s]}}", id, videos);
+  snprintf(body, sizeof body, "{\"meta\":{\"id\":\"%s\",\"type\":\"series\",\"status\":\"%s\",\"videos\":[%s]}}", id,
+           metaStatus, videos);
   pendCb = NULL;
   sb_meta("series", id, meta_cb, NULL);
   assert(pendCb);
@@ -462,6 +473,75 @@ static void background(void) {
   cJSON_Delete(addons);
   lib = aliases = addons = NULL;
 }
+static void push_out(int from);
+/* an addon that does not say whether a series is over: Cinemeta is asked for that, and the answer is kept */
+static void is_it_over(void) {
+  lib = cJSON_Parse(
+      "{\"tt0000021\":{\"_id\":\"tt0000021\",\"type\":\"series\",\"_mtime\":\"1\",\"state\":{\"watchedEpisodes\":[\"tt0000021:1:1\"]}},"
+      "\"tt0000022\":{\"_id\":\"tt0000022\",\"type\":\"series\",\"_mtime\":\"1\",\"state\":{\"watchedEpisodes\":[\"tt0000022:1:1\"]}},"
+      "\"tt0000023\":{\"_id\":\"tt0000023\",\"type\":\"series\",\"_mtime\":\"1\",\"state\":{\"watchedEpisodes\":[\"tt0000023:1:1\"]}}}");
+  aliases = cJSON_CreateObject();
+  addons = cJSON_Parse("[{\"transportUrl\":\"https://a.test/manifest.json\",\"manifest\":{\"id\":\"a\","
+                       "\"types\":[\"series\",\"movie\"],\"resources\":[\"meta\"]}}]");
+  lib_forget_kept();
+  lib_invalidate();
+  int on, upTo, begun, quiet = 0, done = 0, lists = 0, cine = 0;
+  npend = 0;
+  for (int i = 0; i < 400 && quiet < 130; i++) { /* (every place is looked at) */
+    ticks += 11000;
+    lib_answers_tick(0, 0);
+    if (done == npend) {
+      quiet++;
+      continue;
+    }
+    quiet = 0;
+    const char *url = pend[done].url;
+    NetCb cb = pend[done].cb;
+    void *ud = pend[done++].ud;
+    char id[16], b[512];
+    const char *at = strstr(url, "tt00000");
+    assert(at);
+    snprintf(id, sizeof id, "%.9s", at);
+    int c = strstr(url, "cinemeta") != NULL;
+    c ? cine++ : lists++;
+    assert(!c || strcmp(id, "tt0000023")); /* its addon says it goes on: nobody else is asked */
+    if (c && cine == 1) { /* no answer: asked again later */
+      cb(0, NULL, 0, ud);
+      continue;
+    }
+    snprintf(
+        b, sizeof b,
+        "{\"meta\":{\"id\":\"%s\",%s\"releaseInfo\":\"2019\",\"videos\":[{\"id\":\"%s:1:1\",\"season\":1,\"episode\":1,"
+        "\"released\":\"2020-01-01T00:00:00.000Z\"}]}}",
+        id,
+        c                          ? !strcmp(id, "tt0000021") ? "\"status\":\"Ended\"," : "\"status\":\"Continuing\","
+        : !strcmp(id, "tt0000023") ? "\"status\":\"Returning Series\","
+                                   : "",
+        id);
+    cb(200, (const unsigned char *)b, strlen(b), ud);
+  }
+  assert(lists == 3 && cine == 3);
+  assert(lib_series_answer(lib_get("tt0000021"), &on, &upTo, &begun) == 2 && on && !upTo);
+  assert(lib_series_answer(lib_get("tt0000022"), &on, &upTo, &begun) == 2 && !on && upTo);
+  assert(lib_series_answer(lib_get("tt0000023"), &on, &upTo, &begun) == 2 && !on && upTo);
+  /* its list read again, still not saying: it stays watched */
+  metaStatus = "";
+  load_meta("tt0000021",
+            "{\"id\":\"tt0000021:1:1\",\"season\":1,\"episode\":1,\"released\":\"2020-01-01T00:00:00.000Z\"}");
+  assert(lib_series_answer(lib_get("tt0000021"), &on, &upTo, &begun) == 2 && on && !upTo);
+  push_out(302); /* out of memory */
+  /* a new season is announced: it goes on, whatever was said */
+  load_meta("tt0000021",
+            "{\"id\":\"tt0000021:1:1\",\"season\":1,\"episode\":1,\"released\":\"2020-01-01T00:00:00.000Z\"},"
+            "{\"id\":\"tt0000021:2:1\",\"season\":2,\"episode\":1,\"released\":\"2999-01-01T00:00:00.000Z\"}");
+  assert(lib_series_answer(lib_get("tt0000021"), &on, &upTo, &begun) == 2 && !on && upTo);
+  metaStatus = "Continuing";
+  lib_forget_kept();
+  cJSON_Delete(lib);
+  cJSON_Delete(aliases);
+  cJSON_Delete(addons);
+  lib = aliases = addons = NULL;
+}
 static void push_out(int from) {
   for (int i = from; i < from + 40; i++) {
     char id[16];
@@ -524,6 +604,7 @@ int main(void) {
   next_kept_for();
   one_title();
   background();
+  is_it_over();
   puts("library watched badge passed");
   return 0;
 }

@@ -174,7 +174,7 @@ static struct {
   Item metaItem; /* the title metaVideos is of */
   int pageDone;
   int full; /* every title is gone through, not only what the Journal brought */
-  int waitLibrary; /* titles left for later: the account's list could not be read */
+  int waitLibrary; /* titles left for later: the account's list could not be read, or the library not matched */
   int pagesDone; /* all applied: the library is on its way to the disk, then the queue is acknowledged */
   unsigned long long save;
   unsigned pages, titles;
@@ -187,7 +187,8 @@ static struct {
  * when shows were without an episode list; in between, only what changed at WeTrakr. */
 #define WETRAKR_FULL_S (7 * 86400)
 #define WETRAKR_FULL_SOON_S 86400
-#define WETRAKR_FULL_KEY "wetrakrHistoryFull3" /* (3: once more for everyone, for the date of each episode) */
+#define WETRAKR_FULL_KEY "wetrakrHistoryFull4" /* (4: once more for everyone: a title with an odd id had stopped it) \
+                                                */
 /* Between two pages while the remote is in use: a page is a show's whole episode list. */
 #define WETRAKR_PAGE_GAP_MS 120
 #define WETRAKR_LIBRARY_WAIT_S 90
@@ -2158,6 +2159,7 @@ static void history_full_next(const char *scope, time_t at) {
   store_set(WETRAKR_FULL_KEY, v);
   store_remove("wetrakrHistoryFull");
   store_remove("wetrakrHistoryFull2");
+  store_remove("wetrakrHistoryFull3");
 }
 
 static void history_apply_reset(void) {
@@ -2198,11 +2200,12 @@ static int history_apply_export_start(void) {
 static void history_apply_finish(time_t now, int acknowledged) {
   lib_history_push_flush();
   if (historyApply.pages)
-    SB_DEBUG_LOG("[wetrakr-history] %s applied: pages=%u titles=%u in %.1f s, without episodes=%d, changes acknowledged=%zu%s\n",
-                 historyApply.full ? "whole history" : "changes", historyApply.pages, historyApply.titles,
-                 (double)(wetrakr_now_ms() - historyApply.startedMs) / 1000, historyApply.noMeta,
-                 acknowledged ? historyApply.queueCount : (size_t)0,
-                 historyApply.waitLibrary ? " (the account's list could not be read: tried again)" : "");
+    SB_DEBUG_LOG(
+        "[wetrakr-history] %s applied: pages=%u titles=%u in %.1f s, without episodes=%d, changes acknowledged=%zu%s\n",
+        historyApply.full ? "whole history" : "changes", historyApply.pages, historyApply.titles,
+        (double)(wetrakr_now_ms() - historyApply.startedMs) / 1000, historyApply.noMeta,
+        acknowledged ? historyApply.queueCount : (size_t)0,
+        historyApply.waitLibrary ? " (the library could not be read or matched: tried again)" : "");
   int again = historyApply.waitLibrary;
   if (acknowledged && historyApply.full)
     history_full_next(historyApply.scope, now + (historyApply.noMeta ? WETRAKR_FULL_SOON_S : WETRAKR_FULL_S));
@@ -2249,6 +2252,8 @@ static int history_apply_batch_now(time_t now) {
         else if (lib_history_title_new("movie", id, ids, NULL, originId, sizeof originId))
           resolved = WETRAKR_RESOLVE_FOUND;
       }
+      if (resolved == WETRAKR_RESOLVE_INVALID)
+        historyApply.waitLibrary = 1; /* (the library could not be matched) */
       if (resolved != WETRAKR_RESOLVE_FOUND) {
         SB_DEBUG_LOG("[wetrakr-history] no place in the library for movie %s\n", js_str(row, "remote_id", "?"));
         continue; /* one unknown title must not block other resolved rows */
@@ -2298,6 +2303,8 @@ static int history_apply_batch_now(time_t now) {
       if (known < 0) historyApply.waitLibrary = 1;
       else resolved = WETRAKR_RESOLVE_FOUND; /* added below, once its episodes are known */
     }
+    if (resolved == WETRAKR_RESOLVE_INVALID)
+      historyApply.waitLibrary = 1; /* (the library could not be matched) */
     if (resolved != WETRAKR_RESOLVE_FOUND) {
       SB_DEBUG_LOG("[wetrakr-history] no place in the library for show %s\n", remoteShow);
       cJSON_Delete(updates);

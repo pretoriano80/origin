@@ -151,8 +151,10 @@ int wetrakr_history_resolver_add_library_item(WetrakrHistoryResolver *r,
                                                const char *origin_id,
                                                const char *origin_type,
                                                const cJSON *ids, int hidden) {
-  if (!r || !valid_component(origin_id) || !origin_type ||
-      (strcmp(origin_type, "movie") && strcmp(origin_type, "series"))) return 0;
+  if (!r || !origin_type || (strcmp(origin_type, "movie") && strcmp(origin_type, "series")))
+    return 0;
+  if (!valid_component(origin_id))
+    return 1; /* no history names such an id: left out, the others are matched */
   int is_series = !strcmp(origin_type, "series");
   if (r->items >= r->max_items) return 0;
   if (!add_library_id(r, origin_id, is_series, hidden)) return 0;
@@ -203,8 +205,9 @@ int wetrakr_history_resolver_add_alias(WetrakrHistoryResolver *r, const char *re
   int is_series = !strcmp(remote_type, "show") || !strcmp(remote_type, "series");
   if (!is_series && strcmp(remote_type, "movie")) return 0;
   char normalized[RESOLVER_MAX_ID];
-  return normalize_id(kind, value, normalized, sizeof normalized) &&
-         slot_insert(r, normalized, origin_id, is_series, hidden);
+  if (!valid_component(origin_id) || !normalize_id(kind, value, normalized, sizeof normalized))
+    return 1; /* ("tt123:1:2", an addon's own "tt...") not an id of that kind: nothing to match it by */
+  return slot_insert(r, normalized, origin_id, is_series, hidden);
 }
 
 static const ResolverSlot *slot_find(const WetrakrHistoryResolver *r, const char *key, int is_series) {
