@@ -10,6 +10,7 @@
 #include "core/iptv_lists.h"
 #include "core/json.h"
 #include "core/store.h"
+#include "core/debuglog.h"
 #include "ui/shared.h"
 #include "ui/gfx.h"
 #include "ui/text.h"
@@ -380,6 +381,37 @@ static int cmp(const void *a, const void *b) {
   return d > 0 ? 1 : d < 0 ? -1 : 0;
 }
 static void head_want(void);
+/* the debug log: the series In progress, and why each is there. Once for each number of them */
+static void begun_log(void) {
+  static int told = -1;
+  int n = 0;
+  if (!debug_logs_on() || L.waiting)
+    return;
+  for (int i = 0; i < L.nall; i++)
+    n += L.all[i].type == 1 && L.all[i].going;
+  if (n == told)
+    return;
+  told = n;
+  fprintf(stderr, "[lib] series in progress: %d\n", n);
+  for (int i = 0; i < L.nall; i++) {
+    const Row *o = &L.all[i];
+    if (o->type != 1 || !o->going)
+      continue;
+    const cJSON *l = lib_get(o->id), *s = js_obj(l, "state"), *e;
+    int eps = 0;
+    cJSON_ArrayForEach(e, js_obj(s, "wetrakrOwnership"))
+      eps += cJSON_IsObject(e);
+    fprintf(stderr, "[lib]   %s (%s): %s, %s, WeTrakr has %d episode(s) of it, last watched %.10s\n", o->name, o->id,
+            o->hist ? "not in My List" : "in My List",
+            o->upTo ? "every episode out so far is watched, the series is not over"
+            : !js_str(s, "watched", "")[0] && !js_arr(s, "watchedEpisodes") && !js_arr(s, "nvEps")
+                ? "begun, but no episode is marked as watched"
+            : lib_series_fresh(o->id)        ? "episodes left to watch"
+            : js_num(s, "timeOffset", 0) > 0 ? "stopped in an episode"
+                                             : "its episode list could not be read or is old",
+            eps, js_str(s, "lastWatched", "-"));
+  }
+}
 static void render_list(int rise) {
   free(L.items);
   L.items = NULL;
@@ -404,6 +436,7 @@ static void render_list(int rise) {
   L.items = tmp;
   if (L.idx > L.n - 1)
     L.idx = L.n ? L.n - 1 : 0;
+  begun_log();
   if (rise)
     timer_start(&L.gridIn, 0.3f + 0.12f);
   /* (the pill row keeps its motion: a filter applied on the move must not snap it) */ /* a new filter or order: the

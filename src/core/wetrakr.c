@@ -2076,6 +2076,9 @@ void wetrakr_progress_changed(void) {
   planning_sync_request_debounced();
 }
 
+/* The history is laid over the library whole once a week, else only what changed at WeTrakr: not marks lost here, or
+ * titles whose copy from the account had none. "Sync WeTrakr now" and a new sign-in do it whole. */
+static int historyAgain;
 void wetrakr_sync_request(void) {
   tracking_status_cache_invalidate();
   planningSyncFullRequested = 1;
@@ -2084,6 +2087,7 @@ void wetrakr_sync_request(void) {
   activeOutboxScope[0] = activeOutboxOrigin[0] = 0;
   planning_log_origin_identity("Origin account/profile switched; queueing Planning and watched-history refresh");
   planning_sync_request_debounced();
+  historyAgain = 1;
   historySyncRequestedAt = time(NULL) + 3;
 }
 
@@ -2140,6 +2144,8 @@ static int history_origin_identity(char *out, size_t cap) {
 
 /* "scope when": when that account's whole history is due again */
 static int history_full_due(const char *scope, time_t now) {
+  if (historyAgain)
+    return 1;
   const char *kept = store_get(WETRAKR_FULL_KEY, "");
   size_t n = strlen(scope);
   if (strncmp(kept, scope, n) || kept[n] != ' ') return 1;
@@ -2570,6 +2576,9 @@ static void wetrakr_history_worker_tick(time_t now) {
       historyApply.tokenGeneration = tokenGeneration;
       snprintf(historyApply.scope, sizeof historyApply.scope, "%s", scope);
       historyApply.full = history_full_due(scope, now);
+      if (historyAgain)
+        store_remove(WETRAKR_FULL_KEY); /* (still due if the app is closed before its end) */
+      historyAgain = 0;
       historyApply.startedMs = wetrakr_now_ms();
       char originIdentity[256], originKey[320];
       const char *originKind = acct_is_nuvio() ? "nuvio" : "stremio";

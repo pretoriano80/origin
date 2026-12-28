@@ -4590,8 +4590,13 @@ static void on_pull_get(int st, const unsigned char *b, size_t n, void *ud) {
           libHooks->pulled(live, in);
         in->string = strdup(live->string);
         cJSON_ReplaceItemViaPointer(lib, live, in);
-      } else
+      } else {
         cJSON_AddItemToObject(lib, id, in);
+        SB_DEBUG_LOG("[lib] from the account, not here before: %.60s (%s), %s\n", js_str(it, "name", "-"), id,
+                     !js_bool(it, "removed", 0) ? "in My List"
+                     : js_bool(it, "temp", 0)   ? "played, never saved"
+                                                : "taken out");
+      }
       libIxGen++;
       r->changed = 1;
     }

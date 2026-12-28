@@ -25,7 +25,7 @@ Origin holds one WeTrakr account at a time, for the whole device. Every account 
 | **Planning** | Saved titles you have not begun | Added to My List |
 | **Dropped** | From a title's menu | The title leaves My List |
 
-What changes here goes out shortly after. Origin asks WeTrakr for news every 15 minutes, and for the lists every 30. **Settings > Keys > Sync WeTrakr now** does it at once. What could not be sent is kept on the device and sent later.
+What changes here goes out shortly after. Origin asks WeTrakr for news every 15 minutes, and for the lists every 30. **Settings > Keys > Sync WeTrakr now** does it at once, and lays the whole watched history over the library again (else once a week). What could not be sent is kept on the device and sent later.
 
 ### Planning
 WeTrakr keeps each title in one list only. A series you already began is therefore never sent to Planning, as that would take it out of Watching or Waiting. If you take back every watched mark of a series that is still saved, it is planned again.
