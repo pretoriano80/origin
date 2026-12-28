@@ -2,6 +2,7 @@
 #include "core/debuglog.h"
 #include "core/hlsrw.h"
 #include "core/convstat.h"
+#include "core/dcache.h"
 #include "core/net.h"
 #include "core/rdpar.h"
 #include "core/sbdts.h"
@@ -50,6 +51,7 @@ typedef struct {
   uint32_t cacheGeneration;
   char url[4096], req[512], resp[256], cacheIdentity[512], cacheDir[1024];
   uint64_t minTotal; /* a file shorter than this is not the one the identity names: a notice clip in its place */
+  uint64_t cap; /* the most the drive may hold for all titles */
 } Ent;
 static Ent ents[NENT];
 static int entAt;
@@ -57,7 +59,7 @@ static unsigned nextId = 1;
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static int lsock = -1, port;
 static char sessionDir[1024], sessionRoot[800], sessionDriveId[96];
-static unsigned sessionSerial, cachePartSerial;
+static unsigned sessionSerial;
 static dev_t sessionDev;
 static ino_t sessionIno;
 static int sessionSwept;
@@ -70,20 +72,11 @@ static int cacheExpireDays = -1;
 static unsigned cacheExpireConfigSerial;
 static time_t cacheExpireLastSweep;
 static char cacheExpireDriveId[96];
-#define CACHE_ENTRY_MAX (8ull * 1024 * 1024 * 1024)
 #define CACHE_TEMP_MAX (8ull * 1024 * 1024 * 1024)
-#define CACHE_PERSIST_MAX (20ull * 1024 * 1024 * 1024)
+#ifndef HPROXY_GB
+#define HPROXY_GB 30 /* (a test counts the size setting in smaller units) */
+#endif
 #define CACHE_FREE_FLOOR (2ull * 1024 * 1024 * 1024)
-
-typedef struct {
-  char magic[8];
-  uint32_t version, status, flags;
-  uint64_t bodyLen, rangeStart, rangeEnd, totalLen;
-  unsigned char baseKey[32];
-  char headers[2048];
-} CacheMeta;
-#define CACHE_HAS_RANGE 1u
-#define CACHE_FULL_OBJECT 2u
 
 static int send_all(int fd, const void *p, size_t n) {
   const char *c = p;
@@ -232,19 +225,7 @@ static void *cache_cleanup_immediate_later(void *arg) {
   free(c);
   return NULL;
 }
-static int cache_reader_path(const char *data, char *dir, size_t cap) {
-  if (!data || !*data || snprintf(dir, cap, "%s", data) >= (int)cap)
-    return 0;
-  char *slash = strrchr(dir, '/');
-  if (!slash || slash == dir)
-    return 0;
-  *slash = 0;
-  return 1;
-}
-static int cache_reader_enter(const char *data) {
-  char dir[1200];
-  if (!cache_reader_path(data, dir, sizeof dir))
-    return 0;
+static int cache_reader_enter(const char *dir) { /* a title's folder is in use: it is not removed meanwhile */
   pthread_mutex_lock(&cacheMu);
   if (__atomic_load_n(&cacheClearing, __ATOMIC_ACQUIRE)) {
     pthread_mutex_unlock(&cacheMu);
@@ -268,10 +249,7 @@ static int cache_reader_enter(const char *data) {
   pthread_mutex_unlock(&cacheMu);
   return 1;
 }
-static void cache_reader_leave(const char *data) {
-  char dir[1200];
-  if (!cache_reader_path(data, dir, sizeof dir))
-    return;
+static void cache_reader_leave(const char *dir) {
   pthread_mutex_lock(&cacheMu);
   CacheReadRef **p = &cacheReaders;
   while (*p) {
@@ -294,13 +272,16 @@ static int cache_dir_active_locked(const char *dir) {
   return 0;
 }
 #ifdef HPROXY_CACHE_TEST
-int hproxy_cache_test_reader_enter(const char *data) { return cache_reader_enter(data); }
-void hproxy_cache_test_reader_leave(const char *data) { cache_reader_leave(data); }
+int hproxy_cache_test_reader_enter(const char *dir) { return cache_reader_enter(dir); }
+void hproxy_cache_test_reader_leave(const char *dir) { cache_reader_leave(dir); }
 #endif
 void hproxy_cache_playback_end(void) {
   char old[1024], gone[1100], driveId[96];
   struct stat st;
+  dc_end();
   pthread_mutex_lock(&mu);
+  for (int i = 0; i < NENT; i++)
+    ents[i].cacheMode = HPROXY_CACHE_OFF; /* (a late request of the film just left does not start it again) */
   snprintf(old, sizeof old, "%s", sessionDir);
   snprintf(driveId, sizeof driveId, "%s", sessionDriveId);
   sessionDir[0] = 0;
@@ -379,7 +360,7 @@ static uint64_t cache_measure(const char *dir, time_t *used) {
   struct dirent *e;
   while ((e = readdir(d))) {
     char p[1400];
-    if (e->d_name[0] == '.' || snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p || lstat(p, &st) ||
+    if (snprintf(p, sizeof p, "%s/%s", dir, e->d_name) >= (int)sizeof p || lstat(p, &st) ||
         !S_ISREG(st.st_mode))
       continue;
     bytes += (uint64_t)st.st_size;
@@ -390,6 +371,18 @@ static uint64_t cache_measure(const char *dir, time_t *used) {
   return bytes;
 }
 #define MB(b) ((unsigned long long)((b) >> 20))
+/* a title's own note (core/dcache.c): 0 not finished, 1 played to its end, 2 none, so an older version's or a broken one */
+static int cache_title_done(const char *dir) {
+  char p[1300];
+  unsigned char h[16];
+  uint32_t done = 0;
+  FILE *f = snprintf(p, sizeof p, "%s/" DC_INFO, dir) < (int)sizeof p ? fopen(p, "rb") : NULL;
+  int ok = f && fread(h, 1, sizeof h, f) == sizeof h && !memcmp(h, "ORIGDC3", 8);
+  if (f)
+    fclose(f);
+  memcpy(&done, h + 12, sizeof done);
+  return !ok ? 2 : done != 0;
+}
 static double cache_hours(time_t since) {
   return difftime(time(NULL), since) / 3600;
 }
@@ -414,12 +407,12 @@ static int cache_content_expired_locked(const char *dir, dev_t dev, time_t cutof
       continue;
     if (fs.st_mtime > latest)
       latest = fs.st_mtime;
-    if (file->d_name[0] == '.' && (strstr(file->d_name, ".part-") || strstr(file->d_name, ".meta-")) &&
+    if (file->d_name[0] == '.' && strstr(file->d_name, ".tmp") &&
         fs.st_mtime >= now - 300)
       activeWrite = 1;
   }
   closedir(contents);
-  return !activeWrite && latest <= cutoff;
+  return !activeWrite && (latest <= cutoff || cache_title_done(dir) == 2);
 }
 static void cache_expire_now(const CacheExpire *c) {
   UsbDrive d;
@@ -637,400 +630,78 @@ static void cache_base_key(const Ent *e, unsigned char digest[32]) {
   memcpy(in + at, e->resp, c); at += c;
   sbc_sha256(in, at, digest);
 }
-static void cache_key(const Ent *e, const char *range, char hex[65]) {
-  unsigned char base[32], digest[32], in[32 + 256];
-  cache_base_key(e, base);
-  size_t r = strlen(range ? range : "");
-  if (r > sizeof in - sizeof base) {
-    hex[0] = 0;
-    return;
-  }
-  memcpy(in, base, sizeof base);
-  memcpy(in + sizeof base, range ? range : "", r);
-  sbc_sha256(in, sizeof base + r, digest);
-  for (int i = 0; i < 32; i++)
-    snprintf(hex + i * 2, 3, "%02x", digest[i]);
-  hex[64] = 0;
-}
-static int cache_paths(const Ent *e, const char *range, char *data, size_t dc, char *meta, size_t mc,
-                       char *part, size_t pc, char *mpart, size_t mpc) {
-  unsigned char base[32];
-  char baseHex[65], key[65], baseDir[1200];
-  cache_base_key(e, base);
-  for (int i = 0; i < 32; i++)
-    snprintf(baseHex + i * 2, 3, "%02x", base[i]);
-  baseHex[64] = 0;
-  cache_key(e, range, key);
-  if (!key[0] || snprintf(baseDir, sizeof baseDir, "%s/%s", e->cacheDir, baseHex) >= (int)sizeof baseDir ||
-      !cache_mkdir(baseDir))
+/* The bytes that can be written now for dir's title, under cap for all titles together. When that is below need, other
+   titles go: those played to their end first, then the one not used for the longest. One that is in use stays */
+static long long cache_room(const char *dir, uint64_t cap, uint64_t need) {
+  char root[1200];
+  const char *sl = strrchr(dir, '/');
+  if (!sl || snprintf(root, sizeof root, "%.*s", (int)(sl - dir), dir) >= (int)sizeof root)
     return 0;
-  unsigned serial = __atomic_add_fetch(&cachePartSerial, 1, __ATOMIC_RELAXED);
-  if (snprintf(data, dc, "%s/%s.dat", baseDir, key) >= (int)dc ||
-      snprintf(meta, mc, "%s/%s.meta", baseDir, key) >= (int)mc ||
-      snprintf(part, pc, "%s/.%s.part-%ld-%u", baseDir, key, (long)getpid(), serial) >= (int)pc ||
-      snprintf(mpart, mpc, "%s/.%s.meta-%ld-%u", baseDir, key, (long)getpid(), serial) >= (int)mpc)
-    return 0;
-  return 1;
-}
-static int cache_parse_range(const char *range, uint64_t total, uint64_t *start, uint64_t *end) {
-  if (!range || strncmp(range, "bytes=", 6) || strchr(range + 6, ','))
-    return 0;
-  const char *p = range + 6;
-  if (*p == '-') {
-    char *tail = NULL;
-    unsigned long long suffix = strtoull(p + 1, &tail, 10);
-    if (!tail || tail == p + 1 || *tail || !suffix || !total)
-      return 0;
-    *start = suffix >= total ? 0 : total - suffix;
-    *end = total - 1;
-  } else {
-    char *tail = NULL;
-    unsigned long long first = strtoull(p, &tail, 10);
-    if (!tail || tail == p || *tail != '-' || !total || first >= total)
-      return 0;
-    p = tail + 1;
-    *start = first;
-    if (!*p)
-      *end = total - 1;
-    else {
-      unsigned long long last = strtoull(p, &tail, 10);
-      if (!tail || tail == p || *tail || last < first)
-        return 0;
-      *end = last >= total ? total - 1 : last;
-    }
-  }
-  return *end >= *start;
-}
-static int cache_send_file(int fd, const char *data, const CacheMeta *m, int partial, uint64_t start,
-                           uint64_t end, int trackRead) {
-  if (trackRead && !cache_reader_enter(data))
-    return 0;
-  FILE *f = fopen(data, "rb");
-  if (!f) {
-    if (trackRead)
-      cache_reader_leave(data);
-    return 0;
-  }
-  uint64_t offset = partial ? start - m->rangeStart : 0;
-  uint64_t length = partial ? end - start + 1 : m->bodyLen;
-  if (fseeko(f, (off_t)offset, SEEK_SET)) {
-    fclose(f);
-    if (trackRead)
-      cache_reader_leave(data);
-    return 0;
-  }
-  char headBuf[4096];
-  int status = partial ? 206 : 200;
-  int n = snprintf(headBuf, sizeof headBuf, "HTTP/1.1 %d %s\r\n", status, partial ? "Partial Content" : "OK");
-  for (const char *p = m->headers; *p && n < (int)sizeof headBuf - 96;) {
-    const char *nl = strstr(p, "\r\n");
-    size_t l = nl ? (size_t)(nl - p) : strlen(p);
-    if (l && strncasecmp(p, "content-length:", 15) && strncasecmp(p, "content-range:", 14))
-      n += snprintf(headBuf + n, sizeof headBuf - (size_t)n, "%.*s\r\n", (int)l, p);
-    if (!nl)
-      break;
-    p = nl + 2;
-  }
-  if (partial)
-    n += snprintf(headBuf + n, sizeof headBuf - (size_t)n, "Content-Range: bytes %llu-%llu/%llu\r\n",
-                  (unsigned long long)start, (unsigned long long)end, (unsigned long long)m->totalLen);
-  n += snprintf(headBuf + n, sizeof headBuf - (size_t)n,
-                "Content-Length: %llu\r\nConnection: close\r\n\r\n", (unsigned long long)length);
-  if (n <= 0 || n >= (int)sizeof headBuf) {
-    fclose(f);
-    if (trackRead)
-      cache_reader_leave(data);
-    return 0;
-  }
-  if (!send_all(fd, headBuf, (size_t)n)) {
-    fclose(f);
-    if (trackRead)
-      cache_reader_leave(data);
-    return 1;
-  }
-  unsigned char buf[128 * 1024];
-  uint64_t left = length;
-  int ok = 1;
-  while (left) {
-    size_t want = left < sizeof buf ? (size_t)left : sizeof buf;
-    size_t k = fread(buf, 1, want, f);
-    if (!k || !send_all(fd, buf, k)) {
-      ok = 0;
-      break;
-    }
-    left -= k;
-  }
-  if (ferror(f))
-    ok = 0;
-  fclose(f);
-  if (ok) {
-    struct utimbuf t = { time(NULL), time(NULL) };
-    utime(data, &t); /* last use for LRU and content-level idle expiration */
-  }
-  if (trackRead)
-    cache_reader_leave(data);
-  fprintf(stderr, "[hproxy] debrid cache hit (%s)\n", m->status == 200 ? "full object" : "cached range");
-  return 1;
-}
-static int cache_pair_valid(const char *metaPath, const char *dataPath) {
-  struct stat mst, dst;
-  if (lstat(metaPath, &mst) || !S_ISREG(mst.st_mode) || S_ISLNK(mst.st_mode) || mst.st_uid != geteuid() ||
-      lstat(dataPath, &dst) || !S_ISREG(dst.st_mode) || S_ISLNK(dst.st_mode) || dst.st_uid != geteuid() ||
-      dst.st_dev != mst.st_dev)
-    return 0;
-  CacheMeta m;
-  FILE *f = fopen(metaPath, "rb");
-  if (!f)
-    return 0;
-  size_t got = fread(&m, 1, sizeof m, f);
-  fclose(f);
-  return got == sizeof m && !memcmp(m.magic, "ORIGDC1", 7) && m.version == 2 &&
-         (m.status == 200 || m.status == 206) && memchr(m.headers, 0, sizeof m.headers) &&
-         (m.flags & CACHE_HAS_RANGE) && m.totalLen && m.rangeEnd >= m.rangeStart && m.rangeEnd < m.totalLen &&
-         m.bodyLen == m.rangeEnd - m.rangeStart + 1 && m.bodyLen <= CACHE_ENTRY_MAX &&
-         (uint64_t)dst.st_size == m.bodyLen;
-}
-static int cache_recover_entry(const char *dataPath, const char *metaPath) {
-  char oldData[1280], oldMeta[1280];
-  struct stat ds, ms;
-  if (snprintf(oldData, sizeof oldData, "%s.old", dataPath) >= (int)sizeof oldData ||
-      snprintf(oldMeta, sizeof oldMeta, "%s.old", metaPath) >= (int)sizeof oldMeta)
-    return 0;
-  int hasOldData = !lstat(oldData, &ds), hasOldMeta = !lstat(oldMeta, &ms);
-  if (!hasOldData && !hasOldMeta)
-    return 0;
-  if (cache_pair_valid(metaPath, dataPath)) {
-    unlink(oldData);
-    unlink(oldMeta);
-    return 1;
-  }
-  /* A crash can happen between either pair of renames. Try every combination that can still form a valid pair. */
-  if (hasOldData && hasOldMeta && cache_pair_valid(oldMeta, oldData)) {
-    unlink(dataPath);
-    unlink(metaPath);
-    if (!rename(oldData, dataPath) && !rename(oldMeta, metaPath))
-      return cache_pair_valid(metaPath, dataPath);
-  }
-  if (hasOldData && cache_pair_valid(metaPath, oldData)) {
-    unlink(dataPath);
-    if (!rename(oldData, dataPath))
-      return cache_pair_valid(metaPath, dataPath);
-  }
-  if (hasOldMeta && cache_pair_valid(oldMeta, dataPath)) {
-    unlink(metaPath);
-    if (!rename(oldMeta, metaPath))
-      return cache_pair_valid(metaPath, dataPath);
-  }
-  unlink(oldData);
-  unlink(oldMeta);
-  return 0;
-}
-#ifdef HPROXY_CACHE_TEST
-int hproxy_cache_test_recover(const char *data, const char *meta) {
-  pthread_mutex_lock(&cacheMu);
-  int ok = cache_recover_entry(data, meta);
-  pthread_mutex_unlock(&cacheMu);
-  return ok;
-}
-#endif
-static int cache_entry_covers_range(const CacheMeta *m, const char *range) {
-  if (!range || !*range)
-    return (m->flags & CACHE_FULL_OBJECT) != 0;
-  uint64_t reqStart, reqEnd;
-  return cache_parse_range(range, m->totalLen, &reqStart, &reqEnd) && reqStart >= m->rangeStart &&
-         reqEnd <= m->rangeEnd;
-}
-#ifdef HPROXY_CACHE_TEST
-int hproxy_cache_test_entry_covers(uint64_t entryStart, uint64_t entryEnd, uint64_t total, const char *range) {
-  CacheMeta m;
-  memset(&m, 0, sizeof m);
-  m.flags = CACHE_HAS_RANGE;
-  m.rangeStart = entryStart;
-  m.rangeEnd = entryEnd;
-  m.totalLen = total;
-  return cache_entry_covers_range(&m, range);
-}
-#endif
-static int cache_try_entry(int fd, const char *metaPath, const char *dataPath, const char *range,
-                           const unsigned char baseKey[32], uint64_t minTotal, int trackRead) {
-  char oldData[1280], oldMeta[1280];
-  struct stat backup;
-  if (snprintf(oldData, sizeof oldData, "%s.old", dataPath) < (int)sizeof oldData &&
-      snprintf(oldMeta, sizeof oldMeta, "%s.old", metaPath) < (int)sizeof oldMeta &&
-      (!lstat(oldData, &backup) || !lstat(oldMeta, &backup))) {
-    pthread_mutex_lock(&cacheMu);
-    cache_recover_entry(dataPath, metaPath);
-    pthread_mutex_unlock(&cacheMu);
-  }
-  struct stat mst, st;
-  if (lstat(metaPath, &mst) || !S_ISREG(mst.st_mode) || S_ISLNK(mst.st_mode))
-    return 0;
-  CacheMeta m;
-  FILE *mf = fopen(metaPath, "rb");
-  if (!mf)
-    return 0;
-  size_t got = fread(&m, 1, sizeof m, mf);
-  fclose(mf);
-  if (got != sizeof m || memcmp(m.magic, "ORIGDC1", 7) || m.version != 2 ||
-      (m.status != 200 && m.status != 206) || !memchr(m.headers, 0, sizeof m.headers) ||
-      memcmp(m.baseKey, baseKey, 32) || !(m.flags & CACHE_HAS_RANGE) || !m.totalLen || m.totalLen < minTotal ||
-      m.rangeEnd < m.rangeStart || m.rangeEnd >= m.totalLen ||
-      m.bodyLen != m.rangeEnd - m.rangeStart + 1 || m.bodyLen > CACHE_ENTRY_MAX ||
-      lstat(dataPath, &st) || !S_ISREG(st.st_mode) || S_ISLNK(st.st_mode) || (uint64_t)st.st_size != m.bodyLen)
-    return 0;
-  if (!cache_entry_covers_range(&m, range))
-    return 0; /* one entry must cover the entire request; overlapping files are never stitched together */
-  if (!range || !*range)
-    return cache_send_file(fd, dataPath, &m, 0, 0, 0, trackRead);
-  uint64_t reqStart, reqEnd;
-  if (!cache_parse_range(range, m.totalLen, &reqStart, &reqEnd))
-    return 0;
-  return cache_send_file(fd, dataPath, &m, 1, reqStart, reqEnd, trackRead);
-}
-#ifdef HPROXY_CACHE_TEST
-int hproxy_cache_test_try(int fd, const char *meta, const char *data, const unsigned char key[32], uint64_t minTotal) {
-  return cache_try_entry(fd, meta, data, "bytes=100-104", key, minTotal, 0);
-}
-#endif
-static int cache_read_hit(int fd, const Ent *e, const char *range, int head) {
-  if (!e->cacheMode || head || __atomic_load_n(&cacheClearing, __ATOMIC_ACQUIRE) ||
-      (e->cacheMode == HPROXY_CACHE_PERSISTENT &&
-       e->cacheGeneration != __atomic_load_n(&cacheGeneration, __ATOMIC_ACQUIRE)))
-    return 0;
-  unsigned char baseKey[32];
-  char baseHex[65], baseDir[1200], exactKey[65], exactMeta[1200], exactData[1200];
-  cache_base_key(e, baseKey);
-  for (int i = 0; i < 32; i++)
-    snprintf(baseHex + i * 2, 3, "%02x", baseKey[i]);
-  baseHex[64] = 0;
-  if (snprintf(baseDir, sizeof baseDir, "%s/%s", e->cacheDir, baseHex) >= (int)sizeof baseDir)
-    return 0;
-  struct stat baseStat;
-  if (lstat(baseDir, &baseStat) || !S_ISDIR(baseStat.st_mode) || S_ISLNK(baseStat.st_mode) ||
-      baseStat.st_uid != geteuid())
-    return 0;
-  char fullKey[65];
-  cache_key(e, "", fullKey);
-  cache_key(e, range, exactKey);
-  if (range && *range && fullKey[0] &&
-      snprintf(exactMeta, sizeof exactMeta, "%s/%s.meta", baseDir, fullKey) < (int)sizeof exactMeta &&
-      snprintf(exactData, sizeof exactData, "%s/%s.dat", baseDir, fullKey) < (int)sizeof exactData &&
-      cache_try_entry(fd, exactMeta, exactData, range, baseKey, e->minTotal, e->cacheMode == HPROXY_CACHE_PERSISTENT))
-    return 1;
-  if (exactKey[0] && snprintf(exactMeta, sizeof exactMeta, "%s/%s.meta", baseDir, exactKey) < (int)sizeof exactMeta &&
-      snprintf(exactData, sizeof exactData, "%s/%s.dat", baseDir, exactKey) < (int)sizeof exactData &&
-      cache_try_entry(fd, exactMeta, exactData, range, baseKey, e->minTotal, e->cacheMode == HPROXY_CACHE_PERSISTENT))
-    return 1;
-  DIR *d = opendir(baseDir);
-  if (!d)
-    return 0;
-  struct dirent *entry;
-  int hit = 0, checked = 0;
-  while (!hit && checked < 512 && (entry = readdir(d))) {
-    size_t nl = strlen(entry->d_name);
-    if (nl < 6 || strcmp(entry->d_name + nl - 5, ".meta") || !strcmp(entry->d_name, exactKey))
-      continue;
-    checked++;
-    char metaPath[1200], dataPath[1200];
-    if (snprintf(metaPath, sizeof metaPath, "%s/%s", baseDir, entry->d_name) >= (int)sizeof metaPath)
-      continue;
-    size_t z = strlen(metaPath);
-    memcpy(dataPath, metaPath, z - 5);
-    strcpy(dataPath + z - 5, ".dat");
-    hit = cache_try_entry(fd, metaPath, dataPath, range, baseKey, e->minTotal, e->cacheMode == HPROXY_CACHE_PERSISTENT);
-  }
-  closedir(d);
-  return hit;
-}
-static void cache_prune(const char *dir, int mode, const char *keep) {
-  uint64_t cap = mode == HPROXY_CACHE_PERSISTENT ? CACHE_PERSIST_MAX : CACHE_TEMP_MAX;
   for (;;) {
-    DIR *d = opendir(dir);
+    uint64_t total = 0, vicSize = 0;
+    char victim[1200] = "";
+    int vicDone = 0;
+    time_t vicUsed = 0;
+    DIR *d = opendir(root);
     if (!d)
-      return;
+      return 0;
     struct dirent *e;
-    char oldest[1200] = "", oldestMeta[1200] = "", oldestDir[1200] = "";
-    time_t oldTime = 0;
-    int haveOld = 0;
-    uint64_t total = 0;
     while ((e = readdir(d))) {
-      if (e->d_name[0] == '.')
+      char p[1200];
+      struct stat st;
+      time_t used;
+      if (!cache_hash_dir(e->d_name) || snprintf(p, sizeof p, "%s/%s", root, e->d_name) >= (int)sizeof p ||
+          lstat(p, &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid())
         continue;
-      char sub[1200];
-      if (snprintf(sub, sizeof sub, "%s/%s", dir, e->d_name) >= (int)sizeof sub)
+      uint64_t size = cache_measure(p, &used);
+      total += size;
+      if (!strcmp(p, dir))
         continue;
-      struct stat ds;
-      if (lstat(sub, &ds) || !S_ISDIR(ds.st_mode) || S_ISLNK(ds.st_mode))
-        continue;
-      DIR *sd = opendir(sub);
-      if (!sd)
-        continue;
-      struct dirent *se;
-      while ((se = readdir(sd))) {
-        size_t l = strlen(se->d_name);
-        if (l < 5 || strcmp(se->d_name + l - 4, ".dat"))
+      int done = cache_title_done(p);
+      if (!victim[0] || done > vicDone || (done == vicDone && used < vicUsed)) {
+        pthread_mutex_lock(&cacheMu);
+        int busy = cache_dir_active_locked(p);
+        pthread_mutex_unlock(&cacheMu);
+        if (busy)
           continue;
-        char p[1200], mp[1200];
-        if (snprintf(p, sizeof p, "%s/%s", sub, se->d_name) >= (int)sizeof p)
-          continue;
-        struct stat st;
-        if (lstat(p, &st) || !S_ISREG(st.st_mode) || S_ISLNK(st.st_mode))
-          continue;
-        total += (uint64_t)st.st_size;
-        if (keep && !strcmp(p, keep))
-          continue;
-        if (!haveOld || st.st_mtime < oldTime) {
-          haveOld = 1;
-          oldTime = st.st_mtime;
-          snprintf(oldest, sizeof oldest, "%s", p);
-          snprintf(oldestDir, sizeof oldestDir, "%s", sub);
-          size_t z = strlen(p);
-          if (z + 1 < sizeof mp) {
-            memcpy(mp, p, z - 4);
-            strcpy(mp + z - 4, ".meta");
-            snprintf(oldestMeta, sizeof oldestMeta, "%s", mp);
-          } else
-            oldestMeta[0] = 0;
-        }
+        snprintf(victim, sizeof victim, "%s", p);
+        vicDone = done;
+        vicUsed = used;
+        vicSize = size;
       }
-      closedir(sd);
     }
     closedir(d);
-    int lowFree = 0;
+    long long room = cap ? (long long)cap - (long long)total : (1ll << 50);
 #ifdef __linux__
     struct statvfs v;
-    if (!statvfs(dir, &v))
-      lowFree = (uint64_t)v.f_bavail * v.f_frsize < CACHE_FREE_FLOOR;
+    if (!statvfs(root, &v)) {
+      long long fr = (long long)((uint64_t)v.f_bavail * v.f_frsize) - (long long)CACHE_FREE_FLOOR;
+      room = fr < room ? fr : room;
+    }
 #endif
-    if (total <= cap && !lowFree)
-      return;
-    if (!oldest[0])
-      return;
-    SB_DEBUG_LOG("[usb-cache] made room: the part unused the longest (%.1f h) removed, %llu MB kept of %llu%s\n",
-                 cache_hours(oldTime), MB(total), MB(cap), lowFree ? ", the drive is nearly full" : "");
-    unlink(oldest);
-    if (oldestMeta[0])
-      unlink(oldestMeta);
-    if (oldestDir[0])
-      rmdir(oldestDir);
+    if (room >= (long long)need || !victim[0])
+      return room > 0 ? room : 0;
+    int gone = 0;
+    pthread_mutex_lock(&cacheMu);
+    if (!cache_dir_active_locked(victim)) {
+      cache_rm_tree(victim);
+      gone = !rmdir(victim);
+    }
+    pthread_mutex_unlock(&cacheMu);
+    SB_DEBUG_LOG("[usb-cache] made room: title %.8s removed (%s, unused for %.1f h, %llu MB)\n",
+                 strrchr(victim, '/') + 1,
+                 vicDone == 2 ? "an older version's"
+                 : vicDone    ? "played to its end"
+                              : "not finished",
+                 cache_hours(vicUsed), MB(vicSize));
+    if (!gone)
+      return room > 0 ? room : 0;
   }
 }
-static void cache_abort(FILE **f, const char *part, const char *mpart) {
-  if (*f) {
-    fclose(*f);
-    *f = NULL;
-  }
-  if (part && *part)
-    unlink(part);
-  if (mpart && *mpart)
-    unlink(mpart);
-}
-
 /* one answer's head, kept until its end so it is sent once, for the last hop (redirects are followed here) */
 typedef struct {
-  int fd, head, sent, status, failed, cacheMode;
-  uint32_t cacheGeneration;
-  char hdr[2048], range[256];
+  int fd, head, sent, status, failed;
+  char hdr[2048];
   size_t hl;
   const Ent *e;
   /* an HLS playlist: held whole (its head too) and sent with its addresses made local (core/hlsrw.h); base is the
@@ -1039,10 +710,6 @@ typedef struct {
   char *body, held[3072], base[4096];
   size_t bn, heldN;
   unsigned id;
-  FILE *cacheFile;
-  uint64_t cacheBytes;
-  char cacheData[1200], cacheMeta[1200], cachePart[1200], cacheMetaPart[1200];
-  CacheMeta cache;
 } Conn;
 #define PL_MAX (2 << 20) /* a bigger "playlist" is passed on as it is */
 static const char *const PASS[] = {
@@ -1097,338 +764,6 @@ static int all_of_it(const Conn *c) {
   }
   return 0;
 }
-static int header_value(const char *headers, const char *name, char *out, size_t cap) {
-  size_t nl = strlen(name);
-  out[0] = 0;
-  for (const char *p = headers; *p;) {
-    const char *end = strstr(p, "\r\n");
-    size_t len = end ? (size_t)(end - p) : strlen(p);
-    if (len > nl && !strncasecmp(p, name, nl) && p[nl] == ':') {
-      const char *v = p + nl + 1;
-      while (v < p + len && (*v == ' ' || *v == '\t'))
-        v++;
-      size_t n = (size_t)(p + len - v);
-      if (n >= cap)
-        n = cap - 1;
-      memcpy(out, v, n);
-      out[n] = 0;
-      return 1;
-    }
-    if (!end)
-      break;
-    p = end + 2;
-  }
-  return 0;
-}
-static int cache_response_ok(Conn *c) {
-  if (!c->cacheMode || c->head)
-    return 0;
-  if (!c->range[0])
-    return c->status == 200;
-  if (c->status != 206)
-    return 0;
-  uint64_t reqStart = 0, reqEnd = 0;
-  unsigned long long crStart = 0, crEnd = 0, total = 0;
-  char cr[160];
-  if (!header_value(c->hdr, "content-range", cr, sizeof cr) ||
-      sscanf(cr, "bytes %llu-%llu/%llu", &crStart, &crEnd, &total) != 3 || crEnd < crStart || total <= crEnd ||
-      !cache_parse_range(c->range, total, &reqStart, &reqEnd))
-    return 0;
-  return reqStart == crStart && reqEnd == crEnd;
-}
-static int cache_header_allowed(const char *line, size_t len) {
-  static const char *const names[] = { "content-type", "content-range", "accept-ranges", "last-modified", "etag" };
-  const char *colon = memchr(line, ':', len);
-  if (!colon)
-    return 0;
-  size_t n = (size_t)(colon - line);
-  for (size_t i = 0; i < sizeof names / sizeof *names; i++)
-    if (strlen(names[i]) == n && !strncasecmp(line, names[i], n))
-      return 1;
-  return 0;
-}
-static void cache_begin(Conn *c) {
-  if (!cache_response_ok(c) || !c->cachePart[0] || __atomic_load_n(&cacheClearing, __ATOMIC_ACQUIRE) ||
-      (c->cacheMode == HPROXY_CACHE_PERSISTENT &&
-       c->cacheGeneration != __atomic_load_n(&cacheGeneration, __ATOMIC_ACQUIRE)))
-    return;
-  memset(&c->cache, 0, sizeof c->cache);
-  memcpy(c->cache.magic, "ORIGDC1", 7);
-  c->cache.version = 2;
-  c->cache.status = (uint32_t)c->status;
-  cache_base_key(c->e, c->cache.baseKey);
-  size_t n = strlen(c->hdr);
-  if (n >= sizeof c->cache.headers)
-    return;
-  memcpy(c->cache.headers, c->hdr, n + 1);
-  for (const char *p = c->e->resp; *p;) {
-    const char *nl = strchr(p, '\n');
-    size_t l = nl ? (size_t)(nl - p) : strlen(p);
-    if (l && p[l - 1] == '\r')
-      l--;
-    if (l && cache_header_allowed(p, l) && n + l + 3 < sizeof c->cache.headers) {
-      memcpy(c->cache.headers + n, p, l);
-      n += l;
-      c->cache.headers[n++] = '\r';
-      c->cache.headers[n++] = '\n';
-      c->cache.headers[n] = 0;
-    }
-    if (!nl)
-      break;
-    p = nl + 1;
-  }
-  c->cacheFile = fopen(c->cachePart, "wb");
-}
-static void cache_write_body(Conn *c, const unsigned char *p, size_t n) {
-  if (!c->cacheFile)
-    return;
-  if (__atomic_load_n(&cacheClearing, __ATOMIC_ACQUIRE) ||
-      (c->cacheMode == HPROXY_CACHE_PERSISTENT &&
-       c->cacheGeneration != __atomic_load_n(&cacheGeneration, __ATOMIC_ACQUIRE))) {
-    cache_abort(&c->cacheFile, c->cachePart, c->cacheMetaPart);
-    return;
-  }
-  if (c->cacheBytes + n > CACHE_ENTRY_MAX) {
-    cache_abort(&c->cacheFile, c->cachePart, c->cacheMetaPart);
-    return;
-  }
-#ifdef __linux__
-  if ((c->cacheBytes >> 20) != ((c->cacheBytes + n) >> 20)) {
-    struct statvfs v;
-    if (!statvfs(c->e->cacheDir, &v) && (uint64_t)v.f_bavail * v.f_frsize < CACHE_FREE_FLOOR + n) {
-      cache_abort(&c->cacheFile, c->cachePart, c->cacheMetaPart);
-      return;
-    }
-  }
-#endif
-  if (fwrite(p, 1, n, c->cacheFile) != n) {
-    cache_abort(&c->cacheFile, c->cachePart, c->cacheMetaPart);
-    return;
-  }
-  c->cacheBytes += n;
-}
-static int cache_existing_covers_partial(const Conn *c) {
-  CacheMeta old;
-  struct stat st;
-  FILE *f = fopen(c->cacheMeta, "rb");
-  if (!f)
-    return 0;
-  size_t n = fread(&old, 1, sizeof old, f);
-  fclose(f);
-  return n == sizeof old && !memcmp(old.magic, "ORIGDC1", 7) && old.version == 2 && old.status == 206 &&
-         (old.flags & CACHE_HAS_RANGE) && memchr(old.headers, 0, sizeof old.headers) &&
-         !memcmp(old.baseKey, c->cache.baseKey, sizeof old.baseKey) && old.totalLen == c->cache.totalLen &&
-         old.rangeStart == c->cache.rangeStart && old.rangeEnd >= c->cache.rangeEnd &&
-         old.rangeEnd < old.totalLen && old.bodyLen == old.rangeEnd - old.rangeStart + 1 &&
-         !lstat(c->cacheData, &st) && S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode) &&
-         (uint64_t)st.st_size == old.bodyLen;
-}
-
-#ifdef HPROXY_CACHE_TEST
-int hproxy_cache_test_existing_covers_partial(const char *data, const char *meta, const unsigned char baseKey[32],
-                                               uint64_t total, uint64_t start, uint64_t end) {
-  Conn c;
-  memset(&c, 0, sizeof c);
-  snprintf(c.cacheData, sizeof c.cacheData, "%s", data);
-  snprintf(c.cacheMeta, sizeof c.cacheMeta, "%s", meta);
-  memcpy(c.cache.baseKey, baseKey, sizeof c.cache.baseKey);
-  c.cache.totalLen = total;
-  c.cache.rangeStart = start;
-  c.cache.rangeEnd = end;
-  return cache_existing_covers_partial(&c);
-}
-#endif
-static int cache_commit_entry(Conn *c, int partial) {
-  FILE *mf = fopen(c->cacheMetaPart, "wb");
-  if (!mf || fwrite(&c->cache, 1, sizeof c->cache, mf) != sizeof c->cache || fflush(mf)
-#ifdef __linux__
-      || fsync(fileno(mf))
-#endif
-  ) {
-    if (mf)
-      fclose(mf);
-    unlink(c->cachePart);
-    unlink(c->cacheMetaPart);
-    return 0;
-  }
-  if (fclose(mf)) {
-    unlink(c->cachePart);
-    unlink(c->cacheMetaPart);
-    return 0;
-  }
-  int ok;
-  pthread_mutex_lock(&cacheMu);
-  if (__atomic_load_n(&cacheClearing, __ATOMIC_ACQUIRE) ||
-      (c->cacheMode == HPROXY_CACHE_PERSISTENT &&
-       c->cacheGeneration != __atomic_load_n(&cacheGeneration, __ATOMIC_ACQUIRE))) {
-    pthread_mutex_unlock(&cacheMu);
-    unlink(c->cachePart);
-    unlink(c->cacheMetaPart);
-    return 0;
-  }
-  cache_recover_entry(c->cacheData, c->cacheMeta);
-  if (partial && cache_existing_covers_partial(c)) {
-    pthread_mutex_unlock(&cacheMu);
-    unlink(c->cachePart);
-    unlink(c->cacheMetaPart);
-    return 1; /* never replace a longer, already verified prefix with a shorter one */
-  }
-  char oldData[1280], oldMeta[1280];
-  struct stat dataStat, metaStat;
-  int hadData = 0, hadMeta = 0, movedData = 0, movedMeta = 0, newData = 0, newMeta = 0;
-  ok = 1;
-  if (snprintf(oldData, sizeof oldData, "%s.old", c->cacheData) >= (int)sizeof oldData ||
-      snprintf(oldMeta, sizeof oldMeta, "%s.old", c->cacheMeta) >= (int)sizeof oldMeta) {
-    ok = 0;
-  } else if ((unlink(oldData) && errno != ENOENT) || (unlink(oldMeta) && errno != ENOENT)) {
-    ok = 0;
-  } else {
-    if (!lstat(c->cacheData, &dataStat))
-      hadData = 1;
-    else if (errno != ENOENT)
-      ok = 0;
-    if (!lstat(c->cacheMeta, &metaStat))
-      hadMeta = 1;
-    else if (errno != ENOENT)
-      ok = 0;
-    if ((hadData && (!S_ISREG(dataStat.st_mode) || S_ISLNK(dataStat.st_mode) || dataStat.st_uid != geteuid())) ||
-        (hadMeta && (!S_ISREG(metaStat.st_mode) || S_ISLNK(metaStat.st_mode) || metaStat.st_uid != geteuid())))
-      ok = 0;
-    if (ok && hadData) {
-      movedData = !rename(c->cacheData, oldData);
-      ok = movedData;
-    }
-    if (ok && hadMeta) {
-      movedMeta = !rename(c->cacheMeta, oldMeta);
-      ok = movedMeta;
-    }
-    if (ok) {
-      newData = !rename(c->cachePart, c->cacheData);
-      ok = newData;
-    }
-    if (ok) {
-      newMeta = !rename(c->cacheMetaPart, c->cacheMeta);
-      ok = newMeta;
-    }
-  }
-  if (!ok) {
-    if (newData)
-      unlink(c->cacheData);
-    if (newMeta)
-      unlink(c->cacheMeta);
-    if (movedData)
-      rename(oldData, c->cacheData);
-    if (movedMeta)
-      rename(oldMeta, c->cacheMeta);
-  } else {
-    unlink(oldData);
-    unlink(oldMeta);
-    cache_prune(c->e->cacheDir, c->cacheMode, c->cacheData);
-  }
-  pthread_mutex_unlock(&cacheMu);
-  if (!ok) {
-    unlink(c->cachePart);
-    unlink(c->cacheMetaPart);
-    return 0;
-  }
-  if (!partial)
-    SB_DEBUG_LOG("[usb-cache] whole answer saved (%llu-%llu/%llu, %llu bytes)\n",
-                 (unsigned long long)c->cache.rangeStart, (unsigned long long)c->cache.rangeEnd,
-                 (unsigned long long)c->cache.totalLen, (unsigned long long)c->cacheBytes);
-  if (partial)
-    fprintf(stderr, "[hproxy] debrid cache partial range saved (%llu-%llu/%llu, %llu bytes)\n",
-            (unsigned long long)c->cache.rangeStart, (unsigned long long)c->cache.rangeEnd,
-            (unsigned long long)c->cache.totalLen, (unsigned long long)c->cacheBytes);
-  return 1;
-}
-
-static void cache_finish(Conn *c, int httpStatus) {
-  if (!c->cacheFile)
-    return;
-  if (__atomic_load_n(&cacheClearing, __ATOMIC_ACQUIRE) ||
-      (c->cacheMode == HPROXY_CACHE_PERSISTENT &&
-       c->cacheGeneration != __atomic_load_n(&cacheGeneration, __ATOMIC_ACQUIRE))) {
-    cache_abort(&c->cacheFile, c->cachePart, c->cacheMetaPart);
-    return;
-  }
-
-  int ioOk = fflush(c->cacheFile) == 0;
-#ifdef __linux__
-  if (ioOk && fsync(fileno(c->cacheFile)))
-    ioOk = 0;
-#endif
-  if (fclose(c->cacheFile))
-    ioOk = 0;
-  c->cacheFile = NULL;
-  if (!ioOk) {
-    cache_abort(&c->cacheFile, c->cachePart, c->cacheMetaPart);
-    return;
-  }
-
-  int complete = !c->failed && c->sent && c->cacheBytes &&
-                 (httpStatus == 200 || httpStatus == 206) && (uint32_t)httpStatus == c->cache.status;
-  int partial = 0;
-  char cl[64], cr[160];
-  unsigned long long expected = 0;
-  int hasLength = header_value(c->cache.headers, "content-length", cl, sizeof cl);
-  if (hasLength) {
-    char *tail = NULL;
-    expected = strtoull(cl, &tail, 10);
-    if (!tail || tail == cl || *tail || !expected)
-      hasLength = 0;
-  }
-
-  if (complete && hasLength && expected != c->cacheBytes)
-    complete = 0;
-
-  if (complete && c->cache.status == 200) {
-    c->cache.flags = CACHE_HAS_RANGE | CACHE_FULL_OBJECT;
-    c->cache.rangeStart = 0;
-    c->cache.rangeEnd = c->cacheBytes - 1;
-    c->cache.totalLen = c->cacheBytes;
-    c->cache.bodyLen = c->cacheBytes;
-  } else if (complete && c->cache.status == 206) {
-    unsigned long long start = 0, end = 0, total = 0;
-    if (!header_value(c->cache.headers, "content-range", cr, sizeof cr) ||
-        sscanf(cr, "bytes %llu-%llu/%llu", &start, &end, &total) != 3 || end < start || total <= end ||
-        c->cacheBytes != end - start + 1) {
-      complete = 0;
-    } else {
-      c->cache.flags = CACHE_HAS_RANGE;
-      c->cache.rangeStart = start;
-      c->cache.rangeEnd = end;
-      c->cache.totalLen = total;
-      c->cache.bodyLen = c->cacheBytes;
-    }
-  }
-
-  /* A disconnected player or interrupted upstream transfer may still leave a safe, contiguous prefix of a
-     validated 206 response. Keep it only when Content-Length agrees with the complete Content-Range. */
-  if (!complete && c->sent && c->cacheBytes && c->cache.status == 206 && httpStatus <= 0 && hasLength &&
-      header_value(c->cache.headers, "content-range", cr, sizeof cr)) {
-    unsigned long long start = 0, end = 0, total = 0;
-    char extra;
-    if (sscanf(cr, "bytes %llu-%llu/%llu%c", &start, &end, &total, &extra) == 3 && end >= start && total > end &&
-        expected == end - start + 1 && c->cacheBytes < expected && c->cacheBytes <= total - start) {
-      c->cache.flags = CACHE_HAS_RANGE;
-      c->cache.rangeStart = start;
-      c->cache.rangeEnd = start + c->cacheBytes - 1;
-      c->cache.totalLen = total;
-      c->cache.bodyLen = c->cacheBytes;
-      partial = 1;
-    }
-  }
-
-  if ((!complete && !partial) || c->cache.totalLen < c->e->minTotal) {
-    if (complete || partial)
-      SB_DEBUG_LOG("[usb-cache] not kept: a file of %llu KB where the addon promised over %llu MB\n",
-                   (unsigned long long)(c->cache.totalLen >> 10), MB(c->e->minTotal));
-    cache_abort(&c->cacheFile, c->cachePart, c->cacheMetaPart);
-    return;
-  }
-  cache_commit_entry(c, partial);
-}
-
 static void on_hdr(const char *line, void *ud) {
   Conn *c = ud;
   if (c->sent || c->pl)
@@ -1462,7 +797,6 @@ static void on_hdr(const char *line, void *ud) {
       c->heldN = (size_t)head_make(c, c->held, sizeof c->held, -1);
       return;
     }
-    cache_begin(c); /* only a complete 200 or a matching single-range 206 can be cached */
     char head[3072];
     int k = head_make(c, head, sizeof head, -1);
     c->sent = 1;
@@ -1516,7 +850,6 @@ static int on_body(const unsigned char *p, size_t n, void *ud) {
     c->failed = 1;
     return 0;
   }
-  cache_write_body(c, p, n); /* a cache write failure never interrupts playback */
   return 1;
 }
 static void pl_send(Conn *c) { /* the playlist, whole, its addresses local */
@@ -2594,6 +1927,31 @@ static void conv_serve(int fd, unsigned id, const char *path, int head) {
 static int send_fd(void *ctx, const void *p, size_t n) {
   return send_all(*(int *)ctx, p, n);
 }
+/* a Debrid / TorBox film: answered from what is read ahead of it (core/dcache.c). 0: passed on as any other */
+static int read_ahead(int fd, const Ent *e, const char *range, int head) {
+  if (!e->cacheMode || (e->cacheMode == HPROXY_CACHE_PERSISTENT &&
+                        e->cacheGeneration != __atomic_load_n(&cacheGeneration, __ATOMIC_ACQUIRE)))
+    return 0;
+  DcOpen o;
+  memset(&o, 0, sizeof o);
+  o.url = e->url;
+  o.req = e->req;
+  o.resp = e->resp;
+  cache_base_key(e, o.key);
+  if (e->cacheMode != HPROXY_CACHE_MEMORY) {
+    char hex[65];
+    for (int i = 0; i < 32; i++)
+      snprintf(hex + i * 2, 3, "%02x", o.key[i]);
+    if (snprintf(o.dir, sizeof o.dir, "%s/%s", e->cacheDir, hex) >= (int)sizeof o.dir)
+      o.dir[0] = 0;
+  }
+  o.minTotal = e->minTotal;
+  o.cap = e->cap;
+  o.room = cache_room;
+  o.opened = cache_reader_enter;
+  o.closed = cache_reader_leave;
+  return dc_serve(fd, &o, range, head);
+}
 static void *serve(void *a) {
   plat_thread_background(5);
   int fd = (int)(intptr_t)a;
@@ -2661,7 +2019,7 @@ static void *serve(void *a) {
         snprintf(hdrs + hl, sizeof hdrs - hl, "Range: %s\n", range);
       }
       int head = !strcmp(method, "HEAD");
-      if (cache_read_hit(fd, &e, range, head)) {
+      if (read_ahead(fd, &e, range, head)) {
         close(fd);
         return NULL;
       }
@@ -2672,18 +2030,10 @@ static void *serve(void *a) {
       c.head = head;
       c.id = id;
       snprintf(c.base, sizeof c.base, "%s", e.url);
-      c.cacheMode = e.cacheMode;
-      c.cacheGeneration = e.cacheGeneration;
-      snprintf(c.range, sizeof c.range, "%s", range);
-      if (c.cacheMode && !cache_paths(&e, range, c.cacheData, sizeof c.cacheData, c.cacheMeta,
-                                      sizeof c.cacheMeta, c.cachePart, sizeof c.cachePart,
-                                      c.cacheMetaPart, sizeof c.cacheMetaPart))
-        c.cacheMode = 0;
       int st = net_pipe_sync(e.url, hdrs, c.head, on_hdr, on_body, &c, 60);
       if (c.pl && !c.failed && (st == 200 || st == 206))
         pl_send(&c); /* (one cut short is not sent: the player asks again) */
       free(c.body);
-      cache_finish(&c, st);
       if (!c.sent) {
         char b[128];
         int k = snprintf(b, sizeof b, "HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
@@ -2798,7 +2148,7 @@ int hproxy_url_ex(const char *url, const char *req, const char *resp, int cacheM
                   double size, char *out, size_t cap) {
   if (!url || !out || !cap)
     return 0;
-  if (cacheMode < HPROXY_CACHE_OFF || cacheMode > HPROXY_CACHE_PERSISTENT)
+  if (cacheMode < HPROXY_CACHE_OFF || cacheMode > HPROXY_CACHE_MEMORY)
     cacheMode = HPROXY_CACHE_OFF;
   if (!start()) {
     snprintf(out, cap, "%s", url);
@@ -2808,8 +2158,15 @@ int hproxy_url_ex(const char *url, const char *req, const char *resp, int cacheM
   pthread_mutex_lock(&mu);
   if (__atomic_load_n(&cacheClearing, __ATOMIC_ACQUIRE))
     cacheMode = HPROXY_CACHE_OFF;
-  if (cacheMode && !cache_dir_for_mode_locked(cacheMode, cacheDir, sizeof cacheDir))
-    cacheMode = HPROXY_CACHE_OFF;
+  if (cacheMode && cacheMode != HPROXY_CACHE_MEMORY && !cache_dir_for_mode_locked(cacheMode, cacheDir, sizeof cacheDir))
+    cacheMode = HPROXY_CACHE_MEMORY; /* (the drive can't be written: the film is still read ahead) */
+  uint64_t capB = CACHE_TEMP_MAX;
+  if (cacheMode == HPROXY_CACHE_PERSISTENT) {
+    char k[128];
+    snprintf(k, sizeof k, "debridCacheMax_%s", sessionDriveId);
+    int gb = atoi(store_get(k, "20"));
+    capB = gb > 0 ? (uint64_t)gb << HPROXY_GB : 0;
+  }
   Ent *e = NULL;
   for (int i = 0; i < NENT; i++)
     if (ents[i].id && ents[i].cacheMode == cacheMode && !strcmp(ents[i].url, url) &&
@@ -2828,6 +2185,7 @@ int hproxy_url_ex(const char *url, const char *req, const char *resp, int cacheM
   }
   e->minTotal = size > 0 && size < 1e15 ? (uint64_t)(size / 2) : 0; /* (half: an addon may round it) */
   e->cacheMode = cacheMode;
+  e->cap = capB;
   e->cacheGeneration = cacheMode == HPROXY_CACHE_PERSISTENT
                            ? __atomic_load_n(&cacheGeneration, __ATOMIC_ACQUIRE)
                            : 0;
@@ -2836,7 +2194,7 @@ int hproxy_url_ex(const char *url, const char *req, const char *resp, int cacheM
     unsigned char k[32];
     cache_base_key(e, k);
     fprintf(stderr, "[usb-cache] this stream is title %02x%02x%02x%02x, %s, known by %s\n", k[0], k[1], k[2], k[3],
-            cacheMode == HPROXY_CACHE_PERSISTENT ? "persistent" : "temporary",
+            cacheMode == HPROXY_CACHE_PERSISTENT ? "persistent" : cacheMode == HPROXY_CACHE_MEMORY ? "memory only" : "temporary",
             e->cacheIdentity[0] ? "its file" : "its link");
   }
   /* the file's name stays at the end: players and the subtitle reader guess the container from it */

@@ -130,6 +130,8 @@ static const Opt ONLYO[] = { { "all", "Off" } }; /* Sources in these languages o
 static const Opt DEBRID_CACHE[] = { { "off", "Off" }, { "temporary", "Temporary" }, { "persistent", "Persistent" } };
 static const Opt DEBRID_CACHE_EXPIRY[] = { { "0", "Never" }, { "1", "1 day" }, { "3", "3 days" },
                                            { "7", "7 days" }, { "14", "14 days" }, { "30", "30 days" } };
+static const Opt DEBRID_CACHE_MAX[] = { { "10", "10 GB" }, { "20", "20 GB" },   { "40", "40 GB" },
+                                        { "80", "80 GB" }, { "160", "160 GB" }, { "0", "Unlimited" } };
 /* a desktop (#44): how far the player reads ahead, and the interface's size */
 static const Opt BUFA[] = { { "0", "Standard" }, { "300", "Up to 5 minutes" }, { "600", "Up to 10 minutes" } };
 static const Opt POSC[] = { { "original", "Original posters" }, { "wide", "Cropped wide picture" } };
@@ -525,8 +527,8 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 #define MAXROWS MAX_ADDON_ROWS
 /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
    different category do not conflict here */
-static Setting playBase[22], playS[27]; /* (and the two Trailer rows, and the USB drive's Debrid cache) */
-static Setting usbBase[3];
+static Setting playBase[22], playS[30]; /* (and the two Trailer rows, and the USB drive's Debrid cache) */
+static Setting usbBase[5]; /* the cache, its expiry, emptying it, its size; reading ahead in memory */
 static Setting subsS[17];
 static Setting audS[5];
 static Setting lookS[16]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher
@@ -1886,8 +1888,11 @@ static void play_layout(void) {
 #if SB_HAS_USB
   iUsb = n;
   playS[n++] = playBase[5];
-  for (int i = 0; i < 3; i++)
-    playS[n++] = usbBase[i];
+  playS[n++] = usbBase[0];
+  playS[n++] = usbBase[3];
+  playS[n++] = usbBase[1];
+  playS[n++] = usbBase[2];
+  playS[n++] = usbBase[4];
 #endif
   int lw = rank_lang_wanted(), np = 0, na = 0;
   prefS[np++] = prefBase[PB_AUTO];
@@ -1928,6 +1933,12 @@ static void usb_row(void) {
   Setting *s = &playBase[5], *dc = &usbBase[0];
   UsbDrive d;
   usbSeen = usb_serial();
+  set_s(
+      &usbBase[4], "debridAhead", T("Read ahead in memory"),
+      T("Debrid/TorBox films keep loading while you watch and while paused. With a USB cache they always do, and much "
+        "further"),
+      OO, 2, "false");
+  usbBase[4].raw = 1;
   if (usb_drive(&d)) {
     char k[128], dk[128], gb[16];
     snprintf(k, sizeof k, "usbCache_%s", d.id);
@@ -1946,6 +1957,11 @@ static void usb_row(void) {
           T("Remove a title's cached ranges after they have not been used for this long"),
           DEBRID_CACHE_EXPIRY, sizeof DEBRID_CACHE_EXPIRY / sizeof *DEBRID_CACHE_EXPIRY, "7");
     usbBase[1].raw = 1;
+    snprintf(dk, sizeof dk, "debridCacheMax_%s", d.id);
+    set_s(&usbBase[3], dk, T("Space for the Debrid/TorBox cache"),
+          T("The most that kept films may take on this drive. Finished ones make room first"), DEBRID_CACHE_MAX,
+          sizeof DEBRID_CACHE_MAX / sizeof *DEBRID_CACHE_MAX, "20");
+    usbBase[3].raw = 1;
     snprintf(dk, sizeof dk, "__debridClear_%s", d.id);
     set_act(&usbBase[2], dk, T("Clear Debrid/TorBox cache"),
             T("Remove all persistent Debrid/TorBox ranges stored on this USB drive"));
@@ -1964,6 +1980,10 @@ static void usb_row(void) {
           T("A writable USB drive is required"), NULL, 0, "");
     usbBase[1].raw = 1;
     usbBase[1].off = 1;
+    set_s(&usbBase[3], "__debridMaxNone", T("Space for the Debrid/TorBox cache"), T("A writable USB drive is required"),
+          NULL, 0, "");
+    usbBase[3].raw = 1;
+    usbBase[3].off = 1;
     set_act(&usbBase[2], "__debridClearNone", T("Clear Debrid/TorBox cache"),
             T("A writable USB drive is required"));
     usbBase[2].raw = 1;

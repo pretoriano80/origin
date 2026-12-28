@@ -66,6 +66,7 @@
 #include "core/parental.h"
 #include "ui/glass.h"
 #include "core/rating.h"
+#include "core/dcache.h"
 #include "core/hproxy.h"
 #include "core/stallwatch.h"
 #include "core/downloads.h"
@@ -1287,24 +1288,34 @@ static int debrid_cache_link(void) {
   return !P.st.p2p && (P.st.debridVerified || P.st.cache != STREAM_CACHE_UNKNOWN || provider) &&
          !strncmp(P.st.url, "http", 4);
 }
-/* the USB drive's Debrid cache mode for the stream about to play (Off without a drive), and what names it there. An
-   addon's video hash is stable across refreshed signed links; without one the proxy hashes the whole address, preferring
-   a cache miss to another encode of the same title */
+/* how the stream about to play is read ahead: on the USB drive as its Debrid cache is set, else in memory only when
+   that is switched on, else not; and what names it there. An
+   addon's video hash is stable across refreshed signed links; without one the proxy hashes the whole address,
+   preferring a cache miss to another encode of the same title */
 static int debrid_cache_mode(const Stream *s, char *identity, size_t cap) {
   UsbDrive d;
-  if (!debrid_cache_link() || !usb_drive(&d))
+  if (!debrid_cache_link())
     return HPROXY_CACHE_OFF;
   char key[128];
-  snprintf(key, sizeof key, "debridCache_%s", d.id);
+  snprintf(key, sizeof key, "debridCache_%s", usb_drive(&d) ? d.id : "");
   const char *mode = store_get(key, "off");
-  int m = !strcmp(mode, "temporary")    ? HPROXY_CACHE_TEMPORARY
-          : !strcmp(mode, "persistent") ? HPROXY_CACHE_PERSISTENT
-                                        : HPROXY_CACHE_OFF;
+  int m = !strcmp(mode, "temporary")                           ? HPROXY_CACHE_TEMPORARY
+          : !strcmp(mode, "persistent")                        ? HPROXY_CACHE_PERSISTENT
+          : !strcmp(store_get("debridAhead", "false"), "true") ? HPROXY_CACHE_MEMORY
+                                                               : HPROXY_CACHE_OFF;
   /* (without a size, a notice clip in the file's place could not be told from it and would be kept as the film) */
   if (m && s->hash[0] && s->size > 0)
     snprintf(identity, cap, "%.60s|%.76s|%.90s|%.23s|%.0f|%.220s", P.id, P.vid, s->addon, s->hash, s->size,
              s->filename[0] ? s->filename : s->name);
   return m;
+}
+/* seconds of film read ahead of the player (core/dcache.h), beside what the TV's own player holds; -1: it is not */
+static double ahead_sec(void) {
+  DcState s;
+  double d = dur();
+  if (P.isP2p || P.isTrailer || !(d > 0) || !dc_state(&s) || s.total <= 0)
+    return -1;
+  return (double)s.ahead / ((double)s.total / d);
 }
 static int short_clip(void) {
   double d = dur();
@@ -8074,7 +8085,7 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   if ((s->hdrs[0] || s->rhdrs[0] || cacheMode) && !strncmp(s->url, "http", 4)) {
     hproxy_url_ex(s->url, s->hdrs, s->rhdrs, cacheMode, cacheIdentity, s->size, P.url, sizeof P.url);
     char logHost[160];
-    fprintf(stderr, "[player] the stream wants %s: through %s\n", cacheMode ? "the USB cache" : "its own headers",
+    fprintf(stderr, "[player] the stream wants %s: through %s\n", cacheMode ? "to be read ahead" : "its own headers",
             log_url(P.url, logHost, sizeof logHost));
   } /* every request for it carries them */
 #if SB_WEBOS
@@ -9315,6 +9326,15 @@ static void css(void) {
      none) and goes as soon as the time moves again */
   VidState vs = video_state();
   int wait = P.live && !paused() && (vs == VID_BUFFERING || vs == VID_LOADING || video_settling() || stalled(vs));
+  static int waited;
+  if (wait && !waited && debug_logs_on()) {
+    DcState s;
+    if (dc_state(&s))
+      fprintf(stderr,
+              "[ahead] the player waits: %.0f s of film ready (%lld MB), in at %.0f Mb/s, the film has %.0f Mb/s\n",
+              ahead_sec(), s.ahead >> 20, s.mbps, dur() > 0 ? s.total * 8 / 1e6 / dur() : 0);
+  }
+  waited = wait;
   if (wait)
     mo_to(&P.bufA, 1, .2f, C_EASE, .3f);
   else
@@ -10972,7 +10992,16 @@ static void draw_osd(void) {
     float lgTop = y - lh;
     if (P.pzA.v > 0.001f) {
       static UMemo pzU;
-      const char *pz = um_upper(&pzU, T("Paused"));
+      static double at;
+      static char line[160], in[24];
+      if (now_() - at >= 1 || now_() < at) { /* and how much is loaded meanwhile */
+        double s = ahead_sec();
+        at = now_();
+        snprintf(in, sizeof in, "%.0f", s >= 60 ? floor(s / 60) : floor(s));
+        snprintf(line, sizeof line, "%s%s%s", T("Paused"), s < 1 ? "" : " \xc2\xb7 ",
+                 s < 1 ? "" : T1(s >= 60 ? "{n} min ready" : "{n} s ready", "n", in));
+      }
+      const char *pz = um_upper(&pzU, line);
       text_draw(pz, bx, lgTop - 40, 24, 700, WHITE_A((int)(199 * P.pzA.v)), 6, 0, ALIGN_LEFT);
     }
 

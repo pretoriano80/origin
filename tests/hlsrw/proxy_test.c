@@ -34,6 +34,9 @@ void SDL_free(void *p) {
 const char *plat_device_name(void) {
   return "test";
 }
+int plat_mem_free_mb(void) {
+  return 600;
+}
 int plat_mem_total_mb(void) {
   return 2048;
 }

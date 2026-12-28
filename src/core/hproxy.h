@@ -10,13 +10,14 @@ int hproxy_url(const char *url, const char *reqHdrs, const char *respHdrs, char 
 /* "http://127.0.0.1:<port>", the proxy started (Usenet streams are served under its /n/: core/usenet.c); 0 when it
    cannot start. Any thread */
 int hproxy_base(char *out, size_t cap);
-enum { HPROXY_CACHE_OFF, HPROXY_CACHE_TEMPORARY, HPROXY_CACHE_PERSISTENT };
-/* Like hproxy_url, with an optional USB-backed cache for addon-verified debrid links. cacheIdentity should be
+enum { HPROXY_CACHE_OFF, HPROXY_CACHE_TEMPORARY, HPROXY_CACHE_PERSISTENT, HPROXY_CACHE_MEMORY };
+/* Like hproxy_url, read ahead of the player (core/dcache.h) for addon-verified debrid links: in memory, and on the USB
+   drive too when it is temporary or persistent there. cacheIdentity should be
    stable across refreshed signed URLs when the addon supplies a content hash. size: what the addon says the file is, 0
    when it does not; a much shorter answer (a host's "link expired" clip) is neither kept nor played from the cache */
 int hproxy_url_ex(const char *url, const char *reqHdrs, const char *respHdrs, int cacheMode,
                   const char *cacheIdentity, double size, char *out, size_t cap);
-void hproxy_cache_playback_end(void); /* discard the current temporary cache after the player unloads */
+void hproxy_cache_playback_end(void); /* after the player unloads: the reading ahead ends, a temporary cache goes */
 int hproxy_cache_clear_persistent(const char *driveId); /* clear only this drive's app-owned Debrid cache */
 void hproxy_cache_maintenance(void); /* schedule idle-content expiration; cheap to call from the main tick */
 

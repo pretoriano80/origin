@@ -36,6 +36,9 @@ int plat_random(void *p, int n) {
 }
 void plat_thread_background(int level) {}
 void usenet_serve(const char *req, int (*snd)(void *ctx, const void *p, size_t n), void *ctx) {}
+int plat_mem_free_mb(void) {
+  return 600;
+}
 int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec) {
   hs("HTTP/1.1 200 OK\r\n", ud);
   hs("Content-Length: 4\r\n", ud);

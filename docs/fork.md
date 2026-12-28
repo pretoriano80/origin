@@ -60,14 +60,21 @@ In **Settings > Performance**:
 
 On webOS the app also writes less to the TV's own storage.
 
-### Debrid cache on a USB drive (webOS)
-**Settings > Playback** has these for each USB drive:
+### Debrid and TorBox films: read ahead, and kept on a USB drive (webOS)
+Origin loads the film ahead of the TV's own player, and goes on while the film is paused. The pause screen says how much is ready. When the connection slows down or drops, playback goes on from there.
 
-- **Debrid/TorBox cache:** Off (default), Temporary (gone after playback) or Persistent, which keeps the parts of a film you streamed so that a later play reads them from the drive. Turning it off clears what was kept. HLS streams are not cached. A drive holds at most 20 GB of it, and one title at most 8 GB.
+- **In memory:** up to 128 MB, less when the TV is short of memory.
+- **On a USB drive:** up to 4 GB ahead (at most half of the space below), beside the memory. Playback never waits for a slow drive: what it can't write in time is only not kept.
+
+**Settings > Playback** has these:
+
+- **Debrid/TorBox cache**, for each drive: Off (default), Temporary (gone after playback, at most 8 GB) or Persistent, which keeps the parts of a film you streamed so that a later play reads them from the drive. Turning it off clears what was kept. HLS streams are not cached.
+- **Space for the Debrid/TorBox cache:** 10 to 160 GB (20 by default) or Unlimited. When it is full, films played to their end make room first, then those not used for the longest, then the watched part of the film itself. 2 GB of the drive always stay free.
 - **Expire cached content after:** 1 to 30 days without use (7 by default), or Never.
 - **Clear Debrid/TorBox cache.**
+- **Read ahead in memory** (off by default): the reading ahead without a USB cache.
 
-Everything is in Origin's own folder on the drive.
+Films are kept in pieces of 8 MB, so any size works on any file system, FAT32 included. What an earlier version kept is removed once, as it can't be read any more. Everything is in Origin's own folder on the drive.
 
 **EXT4 drives.** Some TVs can read EXT4 but do not mount such a drive for apps. On a rooted TV with Homebrew Channel, Origin adds two start-up scripts that can do that. They stay idle until you allow it, as `root` on the TV:
 
@@ -87,6 +94,7 @@ After a restart of the TV, the drive is mounted for Origin alone. The script ref
 | `[account]` | Which account and profile are in use: at start, on a switch, a sign-in or a sign-out |
 | `[stremio]`, `[lib]` | What Stremio took or refused, with its reason, and how many titles are newer on each side |
 | `[usb-cache]` | What the expiry check removed and kept, what was cleared, and which cached title a stream is |
+| `[ahead]` | Once a minute: how much of a Debrid film is ready, how fast it comes in, what came from memory, the drive or the network, and each time the player had to wait |
 | `[resume]`, `[player]` | How old a saved link is, and when a place or a watched mark is saved |
 
 These lines never contain your email address, a key or a PIN.
