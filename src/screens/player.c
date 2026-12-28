@@ -28,6 +28,7 @@
 #include "core/i18n.h"
 #include "core/json.h"
 #include "core/net.h"
+#include "core/torbox.h"
 #include "core/wetrakr.h"
 #include "core/anime_map.h"
 #include "core/store.h"
@@ -7347,6 +7348,7 @@ static void ask_meta(void) {
 }
 static void set_size(double b) {
   P.size = b;
+  torbox_size(P.id, P.vid, b);
   char n[16];
   if (b >= 1e9) {
     snprintf(n, sizeof n, "%.*f", b >= 1e10 ? 0 : 1, b / 1e9);
@@ -8082,6 +8084,8 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
     trSubsN = 0;
   trNextN = 0;
   P.st = *s;
+  if (episodic() || !strcmp(P.type, "movie"))
+    torbox_played(s, P.id, P.vid, P.name, episodic(), P.season, P.episode);
   snprintf(P.url, sizeof P.url, "%s", s->url);
   snprintf(P.alt, sizeof P.alt, "%s", nextAlt);
   nextAlt[0] = 0;

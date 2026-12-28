@@ -33,6 +33,8 @@ parts say so.
   and the device's name. It does so at start, about every 15 minutes and when the app comes back to the foreground.
 - **WeTrakr, if you connected it.** Origin asks `api.wetrakr.com` for your lists, history and places, and sends what
   changed here, at start and while it is open (see "WeTrakr" below).
+- **TorBox, if you connected it.** Once a film or an episode you played is watched, Origin asks `api.torbox.app` for your
+  account's list of downloads, and tells it to delete the one that was played (see "TorBox" below).
 - **Getting screens ready.** Origin can load rows and pictures before you open a tab. Continue Watching can ask matching
   addons, or Cinemeta, for the episode lists of series you watched recently. With the Anime tab on, Origin uses its
   copy of the Anime Kitsu addon's description while it is under seven days old, and otherwise loads it from
@@ -112,6 +114,10 @@ parts say so.
   begun. That includes titles watched before you connected, and every account and profile used on this device. **It is
   not paused in Kids mode.** The sign-in is kept on your device, unencrypted, until you disconnect, and so is a copy of
   your WeTrakr history (see [WeTrakr](wetrakr.md)).
+- **TorBox** (Settings > Keys) is off until you approve a code on its site and choose when watched films are deleted.
+  Origin reads the list of your downloads and deletes those you watched. It sends TorBox no titles and nothing about
+  what you watch beyond that. The sign-in, and a list of what you played that is still to be deleted, are kept on your
+  device, unencrypted, until you disconnect.
 - **Discord status** is off by default. When you turn on Settings > Playback > "Show what you watch on Discord" on a
   Mac or a PC, Origin tells the Discord app running on the same computer, over its local connection, the name of the
   film, series or channel that plays, the episode's number and title, the poster's address and where you are in it

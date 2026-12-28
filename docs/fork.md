@@ -76,6 +76,14 @@ Origin loads the film ahead of the TV's own player, and goes on while the film i
 
 Films are kept in pieces of 8 MB, so any size works on any file system, FAT32 included. What an earlier version kept is removed once, as it can't be read any more. Everything is in Origin's own folder on the drive.
 
+**Delete from TorBox after watching.** Settings > Keys > **TorBox** connects your own account with a code you approve on your phone. Then choose when a film or an episode you played from TorBox is deleted there once it is watched: Never (default), Right after, or 1, 3 or 7 days later.
+
+- It counts as watched when the player marks it, or when you mark it by hand. Marks that arrive from Stremio, Nuvio or WeTrakr delete nothing, nor does a title you never played in Origin while this was on.
+- Nothing is deleted while the player is open. Marked as not watched before its time, a title stays.
+- TorBox deletes whole downloads only. A season goes once every episode in it is watched, and several films in one download once all are.
+- An addon rarely says which download a link is. Origin finds it in your account by the link's own ids or hash, the exact size of the file, its name, or, last, as the only thing added when you pressed play. That can be wrong, and a deleted download has to be added again. What can't be found is left alone.
+- It is deleted also when it was in your account before you played it.
+
 **EXT4 drives.** Some TVs can read EXT4 but do not mount such a drive for apps. On a rooted TV with Homebrew Channel, Origin adds two start-up scripts that can do that. They stay idle until you allow it, as `root` on the TV:
 
 ```sh
@@ -94,6 +102,7 @@ After a restart of the TV, the drive is mounted for Origin alone. The script ref
 | `[account]` | Which account and profile are in use: at start, on a switch, a sign-in or a sign-out |
 | `[stremio]`, `[lib]` | What Stremio took or refused, with its reason, and how many titles are newer on each side |
 | `[usb-cache]` | What the expiry check removed and kept, what was cleared, and which cached title a stream is |
+| `[torbox]` | Which download a film played is and how it was found, when it is to be deleted, and why it was kept. Written also with the debug logs off |
 | `[ahead]` | Once a minute: how much of a Debrid film is ready, how fast it comes in, what came from memory, the drive or the network, and each time the player had to wait |
 | `[resume]`, `[player]` | How old a saved link is, and when a place or a watched mark is saved |
 

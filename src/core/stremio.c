@@ -2873,6 +2873,7 @@ unsigned sb_meta_version(void) {
   return metaVer;
 }
 const LibHooks *libHooks;
+void (*lib_marked)(const cJSON *, const cJSON *, const int *, const char *const *, int, int);
 void lib_push(const cJSON *items) {
   if (acct_is_nuvio()) {
     nv_push_soon();
@@ -3741,6 +3742,8 @@ void lib_set_eps_watched(cJSON *lit, const cJSON *videos, const char **epIds, in
   }
   if (libHooks)
     libHooks->episodes(lit, videos, before, flags, on != 0);
+  if (lib_marked)
+    lib_marked(lit, videos, flags, epIds, n, on != 0);
   free(flags);
   free(before);
   lib_save(lit);
@@ -3769,6 +3772,8 @@ void lib_set_movie_watched(cJSON *lit, int on) {
   cJSON_DeleteItemFromObjectCaseSensitive(s, "watchedEpisodes");
   if (libHooks)
     libHooks->movie(lit, on != 0, plays, flagged);
+  if (lib_marked)
+    lib_marked(lit, NULL, NULL, NULL, 0, on != 0);
   lib_save(lit);
 }
 int lib_movie_watched(const cJSON *l) {

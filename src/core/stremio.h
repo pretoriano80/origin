@@ -225,6 +225,10 @@ typedef struct {
   void (*moved)(void); /* another account or profile is in use */
 } LibHooks;
 extern const LibHooks *libHooks;
+/* a film (videos NULL) or these episodes were marked watched here, or not: never told by a sync. flags: each video's
+   mark now (core/torbox.c; NULL without it) */
+extern void (*lib_marked)(const cJSON *lit, const cJSON *videos, const int *flags, const char *const *ids, int n,
+                          int on);
 void lib_push(const cJSON *items); /* changed items (an array) to the account */
 void lib_state_changed(void); /* marks or places changed in place: the lists are made again; no title came or went */
 unsigned lib_identity_version(void); /* moves when a title comes, goes, or is found to be another's twin */

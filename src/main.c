@@ -307,6 +307,7 @@ static int vsyncOn
 #define GL_FREE(c) SDL_GL_DeleteContext(c)
 #endif
 #include "core/net.h"
+#include "core/torbox.h"
 #include "core/wetrakr.h"
 #include "core/store.h"
 #include "core/migrate.h"
@@ -1062,6 +1063,7 @@ int main(int argc, char **argv) {
   net_address = addon_full;
   int networkReady = net_init(p) >= 0; /* (0, no libcurl: the app starts without the network, as before) */
   wetrakr_init();
+  torbox_init();
 #if SB_WEBOS
   settings_cache_limit(cache_prune_start);
 #else
@@ -1582,6 +1584,7 @@ int main(int argc, char **argv) {
       /* No app/UI tick or GL work while away. These are the callbacks that must still make progress. */
       net_pump();
       wetrakr_tick();
+      torbox_tick();
       downloads_pump();
       store_pump();
       p2p_pump();
@@ -1692,6 +1695,7 @@ int main(int argc, char **argv) {
     Uint32 tP0 = SDL_GetTicks();
     net_pump();
     wetrakr_tick();
+    torbox_tick();
     STALL_STEP("downloads", downloads_pump());
     Uint32 tNet = SDL_GetTicks() - tP0;
     STALL_STEP("saved data", store_pump());

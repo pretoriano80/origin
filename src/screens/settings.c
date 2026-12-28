@@ -98,6 +98,7 @@ static int supWant; /* the support row: which code shows (0 the coffee, 1 GitHub
 #include "core/stprof.h"
 #include "screens/profiles.h"
 #include "core/sync.h"
+#include "core/torbox.h"
 #include "core/wetrakr.h"
 #include "core/debuglog.h"
 
@@ -128,6 +129,9 @@ static int motion_reduced(void) { /* Appearance > Reduce motion (unset: the syst
 static const Opt SHOWO[] = { { "all", "All" }, { "mine", "My languages" } };
 static const Opt ONLYO[] = { { "all", "Off" } }; /* Sources in these languages only: off, or the languages ticked */
 static const Opt DEBRID_CACHE[] = { { "off", "Off" }, { "temporary", "Temporary" }, { "persistent", "Persistent" } };
+static const Opt TORBOX_DELETE[] = {
+  { "off", "Never" }, { "now", "Right after" }, { "1", "1 day" }, { "3", "3 days" }, { "7", "7 days" }
+};
 static const Opt DEBRID_CACHE_EXPIRY[] = { { "0", "Never" }, { "1", "1 day" }, { "3", "3 days" },
                                            { "7", "7 days" }, { "14", "14 days" }, { "30", "30 days" } };
 static const Opt DEBRID_CACHE_MAX[] = { { "10", "10 GB" }, { "20", "20 GB" },   { "40", "40 GB" },
@@ -555,7 +559,7 @@ static Setting searchS[2]; /* where the results come from (with two sources or m
 static Setting langS[2];
 /* (collections, TMDB key, remove it, the Nuvio key, Trakt, remove it, streaming server, the Usenet provider, remove it;
    then the Live TV playlists, and the rows that add one, fetch them again) */
-static Setting keyS[9 + 5 + 2 * IPTV_MAX_LISTS + 4]; /* (5: WeTrakr's) */
+static Setting keyS[9 + 5 + 3 + 2 * IPTV_MAX_LISTS + 4]; /* (5: WeTrakr's, 3: TorBox's) */
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
 static Setting supS[9];
@@ -987,7 +991,7 @@ static int addon_opts(void) {
 }
 /* the user's own keys, added from the phone: TMDB (titles and descriptions in the app's language, its reviews) and
    Trakt (ratings, their spread, people's comments); Language points here */
-static int tmdbOn, traktOn, wetrakrOn, wetrakrImport; /* the last: what its import's rows were made for */
+static int tmdbOn, traktOn, torboxOn, wetrakrOn, wetrakrImport; /* the last: what its import's rows were made for */
 static int wetrakr_import_rows(void) {
   return !wetrakr_connected() ? 0 : 1 + lib_wetrakr_import_state(NULL) * 2 + (lib_wetrakr_imported() > 0);
 }
@@ -1253,6 +1257,18 @@ static int keys_opts(void) {
     if (!importing && lib_wetrakr_imported() > 0)
       set_act(&keyS[n++], "__wetrakrUnimport", "Remove imported titles",
               "Take them out of My List again. Your watched marks stay");
+  }
+  torboxOn = torbox_connected();
+  set_act(&keyS[n++], "__torbox", "TorBox",
+          torboxOn ? "Connected. OK to connect another account"
+                   : "Connect your account to delete from it what you have watched");
+  if (torboxOn) {
+    set_s(
+        &keyS[n++], "torboxDelete", "Delete from TorBox after watching",
+        "Films and episodes you play from TorBox leave your account once they are watched. A season goes when all of it "
+        "is",
+        TORBOX_DELETE, sizeof TORBOX_DELETE / sizeof *TORBOX_DELETE, "off");
+    set_act(&keyS[n++], "__torboxOff", "Disconnect TorBox", "Nothing more is deleted from your account");
   }
   const char *server = store_get("lanStream", "");
   set_act(&keyS[n++], "__lanStream", "Streaming server",
@@ -3173,6 +3189,8 @@ static void set_val(Setting *o, const char *v, int dir) {
     prof_refresh();
   }
   S.dirty = 1;
+  if (!strcmp(o->k, "torboxDelete"))
+    torbox_option_changed();
   tabs_changed(o->k);
 #if SB_WEBOS
   perf_changed(o->k);
@@ -3280,7 +3298,8 @@ static int keep_ds(const Setting *o) {
          !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "autoBestWait") || !strcmp(o->k, "__bestLang") ||
          !strcmp(o->k, "autoBestOrder") || !strcmp(o->k, "autoAddonOrder") || !strcmp(o->k, "prefRes") ||
          !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") || !strcmp(o->k, "bgPreview") ||
-         !strncmp(o->k, "__wetrakr", 9) || !strncmp(o->k, "__tmdb", 6) || !strncmp(o->k, "browse", 6) ||
+         !strncmp(o->k, "__wetrakr", 9) || !strncmp(o->k, "__torbox", 8) || !strcmp(o->k, "torboxDelete") ||
+         !strncmp(o->k, "__tmdb", 6) || !strncmp(o->k, "browse", 6) ||
          (!strcmp(o->k, "homeLayout") && !strcmp(store_get("homeLayout", "cinematic"), "combined"));
 } /* (bgPreview: its warning about rate limits has to be read; the TMDB key: how to add it; the combined Home: its name
      does not say what it does) */
@@ -4447,6 +4466,15 @@ static int key(int k) {
         wetrakr_connect();
         return 1;
       }
+      if (!strcmp(op->k, "__torbox")) {
+        torbox_connect();
+        return 1;
+      }
+      if (!strcmp(op->k, "__torboxOff")) {
+        torbox_disconnect();
+        relang();
+        return 1;
+      }
       if (!strcmp(op->k, "__wetrakrOff")) {
         wetrakr_disconnect();
         relang();
@@ -4608,7 +4636,7 @@ static void tick(float dt) {
     play_layout();
     S.dirty = 1;
   } /* a drive came or went, or its switch moved */
-  if (wetrakr_connected() != wetrakrOn || wetrakr_import_rows() != wetrakrImport)
+  if (torbox_connected() != torboxOn || wetrakr_connected() != wetrakrOn || wetrakr_import_rows() != wetrakrImport)
     relang(); /* its card signed in, or its sign-in ended: the rows for it come and go */
   if (update_serial() != aboutSeen) {
     for (int i = 0; i < ncat; i++)
