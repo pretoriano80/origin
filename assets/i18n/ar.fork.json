@@ -116,6 +116,7 @@
  "Temporary is removed after playback. Persistent keeps ranges for later plays. Off clears saved ranges": "المؤقت يُحذف بعد التشغيل. الدائم يحتفظ بالأجزاء للمشاهدات التالية. الإيقاف يمسح الأجزاء المحفوظة",
  "The TorBox code has expired. Try again": "انتهت صلاحية رمز TorBox. حاول مجددًا",
  "The TorBox sign-in could not be saved": "تعذّر حفظ تسجيل الدخول إلى TorBox",
+ "The file is still being prepared. Trying again shortly…": "لا يزال الملف قيد التحضير. ستُعاد المحاولة بعد قليل…",
  "The most that kept films may take on this drive. Finished ones make room first": "أقصى ما يمكن أن تشغله الأفلام المحفوظة على هذا القرص. الأفلام المنتهية تُخلي المساحة أولًا",
  "They are the ones you watched or started on WeTrakr, and go to your account too. What you already have, removed or dropped is left out.": "هي ما شاهدته أو بدأته على WeTrakr، وتضاف إلى حسابك أيضًا. ويُستثنى ما لديك بالفعل وما أزلته أو تركته.",
  "They leave My List, here and in your account. What you watched and your place in it stay.": "ستخرج من قائمتي هنا وفي حسابك. ويبقى ما شاهدته وموضع توقفك.",

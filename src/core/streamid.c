@@ -52,6 +52,16 @@ int sb_stream_file_id(const Stream *s, char *out, size_t cap) {
   snprintf(out, cap, "%.60s|%.40s|%.0f|%.220s", s->hash, h, sized ? s->size : 0, s->filename);
   return 1;
 }
+int sb_stream_addon_at(const Stream *s, const StreamAddon *a, int n) {
+  int at = -1, same = 0;
+  for (int i = 0; i < n; i++) {
+    if (s->addonKey && s->addonKey == a[i].key)
+      return i;
+    if (!strcmp(a[i].name, s->addon) && !same++)
+      at = i;
+  }
+  return same == 1 || !s->addonKey ? at : -1; /* (two of one name: only the address tells them apart) */
+}
 int sb_stream_stale(const Stream *s, double now) {
   if (s->savedAt <= 0 || !sb_stream_is_debrid_link(s) || strncmp(s->url, "http", 4))
     return 0;

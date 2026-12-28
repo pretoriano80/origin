@@ -116,6 +116,7 @@
  "Temporary is removed after playback. Persistent keeps ranges for later plays. Off clears saved ranges": "Temporaire est supprimé après la lecture. Persistant garde les segments pour plus tard. Désactivé efface les segments enregistrés",
  "The TorBox code has expired. Try again": "Le code TorBox a expiré. Réessayez",
  "The TorBox sign-in could not be saved": "Impossible d’enregistrer la connexion à TorBox",
+ "The file is still being prepared. Trying again shortly…": "Le fichier est encore en préparation. Nouvel essai dans un instant…",
  "The most that kept films may take on this drive. Finished ones make room first": "Le maximum que les films conservés peuvent occuper sur ce disque. Les films terminés laissent la place en premier",
  "They are the ones you watched or started on WeTrakr, and go to your account too. What you already have, removed or dropped is left out.": "Ce sont ceux que vous avez vus ou commencés sur WeTrakr ; ils vont aussi dans votre compte. Ceux que vous avez déjà, retirés ou abandonnés sont laissés de côté.",
  "They leave My List, here and in your account. What you watched and your place in it stay.": "Ils quittent Ma liste, ici et dans votre compte. Ce que vous avez vu et votre position restent.",

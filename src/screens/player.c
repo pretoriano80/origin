@@ -923,6 +923,7 @@ static int same_but_digits(const char *a, const char *b) { /* "Finding peers… 
   }
   return 1;
 }
+static double clipAt; /* when a file a clip stood in for is asked for again (clip_again); 0: not waited for */
 static const char *loading_line(const char *st) {
   static unsigned seen;
   static int used;
@@ -937,7 +938,7 @@ static const char *loading_line(const char *st) {
     since = now;
     last[0] = 0;
   }
-  if (P.live || P.failed || live_tv())
+  if (P.live || P.failed || live_tv() || clipAt > 0)
     return st;
   if (!same_but_digits(st, last)) {
     snprintf(last, sizeof last, "%s", st);
@@ -7885,8 +7886,15 @@ static unsigned bestTok, bestSess, nsrcSess;
    the next source" goes with it */
 static unsigned freshTok; /* an old link's fresh one being asked for (fresh_ask) */
 static double freshBy;
+/* A debrid service that still has to fetch a file plays a short clip in its place. With no other stream to play, that
+   file is asked for again a few times before the list opens */
+static const int CLIP_WAIT_SEC[] = { 8, 15, 25 };
+#define CLIP_TRIES (int)(sizeof CLIP_WAIT_SEC / sizeof *CLIP_WAIT_SEC)
+static Stream clipSt;
+static char clipVid[80]; /* the video it stood in for; "": none */
+static int clipTries;
 static void best_drop(void) {
-  freshBy = 0;
+  freshBy = clipAt = 0;
   if (!bestTok)
     return;
   best_choose_cancel(bestTok);
@@ -8144,6 +8152,31 @@ static void on_best_status(const char *t, void *ud) {
       !live_channel())
     set_status(t);
 }
+/* nothing else suits: 1 when the file a clip stood in for is waited for, or the list opened after the last try */
+static int clip_again(void) {
+  if (!clipVid[0] || strcmp(clipVid, P.vid) || kids_active() || live_channel())
+    return 0;
+  if (clipTries >= CLIP_TRIES) {
+    fprintf(stderr, "[player] still a clip after %d more tries: the list\n", clipTries);
+    clipVid[0] = 0;
+    toast(T("That link played only a short clip. Pick another source"), 6000, NULL);
+    snprintf(closeVid, sizeof closeVid, "%s", P.vid);
+    close_player(1, 0);
+    return 1;
+  }
+  int wait = CLIP_WAIT_SEC[clipTries++];
+  fprintf(stderr, "[player] no other stream: the file the clip stood in for again in %d s (%d of %d)\n", wait,
+          clipTries, CLIP_TRIES);
+  clipAt = now_() + wait;
+  const char *t = T("The file is still being prepared. Trying again shortly…");
+  char s[400];
+  if (form_touch())
+    snprintf(s, sizeof s, "%s", t);
+  else
+    snprintf(s, sizeof s, "%s  \xc2\xb7  %s", t, T("Press Back to close"));
+  set_status(s);
+  return 1;
+}
 static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
   if (!P.open || P.closing || P.started || (unsigned)(uintptr_t)ud != bestSess)
     return;
@@ -8157,6 +8190,8 @@ static void on_best_done(const Stream *s, const BestRate *r, void *ud) {
       close_player(1, 0);
       return;
     }
+    if (clip_again())
+      return;
     if (kids_active() || live_channel()) { /* (there is no list to pick from) */
       fail(T(kids_active() ? "No playable source for this title" : "Could not play"));
       return;
@@ -8221,6 +8256,8 @@ static int volMuted; /* Session only: prepare() resets P even on a source change
 #endif
 /* local: a downloaded file, whose name is in the queue: nothing is asked for */
 static void open_title(const char *type, const char *id, int local) {
+  clipVid[0] = 0;
+  clipTries = 0;
   shuffle_clear();
   castOpen = 0;
   if (P.open && P.rateI && strcmp(P.id, id)) {
@@ -8382,28 +8419,41 @@ static void fresh_done(int total, void *ud) {
     fprintf(stderr, "[resume] no answer from %s: the remembered link as it is\n", freshOld.addon);
   play_stream(&s, P.vid, autoFromStart ? -1 : 0);
 }
-static int fresh_ask(const Stream *old, const char *vid, int failed) {
+enum { ASK_OLD, ASK_FAILED, ASK_CLIP }; /* why: it is old, it did not play, or a clip stood in for its file */
+static int fresh_ask(const Stream *old, const char *vid, int why) {
   StreamAddon ad[64];
-  int n = sb_stream_addons(P.type, vid, ad, 64), at = -1;
-  for (int i = 0; i < n && at < 0; i++)
-    if (old->addonKey && ad[i].key ? ad[i].key == old->addonKey : !strcmp(ad[i].name, old->addon))
-      at = i;
-  if (at < 0)
+  int n = sb_stream_addons(P.type, vid, ad, 64), at = sb_stream_addon_at(old, ad, n);
+  if (at < 0) {
+    fprintf(stderr, "[resume] %s is not among the addons for this: no fresh link to ask for\n", old->addon);
     return 0;
+  }
   char v[80];
   snprintf(v, sizeof v, "%s", vid);
   Stream o = *old;
+  if (o.addonKey && o.addonKey != ad[at].key)
+    fprintf(stderr, "[resume] %s has another address now: known by its name\n", o.addon);
+  o.addonKey = ad[at].key;
   prepare(v, 0, 0);
   freshOld = o;
   memset(&freshNew, 0, sizeof freshNew);
-  freshFailed = failed;
+  freshFailed = why == ASK_FAILED;
   freshBy = now_() + FRESH_WAIT_SEC;
   freshTok++;
   fprintf(stderr, "[resume] %s: asking %s for a fresh link\n",
-          failed ? "the remembered link did not play" : "an old link", o.addon);
+          why == ASK_FAILED ? "the remembered link did not play"
+          : why == ASK_CLIP ? "a clip in the file's place"
+                            : "an old link",
+          o.addon);
   set_status(T("Finding the closest source\xe2\x80\xa6"));
   sb_streams_one(P.type, P.vid, at, fresh_part, fresh_done, (void *)(uintptr_t)freshTok);
   return 1;
+}
+static void clip_retry(void) {
+  Stream s = clipSt;
+  clipAt = 0;
+  s.savedAt = 0;
+  if (!fresh_ask(&s, clipVid, ASK_CLIP))
+    play_stream(&s, clipVid, autoFromStart ? -1 : 0);
 }
 /* after a failure: the best of the other streams, behind the same art (the failed one is left out) */
 static void try_next(void) {
@@ -8411,7 +8461,7 @@ static void try_next(void) {
   P.autoNextAt = 0;
   if (autoPick)
     autoTries++; /* (OK during the wait counts as the try the wait was for) */
-  if (autoPick && P.st.savedAt > 0 && !P.st.p2p && !strncmp(P.st.url, "http", 4) && fresh_ask(&P.st, P.vid, 1))
+  if (autoPick && P.st.savedAt > 0 && !P.st.p2p && !strncmp(P.st.url, "http", 4) && fresh_ask(&P.st, P.vid, ASK_FAILED))
     return;
   choose_best_again();
 }
@@ -8534,7 +8584,7 @@ void player_play(const Stream *s, const char *type, const char *id, const char *
   autoFromStart = fromStart;
   open_title(type, id, 0);
   if (autoPick && !live_channel() && kids_playable(type, id, vid) && sb_stream_stale(s, (double)time(NULL) * 1000) &&
-      fresh_ask(s, vid, 0))
+      fresh_ask(s, vid, ASK_OLD))
     return;
   if (autoPick && s->savedAt > 1)
     SB_DEBUG_LOG("[resume] the saved link is %.1f h old: used as it is\n",
@@ -9690,11 +9740,17 @@ void player_tick(float dt) {
       start_video();
   }
   VidState vs = video_state();
+  if (clipAt > 0 && now_() >= clipAt) {
+    clip_retry();
+    return;
+  }
   if (freshBy > 0 && now_() >= freshBy)
     fresh_done(0, (void *)(uintptr_t)freshTok);
   if (P.started && !P.failed && autoPick && video_live() && short_clip()) {
     /* the app's pick is a notice clip: the next one at once (a clip the viewer picked plays: it may say what to do) */
     fprintf(stderr, "[player] a clip of %.0f s in the title's place\n", dur());
+    clipSt = P.st;
+    snprintf(clipVid, sizeof clipVid, "%s", P.vid);
     sb_forget_stream(P.id, P.vid);
     streams_invalidate_cache();
     P.pictured = 0;

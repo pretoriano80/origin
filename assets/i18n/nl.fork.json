@@ -116,6 +116,7 @@
  "Temporary is removed after playback. Persistent keeps ranges for later plays. Off clears saved ranges": "Tijdelijk wordt na het afspelen verwijderd. Blijvend bewaart delen voor later. Uit wist bewaarde delen",
  "The TorBox code has expired. Try again": "De TorBox-code is verlopen. Probeer het opnieuw",
  "The TorBox sign-in could not be saved": "De TorBox-aanmelding kon niet worden opgeslagen",
+ "The file is still being prepared. Trying again shortly…": "Het bestand wordt nog voorbereid. Zo dadelijk een nieuwe poging…",
  "The most that kept films may take on this drive. Finished ones make room first": "Het meeste dat bewaarde films op deze schijf mogen innemen. Uitgekeken films maken eerst plaats",
  "They are the ones you watched or started on WeTrakr, and go to your account too. What you already have, removed or dropped is left out.": "Dit zijn de titels die je op WeTrakr hebt bekeken of begonnen; ze gaan ook naar je account. Wat je al hebt, hebt verwijderd of gestaakt blijft weg.",
  "They leave My List, here and in your account. What you watched and your place in it stay.": "Ze gaan uit Mijn lijst, hier en in je account. Wat je hebt bekeken en waar je was blijft bewaard.",

@@ -104,7 +104,7 @@ After a restart of the TV, the drive is mounted for Origin alone. The script ref
 | `[usb-cache]` | What the expiry check removed and kept, what was cleared, and which cached title a stream is |
 | `[torbox]` | Which download a film played is and how it was found, when it is to be deleted, and why it was kept. Written also with the debug logs off |
 | `[ahead]` | Once a minute: how much of a Debrid film is ready, how fast it comes in, what came from memory, the drive or the network, and each time the player had to wait |
-| `[resume]`, `[player]` | How old a saved link is, and when a place or a watched mark is saved |
+| `[resume]`, `[player]` | How old a saved link is, and when a place or a watched mark is saved; why a fresh link was asked for, and a file asked for again after a clip played in its place |
 
 These lines never contain your email address, a key or a PIN.
 

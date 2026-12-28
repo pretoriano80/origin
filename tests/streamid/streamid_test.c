@@ -111,6 +111,17 @@ int main(void) {
   CHECK(!sb_magnet_hash("c12fe1c06bba254a9dc9f519b335aa7c1367a88g", ih));
   CHECK(!sb_magnet_hash("YEX6DQDLXISUVHOJ6UM3GNNKPQJWPKE1", ih)); /* 0, 1, 8 and 9 are not in base32 */
   CHECK(!sb_magnet_hash("", ih));
+  StreamAddon ad[3] = { { "Other", 1 }, { "Torbox", 2 }, { "Torbox", 3 } };
+  Stream from = { 0 };
+  snprintf(from.addon, sizeof from.addon, "Torbox");
+  from.addonKey = 3;
+  CHECK(sb_stream_addon_at(&from, ad, 3) == 2);
+  from.addonKey = 9; /* set up again: at another address */
+  CHECK(sb_stream_addon_at(&from, ad, 2) == 1);
+  CHECK(sb_stream_addon_at(&from, ad, 3) == -1);
+  CHECK(sb_stream_addon_at(&from, ad, 1) == -1);
+  from.addonKey = 0; /* saved by an old build */
+  CHECK(sb_stream_addon_at(&from, ad, 3) == 1);
   if (fails)
     return 1;
   puts("streamid: ok");
