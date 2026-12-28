@@ -4056,7 +4056,9 @@ static SKeep *series_answer_make(const cJSON *l, const char *id, const cJSON *m,
   unsigned stamp = lib_stamp(l);
   long long at = now - (long long)age;
   int same = !strcmp(k->id, id) && k->begun;
-  if (!same || k->on != on || k->caught != caught)
+  /* the other account's answer for other marks was none here (lib_series_answer): one like it is news all the same, or
+     My List waits for it for good */
+  if (!same || (k->who != acctGen && k->stamp != stamp) || k->on != on || k->caught != caught)
     ansVer++;
   if (!same || k->stamp != stamp || k->on != on || k->caught != caught || k->nextAir != nextAir || k->unsure != !sure ||
       at - k->at > 86400)

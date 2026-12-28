@@ -549,6 +549,34 @@ static void push_out(int from) {
     load_meta(id, "");
   }
 }
+/* another account's marks of the same series, with the same answer: My List, which waits for it, hears of it */
+static void other_account(void) {
+  lib = cJSON_Parse("{\"tt0000091\":{\"_id\":\"tt0000091\",\"type\":\"series\",\"_mtime\":\"1\","
+                    "\"state\":{\"watchedEpisodes\":[\"tt0000091:1:1\"]}}}");
+  lib_forget_kept();
+  lib_invalidate();
+  int on, upTo, begun;
+  const char *list = "{\"id\":\"tt0000091:1:1\",\"season\":1,\"episode\":1,\"released\":\"2020-01-01T00:00:00.000Z\"}";
+  load_meta("tt0000091", list);
+  assert(lib_series_answer(lib->child, &on, &upTo, &begun) == 2 && upTo);
+  sb_account_moved();
+  for (int i = 200; i < 241; i++) { /* (its list is no longer in memory) */
+    char id[16];
+    snprintf(id, sizeof id, "tt%07d", i);
+    load_meta(id, "");
+  }
+  cJSON_AddItemToArray(cJSON_GetObjectItem(cJSON_GetObjectItem(lib->child, "state"), "watchedEpisodes"),
+                       cJSON_CreateString("tt0000091:1:2"));
+  serial++;
+  assert(lib_series_answer(lib->child, &on, &upTo, &begun) == 0);
+  unsigned told = lib_answers_version();
+  load_meta("tt0000091", list);
+  assert(lib_series_answer(lib->child, &on, &upTo, &begun) == 2 && upTo && !on);
+  assert(lib_answers_version() != told);
+  lib_forget_kept();
+  cJSON_Delete(lib);
+  lib = NULL;
+}
 int main(void) {
   restart();
   lib = cJSON_Parse("{\"tt0000001\":{\"_id\":\"tt0000001\",\"type\":\"series\",\"_mtime\":\"2026-01-01T00:00:00Z\","
@@ -605,6 +633,7 @@ int main(void) {
   one_title();
   background();
   is_it_over();
+  other_account();
   puts("library watched badge passed");
   return 0;
 }
