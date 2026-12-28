@@ -83,6 +83,17 @@ int main(int argc, char **argv) {
     snprintf(k, sizeof k, "picture-%d", i);
     cache_write(k, pic, 96 * 1024);
   }
+  /* a copy the writer has not got to is read from the memory it waits in, its newest version, and stays known */
+  __atomic_store_n(&cixReady, 1, __ATOMIC_RELEASE);
+  __atomic_store_n(&cixIncomplete, 0, __ATOMIC_RELEASE);
+  cache_write("waiting", (const unsigned char *)"old", 3);
+  cache_write("waiting", (const unsigned char *)"newer", 5);
+  size_t wl = 0;
+  unsigned char *wb = cache_read("waiting", 0, &wl);
+  CHECK(wb && wl == 5 && !strcmp((char *)wb, "newer"), "a copy waiting to be written is read");
+  free(wb);
+  CHECK(cache_known("waiting", 0), "and is not forgotten");
+  __atomic_store_n(&cixReady, 0, __ATOMIC_RELEASE);
   store_set("marker", "v1");
   SDL_Delay(1600);
   store_pump();

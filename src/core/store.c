@@ -595,7 +595,7 @@ typedef struct CW {
   size_t len;
   struct CW *next;
 } CW;
-static CW *cwHead, *cwTail;
+static CW *cwHead, *cwTail, *cwNow; /* cwNow: the one being written */
 static pthread_mutex_t cwMu = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t cwCv = PTHREAD_COND_INITIALIZER;
 static int cwThread;
@@ -708,7 +708,7 @@ static void *cw_run(void *a) {
     pthread_mutex_lock(&cwMu);
     while (!cwHead)
       pthread_cond_wait(&cwCv, &cwMu);
-    CW *w = cwHead;
+    CW *w = cwNow = cwHead;
     cwHead = w->next;
     if (!cwHead)
       cwTail = NULL;
@@ -737,6 +737,9 @@ static void *cw_run(void *a) {
     } else if (w->ix) {
       cw_wrote(w->len);
     }
+    pthread_mutex_lock(&cwMu);
+    cwNow = NULL;
+    pthread_mutex_unlock(&cwMu);
     free(w->data);
     free(w);
   }
@@ -1060,6 +1063,23 @@ static void touch_later(const char *p) {
   }
   pthread_mutex_unlock(&cwMu);
 }
+/* a copy still on its way to the disk (its newest, malloc'd): the index knows it already, the folder does not */
+static unsigned char *cw_waiting(const char *p, size_t *len) {
+  unsigned char *b = NULL;
+  pthread_mutex_lock(&cwMu);
+  const CW *at = cwNow && cwNow->ix == 1 && !strcmp(cwNow->path, p) ? cwNow : NULL;
+  for (const CW *w = cwPending ? cwHead : NULL; w; w = w->next)
+    if (w->ix == 1 && !strcmp(w->path, p))
+      at = w;
+  if (at && (b = malloc(at->len + 1))) {
+    memcpy(b, at->data, at->len);
+    b[at->len] = 0; /* (as a read file's) */
+    if (len)
+      *len = at->len;
+  }
+  pthread_mutex_unlock(&cwMu);
+  return b;
+}
 unsigned char *cache_read(const char *key, long maxAge, size_t *len) {
   if (!cache_persistent_enabled())
     return NULL;
@@ -1082,8 +1102,11 @@ unsigned char *cache_read(const char *key, long maxAge, size_t *len) {
     if (maxAge > 0 && time(NULL) - st.st_mtime > maxAge)
       return NULL;
   }
+  unsigned char *b = cw_waiting(p, len);
+  if (b)
+    return b;
   errno = 0;
-  unsigned char *b = (unsigned char *)read_all(p, len);
+  b = (unsigned char *)read_all(p, len);
   if (b)
     touch_later(p);
   else if (errno == ENOENT)
