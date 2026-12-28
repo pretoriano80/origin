@@ -1,4 +1,4 @@
-/* TorBox: deletes what was streamed from the viewer's account once it is watched.
+/* TorBox: deletes what was streamed from the viewer's account once it is watched, or taken out of Continue Watching.
    A link does not always say which download it is, so each film or episode played is written down (torbox.json) with
    what is known of its file. When it is marked watched here, by the player or by hand, and the player is closed, the
    account's list is read and the download found in it: by the ids or the hash in the link, the file's size, its name,
@@ -34,6 +34,7 @@
 #define HEX_N 3
 #define TRIES 6 /* this many looks for a download, or tries to delete it */
 
+enum { G_NO, G_LEFT, G_SEEN };
 enum { K_NONE, K_TORRENT, K_USENET, K_WEB };
 static const struct {
   const char *type, *linkId, *path, *id;
@@ -52,7 +53,8 @@ typedef struct {
   double linkId;
   char hex[HEX_N][65], osHash[24], file[256];
   double size;
-  double watched; /* when it was marked; 0: not yet */
+  double watched; /* when it was marked, or removed; 0: not yet */
+  int gone; /* removed from Continue Watching: G_LEFT not watched, G_SEEN watched too */
   int kind; /* the download, found in the account's list */
   double item;
   int waits; /* a season not all watched: looked at again when a mark changes */
@@ -164,6 +166,7 @@ static void save(void) {
     cJSON_AddStringToObject(o, "file", r->file);
     cJSON_AddNumberToObject(o, "size", r->size);
     cJSON_AddNumberToObject(o, "watched", r->watched);
+    cJSON_AddNumberToObject(o, "gone", r->gone);
     cJSON_AddNumberToObject(o, "kind", r->kind);
     cJSON_AddNumberToObject(o, "item", r->item);
     cJSON_AddNumberToObject(o, "waits", r->waits);
@@ -230,6 +233,8 @@ static void load(void) {
     snprintf(r->file, sizeof r->file, "%s", js_str(o, "file", ""));
     r->size = js_num(o, "size", 0);
     r->watched = watched > now ? now : watched; /* (a clock put back) */
+    int gone = (int)js_num(o, "gone", 0);
+    r->gone = r->watched && gone >= G_LEFT && gone <= G_SEEN ? gone : G_NO;
     r->kind = kind_ok(js_num(o, "kind", 0));
     r->item = js_num(o, "item", 0);
     r->waits = js_num(o, "waits", 0) != 0;
@@ -336,7 +341,44 @@ static void name_set(Rec *r, const char *title) {
   else
     snprintf(r->name, sizeof r->name, "%s", title);
 }
+/* removed from Continue Watching by the viewer: not to be gone on with, so all that was played of it goes in its time
+ */
+void torbox_removed(const char *id) {
+  unsigned who = who_now();
+  int n = 0;
+  for (int i = 0; i < nrecs; i++) {
+    Rec *r = &recs[i];
+    if (r->who != who || strcmp(r->id, id) || r->gone)
+      continue;
+    r->gone = r->watched ? G_SEEN : G_LEFT;
+    if (!r->watched)
+      r->watched = now_s();
+    r->waits = r->tries = 0;
+    r->retryAt = 0;
+    n++;
+    fprintf(stderr, "[torbox] %s is removed from Continue Watching: its download is to be deleted\n", r->name);
+  }
+  if (n)
+    save();
+}
+/* played again, from anywhere and in any profile: gone on with after all */
+static void not_removed(const char *id) {
+  int n = 0;
+  for (int i = 0; i < nrecs; i++) {
+    Rec *r = &recs[i];
+    if (!r->gone || strcmp(r->id, id))
+      continue;
+    if (r->gone == G_LEFT)
+      r->watched = 0;
+    r->gone = G_NO;
+    n++;
+    fprintf(stderr, "[torbox] %s is played again: %s\n", r->name, r->watched ? "it goes as watched" : "kept");
+  }
+  if (n)
+    save();
+}
 void torbox_played(const Stream *s, const char *id, const char *vid, const char *name, int series, int se, int ep) {
+  not_removed(id);
   if (!started || !token[0] || wait_s() < 0 || !sb_stream_is_debrid_link(s) || strncmp(s->url, "http", 4))
     return;
   static Rec n;
@@ -417,7 +459,11 @@ static void on_marked(const cJSON *lit, const cJSON *videos, const int *flags, c
     int hit = !videos;
     for (int k = 0; k < n && !hit; k++)
       hit = !strcmp(ids[k], r->vid);
-    if (!hit || (on && r->watched))
+    if (!hit)
+      continue;
+    if (r->gone)
+      r->gone = on ? G_SEEN : G_NO;
+    if (on && r->watched)
       continue;
     if (*js_str(lit, "name", ""))
       name_set(r, js_str(lit, "name", "")); /* (not known yet when it began, perhaps) */
@@ -625,12 +671,14 @@ static int ep_seen(const Rec *of, int se, int ep) {
       return 1;
   return 0;
 }
-/* every film or episode of the download is watched; left: how many are not */
+/* every film or episode of the download is watched, or its series removed; left: how many are not */
 static int all_seen(const cJSON *it, const Rec *r, int *left) {
   const cJSON *f;
   double big = 0;
   int films = 0, eps = 0, se, a, b, had = 0;
   *left = 0;
+  if (r->series && r->gone)
+    return 1;
   cJSON_ArrayForEach(f, js_arr(it, "files"))
     if (is_video(f) && js_num(f, "size", 0) > big)
       big = js_num(f, "size", 0);

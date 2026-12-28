@@ -1,5 +1,6 @@
-/* TorBox (torbox.app), the viewer's own account: what was streamed from it is deleted there once it is watched, when
-   Settings > Keys > "Delete from TorBox after watching" says so. Main thread, never blocks. */
+/* TorBox (torbox.app), the viewer's own account: what was streamed from it is deleted there once it is watched, or
+   removed from Continue Watching, when Settings > Keys > "Delete from TorBox after watching" says so. Main thread,
+   never blocks. */
 #ifndef SB_TORBOX_H
 #define SB_TORBOX_H
 #include "core/stremio.h"
@@ -13,4 +14,5 @@ void torbox_option_changed(void); /* the option was set: "Never" forgets, after 
 /* a film (se and ep 0) or an episode begins from this link; then its file's size, once the player knows it */
 void torbox_played(const Stream *s, const char *id, const char *vid, const char *name, int series, int se, int ep);
 void torbox_size(const char *id, const char *vid, double bytes);
+void torbox_removed(const char *id); /* the viewer took the title out of Continue Watching: as watched, for this */
 #endif

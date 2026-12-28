@@ -1265,8 +1265,8 @@ static int keys_opts(void) {
   if (torboxOn) {
     set_s(
         &keyS[n++], "torboxDelete", "Delete from TorBox after watching",
-        "Films and episodes you play from TorBox leave your account once they are watched. A season goes when all of it "
-        "is",
+        "What you play from TorBox leaves your account once it is watched or removed from Continue Watching. A season "
+        "waits until you finish or remove it",
         TORBOX_DELETE, sizeof TORBOX_DELETE / sizeof *TORBOX_DELETE, "off");
     set_act(&keyS[n++], "__torboxOff", "Disconnect TorBox", "Nothing more is deleted from your account");
   }

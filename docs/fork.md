@@ -76,11 +76,12 @@ Origin loads the film ahead of the TV's own player, and goes on while the film i
 
 Films are kept in pieces of 8 MB, so any size works on any file system, FAT32 included. What an earlier version kept is removed once, as it can't be read any more. Everything is in Origin's own folder on the drive.
 
-**Delete from TorBox after watching.** Settings > Keys > **TorBox** connects your own account with a code you approve on your phone. Then choose when a film or an episode you played from TorBox is deleted there once it is watched: Never (default), Right after, or 1, 3 or 7 days later.
+**Delete from TorBox after watching.** Settings > Keys > **TorBox** connects your own account with a code you approve on your phone. Then choose when a film or an episode you played from TorBox is deleted there once it is watched, or removed from Continue Watching: Never (default), Right after, or 1, 3 or 7 days later.
 
 - It counts as watched when the player marks it, or when you mark it by hand. Marks that arrive from Stremio, Nuvio or WeTrakr delete nothing, nor does a title you never played in Origin while this was on.
+- **Remove from Continue Watching** counts too, without marking anything as watched. For a series, everything you played of it goes, a season with episodes not watched included. Playing the title again before its time keeps it. A title that WeTrakr takes out of Continue Watching stays.
 - Nothing is deleted while the player is open. Marked as not watched before its time, a title stays.
-- TorBox deletes whole downloads only. A season goes once every episode in it is watched, and several films in one download once all are.
+- TorBox deletes whole downloads only. A season goes once every episode in it is watched, and several films in one download once all are watched or removed.
 - An addon rarely says which download a link is. Origin finds it in your account by the link's own ids or hash, the exact size of the file, its name, or, last, as the only thing added when you pressed play. That can be wrong, and a deleted download has to be added again. What can't be found is left alone.
 - It is deleted also when it was in your account before you played it.
 

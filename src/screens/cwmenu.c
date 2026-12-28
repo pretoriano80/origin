@@ -23,6 +23,7 @@
 #include "core/json.h"
 #include "core/trailer.h"
 #include "core/tmcol.h"
+#include "core/torbox.h"
 #include "core/videos.h"
 #include "ui/gfx.h"
 #include "ui/glass.h"
@@ -540,6 +541,7 @@ static void act(int a) {
   case A_REMOVE_CW:
     menu_close();
     if (lib_cw_remove(it.id)) {
+      torbox_removed(it.id);
       sound_play(SND_TOGGLE);
       app_refresh_boards();
     }

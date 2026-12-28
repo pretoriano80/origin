@@ -417,6 +417,86 @@ int main(int argc, char **argv) {
   run(60);
   OK(deletes == 1, "then it goes");
 
+  fresh(); /* removed from Continue Watching half way */
+  option = "1";
+  item("torrent", 80, "aa", "Film", 0, F("f.mkv", "2000000080"));
+  film("tt20", 2000000080);
+  close_();
+  torbox_removed("tt99");
+  run(60);
+  OK(!lists, "another title's says nothing of this one");
+  torbox_removed("tt20");
+  run(60);
+  OK(lists == 1 && !deletes && recs[0].item == 80, "removed: found, deleted later");
+  nrecs = 0;
+  load();
+  OK(nrecs == 1 && recs[0].gone == G_LEFT, "kept over a restart");
+  clockNow += 50000;
+  film("tt20", 2000000080);
+  close_();
+  clockNow += 200000;
+  run(60);
+  OK(!deletes && nrecs == 1 && !recs[0].watched, "played again: it stays");
+  torbox_removed("tt20");
+  link_("Local", "http://10.0.0.2/f.mkv", "");
+  torbox_played(&st, "tt20", "tt20", "Film", 0, 0, 0);
+  OK(!recs[0].gone, "from somewhere else too");
+  torbox_removed("tt20");
+  mark("tt20", 0);
+  OK(!recs[0].gone && !recs[0].watched, "marked not watched: it stays");
+  torbox_removed("tt20");
+  mark("tt20", 1);
+  not_removed("tt20");
+  OK(recs[0].watched > 0, "watched since: played again takes only the removal back");
+  torbox_removed("tt20");
+  clockNow += 86400;
+  run(60);
+  OK(deletes == 1 && strstr(lastDel, ":80,") && !nrecs, "a day later it goes");
+
+  fresh(); /* a series removed, its season half watched; first gone on with */
+  option = "1";
+  link_("Torbox", "https://cdn/x", "");
+  item(
+      "torrent", 81, "aa", "Show S01", 0,
+      F("Show.S01E01.mkv", "2000000001") "," F("Show.S01E02.mkv", "2000000002") "," F("Show.S01E03.mkv", "2000000003"));
+  item("torrent", 82, "bb", "Other S01", 0,
+       F("Other.S01E01.mkv", "3000000001") "," F("Other.S01E02.mkv", "3000000002"));
+  torbox_played(&st, "tt21", "tt21:1:1", "Show", 1, 0, 0);
+  torbox_size("tt21", "tt21:1:1", 2000000001);
+  mark_ep("tt21", 3, 1, 1, 1);
+  torbox_played(&st, "tt21", "tt21:1:2", "Show", 1, 0, 0);
+  torbox_size("tt21", "tt21:1:2", 2000000002);
+  torbox_played(&st, "tt22", "tt22:1:1", "Other", 1, 0, 0);
+  torbox_size("tt22", "tt22:1:1", 3000000001);
+  mark_ep("tt22", 2, 1, 1, 1);
+  close_();
+  torbox_removed("tt21");
+  run(60);
+  torbox_played(&st, "tt21", "tt21:1:3", "Show", 1, 0, 0);
+  torbox_size("tt21", "tt21:1:3", 2000000003);
+  close_();
+  clockNow += 90000;
+  run(60);
+  OK(!deletes && nrecs == 4, "another episode played: the season stays");
+  torbox_removed("tt21");
+  run(60);
+  clockNow += 86400;
+  run(60);
+  OK(deletes == 1 && strstr(lastDel, ":81,"), "removed: the season goes, not all watched: %s", lastDel);
+  OK(nrecs == 1 && !strcmp(recs[0].id, "tt22"), "the other series stays");
+
+  fresh(); /* two films in one: one watched, one removed */
+  item("torrent", 83, "bb", "Both", 0, F("One.mkv", "2000000011") "," F("Two.mkv", "2000000012"));
+  film("tt23", 2000000011);
+  close_();
+  torbox_removed("tt23");
+  run(60);
+  OK(!deletes && nrecs == 1, "one removed, the other not seen");
+  film("tt24", 2000000012);
+  mark("tt24", 1);
+  close_();
+  OK(deletes == 1 && !nrecs, "both done with");
+
   fresh(); /* failures */
   item("torrent", 60, "aa", "Film", 0, F("f.mkv", "2000000060"));
   film("tt10", 2000000060);
