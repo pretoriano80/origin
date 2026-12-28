@@ -1,5 +1,6 @@
 #include "core/streamid.h"
 #include <ctype.h>
+#include <stdio.h>
 #include <string.h>
 
 /* the first 40-hex-digit run in a link (a debrid resolve link carries the torrent's info hash), lower-cased */
@@ -39,6 +40,17 @@ int sb_stream_same(const Stream *a, const Stream *b) {
     return !strcmp(a->filename, b->filename);
   size_t n = path_len(a->url);
   return n && n == path_len(b->url) && !strncmp(a->url, b->url, n);
+}
+int sb_stream_file_id(const Stream *s, char *out, size_t cap) {
+  char h[41] = "";
+  int sized = s->size > 0;
+  out[0] = 0;
+  if (!s->hash[0] && !(sized && s->filename[0])) /* (a name and a size say enough: the link's digits may be a token) */
+    url_hash(s->url, h);
+  if (!s->hash[0] && !h[0] && !s->filename[0])
+    return 0;
+  snprintf(out, cap, "%.60s|%.40s|%.0f|%.220s", s->hash, h, sized ? s->size : 0, s->filename);
+  return 1;
 }
 int sb_stream_stale(const Stream *s, double now) {
   if (s->savedAt <= 0 || !sb_stream_is_debrid_link(s) || strncmp(s->url, "http", 4))

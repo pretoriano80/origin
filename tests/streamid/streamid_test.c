@@ -70,6 +70,21 @@ int main(void) {
   Stream pk3 = pk1;
   pk3.cache = STREAM_CACHE_PENDING;
   CHECK(sb_stream_refresh_first(&pk3, dup, 2) && !strcmp(pk3.title, "z")); /* first listing wins */
+  /* the name a file is kept under: the same for a refreshed link, another for another file */
+  char f1[360], f2[360];
+  Stream k1 = mk("T", "https://cdn.example/a/1?token=x", "film.mkv", STREAM_CACHE_READY, "x"), k2 = k1;
+  snprintf(k2.url, sizeof k2.url, "https://cdn.example/b/2?token=y");
+  CHECK(sb_stream_file_id(&k1, f1, sizeof f1) && sb_stream_file_id(&k2, f2, sizeof f2) && !strcmp(f1, f2));
+  k1.size = k2.size = 5e9;
+  snprintf(k2.url, sizeof k2.url, "https://cdn.example/" H1); /* (forty digits that change with the link) */
+  CHECK(sb_stream_file_id(&k1, f1, sizeof f1) && sb_stream_file_id(&k2, f2, sizeof f2) && !strcmp(f1, f2));
+  k2.size = 6e9;
+  CHECK(sb_stream_file_id(&k2, f2, sizeof f2) && strcmp(f1, f2));
+  CHECK(sb_stream_file_id(&pk2[0], f1, sizeof f1) && sb_stream_file_id(&pk2[1], f2, sizeof f2) && strcmp(f1, f2));
+  k1.filename[0] = 0;
+  CHECK(!sb_stream_file_id(&k1, f1, sizeof f1) && !f1[0]); /* a link and a size alone: any encode could have them */
+  snprintf(k1.hash, sizeof k1.hash, "8e245d9679d31e12");
+  CHECK(sb_stream_file_id(&k1, f1, sizeof f1));
   /* a remembered link: how old it is decides, a P2P one never lapses */
   Stream o = a;
   double clock = 1800000000000.0;

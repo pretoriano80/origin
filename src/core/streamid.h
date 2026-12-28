@@ -10,6 +10,9 @@ int sb_stream_is_debrid_link(const Stream *s);
 /* the same file from the same addon: the info hash in both links when they carry one, else the file name, else the
    link's path (no query: tokens and expiries change). P2P and YouTube entries never match (they have no cached flag). */
 int sb_stream_same(const Stream *a, const Stream *b);
+/* what names this file, the same under a refreshed link: its video hash, else the torrent's hash in the link, else its
+   file name, with its size when the addon gives one. 0 when only the link itself tells it apart */
+int sb_stream_file_id(const Stream *s, char *out, size_t cap);
 /* old takes the fresh title and cached state when fresh is the same stream; 1 when anything changed */
 int sb_stream_refresh(Stream *old, const Stream *fresh);
 /* refresh from the first item that is the same stream: it decides, later look-alikes are ignored; 1 when changed */

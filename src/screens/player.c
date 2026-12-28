@@ -1289,10 +1289,12 @@ static int debrid_cache_link(void) {
          !strncmp(P.st.url, "http", 4);
 }
 /* how the stream about to play is read ahead: on the USB drive as its Debrid cache is set, else in memory only when
-   that is switched on, else not; and what names it there. An
-   addon's video hash is stable across refreshed signed links; without one the proxy hashes the whole address,
-   preferring a cache miss to another encode of the same title */
-static int debrid_cache_mode(const Stream *s, char *identity, size_t cap) {
+   that is switched on, else not; and what names it there. The name outlives the link (a remembered one is asked for
+   again after a few hours); with nothing but the link to go by, the proxy takes that, preferring a cache miss to
+   another encode of the same title. size: what the film should weigh; when the addon does not say, enough
+   to tell a notice clip in its place, which would else be kept as the film */
+#define CACHE_SIZE_UNKNOWN 100e6
+static int debrid_cache_mode(const Stream *s, char *identity, size_t cap, double *size) {
   UsbDrive d;
   if (!debrid_cache_link())
     return HPROXY_CACHE_OFF;
@@ -1303,10 +1305,13 @@ static int debrid_cache_mode(const Stream *s, char *identity, size_t cap) {
           : !strcmp(mode, "persistent")                        ? HPROXY_CACHE_PERSISTENT
           : !strcmp(store_get("debridAhead", "false"), "true") ? HPROXY_CACHE_MEMORY
                                                                : HPROXY_CACHE_OFF;
-  /* (without a size, a notice clip in the file's place could not be told from it and would be kept as the film) */
-  if (m && s->hash[0] && s->size > 0)
-    snprintf(identity, cap, "%.60s|%.76s|%.90s|%.23s|%.0f|%.220s", P.id, P.vid, s->addon, s->hash, s->size,
-             s->filename[0] ? s->filename : s->name);
+  char file[360];
+  *size = s->size;
+  if (m && sb_stream_file_id(s, file, sizeof file)) {
+    snprintf(identity, cap, "%.60s|%.76s|%.90s|%.280s", P.id, P.vid, s->addon, file);
+    if (!(*size > 0))
+      *size = CACHE_SIZE_UNKNOWN;
+  }
   return m;
 }
 /* seconds of film read ahead of the player (core/dcache.h), beside what the TV's own player holds; -1: it is not */
@@ -8081,9 +8086,10 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   snprintf(P.alt, sizeof P.alt, "%s", nextAlt);
   nextAlt[0] = 0;
   char cacheIdentity[512] = "";
-  int cacheMode = debrid_cache_mode(s, cacheIdentity, sizeof cacheIdentity);
+  double cacheSize = 0;
+  int cacheMode = debrid_cache_mode(s, cacheIdentity, sizeof cacheIdentity, &cacheSize);
   if ((s->hdrs[0] || s->rhdrs[0] || cacheMode) && !strncmp(s->url, "http", 4)) {
-    hproxy_url_ex(s->url, s->hdrs, s->rhdrs, cacheMode, cacheIdentity, s->size, P.url, sizeof P.url);
+    hproxy_url_ex(s->url, s->hdrs, s->rhdrs, cacheMode, cacheIdentity, cacheSize, P.url, sizeof P.url);
     char logHost[160];
     fprintf(stderr, "[player] the stream wants %s: through %s\n", cacheMode ? "to be read ahead" : "its own headers",
             log_url(P.url, logHost, sizeof logHost));
@@ -9331,8 +9337,9 @@ static void css(void) {
     DcState s;
     if (dc_state(&s))
       fprintf(stderr,
-              "[ahead] the player waits: %.0f s of film ready (%lld MB), in at %.0f Mb/s, the film has %.0f Mb/s\n",
-              ahead_sec(), s.ahead >> 20, s.mbps, dur() > 0 ? s.total * 8 / 1e6 / dur() : 0);
+              "[ahead] the player waits%s: %.0f s of film ready (%lld MB), in at %.0f Mb/s, the film has %.0f Mb/s\n",
+              video_settling() ? " after a skip" : "", ahead_sec(), s.ahead >> 20, s.mbps,
+              dur() > 0 ? s.total * 8 / 1e6 / dur() : 0);
   }
   waited = wait;
   if (wait)
