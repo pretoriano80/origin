@@ -837,6 +837,7 @@ static void planning_sync_finish(int ok) {
   }
   memset(&planningSync, 0, sizeof planningSync);
 }
+static int listsDue; /* a sync is over. 1: the automatic import may begin, 2: it did, the lists are compared after it */
 static int dropsDue; /* the lists were read: what was dropped is to go out of My List. 2: what was here did */
 static int tracking_status_cache_add(cJSON *cache, const cJSON *rows, const char *type, const char *status) {
   const cJSON *row;
@@ -1045,7 +1046,7 @@ static void planning_sync_page(int status, const unsigned char *body, size_t len
           planningSync.movieCount, planningSync.showCount, planningSync.playingMovieCount,
           planningSync.playingEpisodeCount, planningSync.droppedMovieCount, planningSync.droppedShowCount);
   if (!planningSync.progressOnly && tracking_status_cache_replace())
-    dropsDue = 1;
+    dropsDue = listsDue = 1;
   else if (!planningSync.progressOnly)
     SB_DEBUG_LOG("[wetrakr-tracking] complete remote lists fetched but status cache replacement failed; retaining prior cache\n");
   if (planningSync.progressOnly) {
@@ -2210,6 +2211,7 @@ static void history_apply_finish(time_t now, int acknowledged) {
   if (acknowledged && historyApply.full)
     history_full_next(historyApply.scope, now + (historyApply.noMeta ? WETRAKR_FULL_SOON_S : WETRAKR_FULL_S));
   history_apply_reset();
+  listsDue = 1;
   historySyncNextAt = now + (again ? 3600 : 900);
 }
 
@@ -3267,10 +3269,11 @@ static void drops_tick(time_t now, int busy) {
   if (n) toast(Tn("Removed from My List: {n}", n), 4000, NULL);
 }
 static void import_tick(time_t now, int busy) {
-  int done = 0, unnamed = 0, full = 0, mode = lib_wetrakr_import_state(NULL);
-  if (!mode || !lib_wetrakr_import_tick(now, busy, &done, &unnamed, &full)) return;
+  int done = 0, unnamed = 0, full = 0, mode = lib_wetrakr_import_state(NULL), automatic = lib_wetrakr_import_automatic();
+  if ((!mode && !automatic) || !lib_wetrakr_import_tick(now, busy, &done, &unnamed, &full)) return;
   SB_DEBUG_LOG("[wetrakr-import] %s titles=%d without-name=%d full=%d\n",
-               mode == WETRAKR_IMPORT_ADDING ? "added" : "taken back", done, unnamed, full);
+               automatic ? "added by itself" : mode == WETRAKR_IMPORT_ADDING ? "added" : "taken back", done, unnamed, full);
+  if (automatic && !done) return;
   if (mode == WETRAKR_IMPORT_UNDOING) toast(Tn("Removed from My List: {n}", done), 4000, NULL);
   else if (full) toast(Tn("Added to My List: {n}. Nuvio\xe2\x80\x99s list has no room for more", done), 6000, NULL);
   else if (unnamed) {
@@ -3281,6 +3284,31 @@ static void import_tick(time_t now, int busy) {
     toast(T2("Added to My List: {n}. Left out, with no details found: {left}", "n", all, "left", n), 6000, NULL);
   } else toast(Tn("Added to My List: {n}", done), 4000, NULL);
 }
+/* After a sync: what it brought that is played and not saved goes into My List, if the viewer wants that. Only once the
+ * account's own list was read (a title may be saved there already, with more in it than here) and the drops are known */
+static void lists_tick(time_t now, int busy) {
+  static time_t since, next;
+  if (!listsDue || busy || historyAgain || dropsDue == 1 || !wetrakr_tracking_list() ||
+      lib_wetrakr_import_state(NULL)) return;
+  if (listsDue == 1) {
+    if (!strcmp(store_get("wetrakrAutoImport", "false"), "true")) {
+      if (now < next && next - now < 120) return;
+      int known = library_known(now, &since);
+      if (known < 0) {
+        since = 0;
+        next = now + 60;
+      }
+      if (known <= 0) return;
+      since = next = 0;
+      lib_wetrakr_import_auto();
+    }
+    listsDue = 2;
+  }
+  if (lib_wetrakr_import_automatic()) return;
+  listsDue = 0;
+  if (debug_logs_on()) lib_wetrakr_lists_log();
+}
+void wetrakr_import_auto_changed(void) { listsDue = 1; }
 void wetrakr_tick(void) {
   STALL_STEP("WeTrakr: what is playing", scrobble_tick());
   STALL_STEP("WeTrakr: waiting changes", wetrakr_outbox_tick(time(NULL)));
@@ -3339,6 +3367,7 @@ void wetrakr_tick(void) {
   STALL_STEP("WeTrakr: names looked up", lib_history_names_tick(now, busy));
   STALL_STEP("WeTrakr: dropped titles", drops_tick(now, busy));
   STALL_STEP("WeTrakr: titles imported", import_tick(now, busy || historyWorkerRunning));
+  STALL_STEP("WeTrakr: the accounts' lists", lists_tick(now, busy || historyWorkerRunning));
   if (persistPending) {
     if (now < persistRetryAt) return;
     if (save_auth()) { persistPending = 0; persistRetryAt = 0; }

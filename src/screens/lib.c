@@ -385,16 +385,17 @@ static void begun_log(void) {
     const cJSON *l = lib_get(o->id), *s = js_obj(l, "state"), *e;
     int eps = 0;
     cJSON_ArrayForEach(e, js_obj(s, "wetrakrOwnership"))
-      eps += cJSON_IsObject(e);
-    fprintf(stderr, "[lib]   %s (%s): %s, %s, WeTrakr has %d episode(s) of it, last watched %.10s\n", o->name, o->id,
-            o->hist ? "not in My List" : "in My List",
+      eps += cJSON_GetArraySize(js_arr(e, "play_ids")) > 0 || js_num(e, "unmapped", 0) > 0;
+    fprintf(stderr,
+            "[lib]   %s (%s): %s, %s, WeTrakr has %d episode(s) of it, last watched %.10s, place %.0f of %.0f s\n",
+            o->name, o->id, o->hist ? "not in My List" : "in My List",
             o->upTo ? "every episode out so far is watched, the series is not over"
             : !js_str(s, "watched", "")[0] && !js_arr(s, "watchedEpisodes") && !js_arr(s, "nvEps")
                 ? "begun, but no episode is marked as watched"
             : lib_series_fresh(o->id)        ? "episodes left to watch"
             : js_num(s, "timeOffset", 0) > 0 ? "stopped in an episode"
                                              : "its episode list could not be read or is old",
-            eps, js_str(s, "lastWatched", "-"));
+            eps, js_str(s, "lastWatched", "-"), js_num(s, "timeOffset", 0) / 1000, js_num(s, "duration", 0) / 1000);
   }
 }
 static void render_list(int rise) {

@@ -40,6 +40,8 @@ A title you watched at WeTrakr and never saved shows its watched marks everywher
 
 To have them in My List as well, choose **Settings > Keys > Import from WeTrakr**. Origin first says how many titles that is. It leaves out what you already have, what you removed, and what you dropped. The import goes on in the background, also after a restart. **Remove imported titles** takes them out again and keeps the watched marks.
 
+**Settings > Keys > Import automatically** (off by default) does the same after each sync, for the account in use, so that two accounts keep the same titles. Whatever you start is then saved, even if you stop after a few minutes. Taking the imported titles out again turns it off.
+
 The import stops before a Nuvio list is too long to be read whole, at 6,000 titles.
 
 ## In a title's menu
@@ -57,6 +59,8 @@ Hold OK on a film or a series:
 - **My List shows "…":** Origin is still looking up some series. It changes to the number once it has them all.
 
 If a title stays wrong, turn on **Settings > About > Debug logs**, choose Sync WeTrakr now, and look for the lines that start with `[wetrakr]` and `[lib]`.
+
+After you switch account, and once that one has synced, `[wetrakr-lists]` names the titles that only one of the two accounts has saved or begun, and why.
 
 ## For developers
 `src/core/wetrakr.c` has the account, the requests and the timing; `src/core/wetrakr_lib.c` the library's side; `src/screens/playerwt.h` the player's. `wetrakr_history_*.c` read and keep the watched history, and `wetrakr_outbox*.c` what waits to be sent. The tests are `tests/wetrakr_*`.

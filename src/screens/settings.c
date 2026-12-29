@@ -1254,6 +1254,8 @@ static int keys_opts(void) {
             importing == WETRAKR_IMPORT_ADDING    ? "Adding your titles to My List. OK to stop"
             : importing == WETRAKR_IMPORT_UNDOING ? "Removing the imported titles. OK to stop"
                                                   : "Add the titles you watched or started to My List");
+    set_s(&keyS[n++], "wetrakrAutoImport", "Import automatically",
+          "After each sync, what you watched or started is added to My List", OO, 2, "false");
     if (!importing && lib_wetrakr_imported() > 0)
       set_act(&keyS[n++], "__wetrakrUnimport", "Remove imported titles",
               "Take them out of My List again. Your watched marks stay");
@@ -3068,8 +3070,11 @@ static void wetrakr_import_yes(int yes, void *ud) {
 }
 static void wetrakr_import_undo(int yes, void *ud) {
   (void)ud;
-  if (yes)
-    lib_wetrakr_import_start(WETRAKR_IMPORT_UNDOING);
+  if (!yes)
+    return;
+  store_set("wetrakrAutoImport", "false"); /* (it would bring them back) */
+  lib_wetrakr_import_start(WETRAKR_IMPORT_UNDOING);
+  S.dirty = 1;
 }
 static void wetrakr_import_ask(void) {
   int done = 0;
@@ -3191,6 +3196,8 @@ static void set_val(Setting *o, const char *v, int dir) {
   S.dirty = 1;
   if (!strcmp(o->k, "torboxDelete"))
     torbox_option_changed();
+  if (!strcmp(o->k, "wetrakrAutoImport"))
+    wetrakr_import_auto_changed();
   tabs_changed(o->k);
 #if SB_WEBOS
   perf_changed(o->k);
@@ -3298,8 +3305,8 @@ static int keep_ds(const Setting *o) {
          !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "autoBestWait") || !strcmp(o->k, "__bestLang") ||
          !strcmp(o->k, "autoBestOrder") || !strcmp(o->k, "autoAddonOrder") || !strcmp(o->k, "prefRes") ||
          !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") || !strcmp(o->k, "bgPreview") ||
-         !strncmp(o->k, "__wetrakr", 9) || !strncmp(o->k, "__torbox", 8) || !strcmp(o->k, "torboxDelete") ||
-         !strncmp(o->k, "__tmdb", 6) || !strncmp(o->k, "browse", 6) ||
+         !strncmp(o->k, "__wetrakr", 9) || !strcmp(o->k, "wetrakrAutoImport") || !strncmp(o->k, "__torbox", 8) ||
+         !strcmp(o->k, "torboxDelete") || !strncmp(o->k, "__tmdb", 6) || !strncmp(o->k, "browse", 6) ||
          (!strcmp(o->k, "homeLayout") && !strcmp(store_get("homeLayout", "cinematic"), "combined"));
 } /* (bgPreview: its warning about rate limits has to be read; the TMDB key: how to add it; the combined Home: its name
      does not say what it does) */
@@ -4490,9 +4497,12 @@ static int key(int k) {
         return 1;
       }
       if (!strcmp(op->k, "__wetrakrUnimport")) {
-        confirm_show(T("Remove imported titles?"),
-                     T("They leave My List, here and in your account. What you watched and your place in it stay."),
-                     T("Remove"), T("Cancel"), wetrakr_import_undo, NULL);
+        char body[600];
+        snprintf(body, sizeof body, "%s%s%s",
+                 T("They leave My List, here and in your account. What you watched and your place in it stay."),
+                 !strcmp(store_get("wetrakrAutoImport", "false"), "true") ? " " : "",
+                 !strcmp(store_get("wetrakrAutoImport", "false"), "true") ? T("Automatic import is turned off.") : "");
+        confirm_show(T("Remove imported titles?"), body, T("Remove"), T("Cancel"), wetrakr_import_undo, NULL);
         return 1;
       }
       if (!strcmp(op->k, "__traktOff")) {

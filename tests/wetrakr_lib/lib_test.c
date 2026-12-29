@@ -63,8 +63,9 @@ static cJSON *tracking;
 const cJSON *wetrakr_tracking_list(void) {
   return tracking;
 }
+static const char *scopeNow = "stremio|u1";
 int wetrakr_origin_scope(char *out, size_t cap) {
-  snprintf(out, cap, "stremio|u1");
+  snprintf(out, cap, "%s", scopeNow);
   return 1;
 }
 static int import_run(int *unnamed) { /* until it ends; how many ticks later */
@@ -369,6 +370,51 @@ int main(void) {
   assert(lib_wetrakr_import_count() == 1);
   lib_wetrakr_import_start(WETRAKR_IMPORT_UNDOING);
   assert(import_run(&left) == 0);
+
+  /* the same after a sync, by itself: not shown as the viewer's import, the ones without a name are not waited for, what
+     was removed by hand stays out, and the viewer's own goes before it */
+  cJSON_ReplaceItemInObject(at("tt0000050"), "_wetrakrTakenOut", cJSON_CreateFalse());
+  lib_wetrakr_import_auto();
+  assert(lib_wetrakr_import_automatic() && lib_wetrakr_import_state(NULL) == WETRAKR_IMPORT_NONE);
+  assert(import_run(&left) == 1 && lib_has("tt0000050") && !lib_wetrakr_import_automatic());
+  assert(!lib_has("tt0000051") && !lib_has("tt0000060") && lib_wetrakr_imported() == 1);
+  lib_wetrakr_import_auto();
+  assert(import_run(&left) == 0 && !lib_wetrakr_import_automatic() && lib_wetrakr_imported() == 1); /* nothing new */
+  lib_wetrakr_import_auto();
+  lib_wetrakr_import_start(WETRAKR_IMPORT_UNDOING);
+  assert(!lib_wetrakr_import_automatic() && lib_wetrakr_import_state(NULL) == WETRAKR_IMPORT_UNDOING);
+  lib_wetrakr_import_auto();
+  assert(lib_wetrakr_import_state(NULL) == WETRAKR_IMPORT_UNDOING);
+  assert(import_run(&left) == 1 && !lib_has("tt0000050"));
+
+  /* the debug log: what one account has saved, or begun, and the other does not; a title under two ids is one */
+  cJSON *wholeLib = lib, *stremioLib = cJSON_Parse(
+      "{\"tt0000101\":{\"_id\":\"tt0000101\",\"type\":\"movie\",\"name\":\"A\",\"removed\":false,\"temp\":false,\"state\":{}},"
+      "\"tmdb:102\":{\"_id\":\"tmdb:102\",\"type\":\"movie\",\"name\":\"B\",\"removed\":false,\"temp\":false,\"state\":{}},"
+      "\"tt0000103\":{\"_id\":\"tt0000103\",\"type\":\"series\",\"name\":\"C\",\"removed\":false,\"temp\":false,"
+      "\"state\":{\"timeOffset\":60000,\"duration\":600000,\"video_id\":\"tt0000103:1:1\"}}}");
+  cJSON *nuvioLib = cJSON_Parse(
+      "{\"tt0000102\":{\"_id\":\"tt0000102\",\"type\":\"movie\",\"name\":\"B\",\"removed\":false,\"temp\":false,\"state\":{}},"
+      "\"tt0000101\":{\"_id\":\"tt0000101\",\"type\":\"movie\",\"name\":\"A\",\"removed\":true,\"temp\":true,"
+      "\"_wetrakrTakenOut\":true,\"state\":{}},"
+      "\"tt0000103\":{\"_id\":\"tt0000103\",\"type\":\"series\",\"name\":\"C\",\"removed\":false,\"temp\":false,\"state\":{}}}");
+  cJSON_AddStringToObject(aliases, "movie_tmdb:102", "tt0000102");
+  sb_account_moved(); /* (the ids are read again) */
+  syncs--;
+  lib = stremioLib;
+  lib_invalidate();
+  assert(!lib_wetrakr_lists_log()); /* no other account seen yet */
+  scopeNow = "nuvio|u2|profile:1";
+  lib = nuvioLib;
+  lib_invalidate();
+  assert(lib_wetrakr_lists_log() == 2); /* A is not saved, C not begun; B is there under its other id */
+  cJSON_ReplaceItemInObject(at("tt0000101"), "removed", cJSON_CreateFalse());
+  assert(lib_wetrakr_lists_log() == 1);
+  lib = wholeLib;
+  scopeNow = "stremio|u1";
+  cJSON_Delete(stremioLib);
+  cJSON_Delete(nuvioLib);
+  lib_invalidate();
 
   /* Dropped at WeTrakr: out of My List once, its history kept, and nothing sent for it; saved again it stays */
   static const char *const da[] = { "tt0000070", "tt0000071", "tt0000072", "tt0000073", "tt0000074" };

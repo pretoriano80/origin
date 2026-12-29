@@ -1201,6 +1201,7 @@ static struct {
   char scope[320];
   unsigned gen, namesFrom;
   int mode, done, kept, untold, namesAsked;
+  int automatic; /* started by a sync, not by the viewer: neither shown nor kept, the next sync begins another */
   time_t told, next;
   ImportWalk w;
 } imp;
@@ -1210,20 +1211,24 @@ static unsigned long long id_hash(const char *type, const char *id) {
   for (h *= 1099511628211ull; *id; id++) h = (h ^ (unsigned char)*id) * 1099511628211ull;
   return h ? h : 1;
 }
-static int ids_has(const IdSet *s, const char *type, const char *id) {
-  if (!s->id || !id || !*id) return 0;
-  unsigned long long h = id_hash(type, id);
+static int hash_has(const IdSet *s, unsigned long long h) {
+  if (!s->id || !h) return 0;
   for (unsigned i = (unsigned)h & (IDS_CAP - 1); s->id[i]; i = (i + 1) & (IDS_CAP - 1))
     if (s->id[i] == h) return 1;
   return 0;
 }
-static void ids_put(IdSet *s, const char *type, const char *id) {
-  if (!s->id || !id || !*id || s->n >= IDS_CAP / 2 || ids_has(s, type, id)) return;
-  unsigned long long h = id_hash(type, id);
+static int ids_has(const IdSet *s, const char *type, const char *id) {
+  return id && *id && hash_has(s, id_hash(type, id));
+}
+static void hash_put(IdSet *s, unsigned long long h) {
+  if (!s->id || !h || s->n >= IDS_CAP / 2 || hash_has(s, h)) return;
   unsigned i = (unsigned)h & (IDS_CAP - 1);
   while (s->id[i]) i = (i + 1) & (IDS_CAP - 1);
   s->id[i] = h;
   s->n++;
+}
+static void ids_put(IdSet *s, const char *type, const char *id) {
+  if (id && *id) hash_put(s, id_hash(type, id));
 }
 static int row_ids(const cJSON *row, char out[3][40]) { /* the ids a title of WeTrakr's may have here */
   const cJSON *ids = cJSON_GetObjectItemCaseSensitive(row, "ids");
@@ -1350,7 +1355,7 @@ static void import_load(void) { /* this account's and profile's */
 static void import_keep(void) {
   cJSON *all = store_branch(IMPORT_NODE, 0), *mine = cJSON_CreateObject();
   if (!all || !mine || !imp.scope[0]) { cJSON_Delete(mine); return; }
-  cJSON_AddNumberToObject(mine, "mode", imp.mode);
+  cJSON_AddNumberToObject(mine, "mode", imp.automatic ? WETRAKR_IMPORT_NONE : imp.mode);
   cJSON_AddNumberToObject(mine, "done", imp.done);
   cJSON_AddNumberToObject(mine, "kept", imp.kept);
   cJSON_DeleteItemFromObjectCaseSensitive(all, imp.scope);
@@ -1380,7 +1385,7 @@ int lib_wetrakr_imported(void) {
 int lib_wetrakr_import_state(int *done) {
   import_load();
   if (done) *done = imp.done;
-  return imp.mode;
+  return imp.automatic ? WETRAKR_IMPORT_NONE : imp.mode;
 }
 void lib_wetrakr_import_start(int mode) {
   import_load();
@@ -1388,11 +1393,27 @@ void lib_wetrakr_import_start(int mode) {
   import_tell(time(NULL));
   walk_end(&imp.w);
   imp.mode = mode;
+  imp.automatic = 0;
   if (mode) imp.done = 0;
   else lib_history_push_flush();
   imp.namesAsked = 0;
   imp.next = 0;
   import_keep();
+}
+void lib_wetrakr_import_auto(void) {
+  import_load();
+  if (!imp.scope[0] || imp.mode) return;
+  walk_end(&imp.w);
+  imp.mode = WETRAKR_IMPORT_ADDING;
+  imp.automatic = 1;
+  imp.done = 0;
+  imp.namesAsked = 1; /* (names still missing are looked up in their own time: a later sync takes those titles in) */
+  imp.namesFrom = names.walks - 1;
+  imp.next = 0;
+}
+int lib_wetrakr_import_automatic(void) {
+  import_load();
+  return imp.mode && imp.automatic;
 }
 int lib_wetrakr_import_tick(time_t now, int busy, int *done, int *unnamed, int *full) {
   import_load();
@@ -1435,10 +1456,131 @@ int lib_wetrakr_import_tick(time_t now, int busy, int *done, int *unnamed, int *
   *done = imp.done;
   *full = end < 0;
   if (imp.kept < 0 || imp.mode == WETRAKR_IMPORT_UNDOING) imp.kept = 0;
+  int nothing = imp.automatic && !imp.done; /* (as after most syncs: nothing to write or to send) */
   imp.mode = WETRAKR_IMPORT_NONE;
+  imp.automatic = 0;
+  if (nothing) return 1;
   import_keep();
   lib_history_push_flush();
   return 1;
+}
+
+/* ---- the debug log: where the lists of two accounts differ ----
+   What an account has is noted after its sync, in memory. After the sync of another one the two are held against each
+   other, and each title only one of them has saved, or has played, is named with what the other knows of it */
+#define LISTS_NAMED 40
+typedef struct {
+  unsigned long long id, other; /* id_hash; other: of its IMDb id, when it goes by another here (0: none) */
+  unsigned char movie, saved, seen;
+  const char *why; /* not saved: why */
+  int at, length;  /* its place, seconds */
+  char ids[40], video[40], name[60];
+} ListTitle;
+typedef struct {
+  char scope[320];
+  ListTitle *t;
+  int n, movies, shows;
+} List;
+static List listLast, listOther;
+static unsigned long long listsTold;
+static const char *list_who(const List *l) { return !strncmp(l->scope, "nuvio", 5) ? "Nuvio" : "Stremio"; }
+static int list_read(List *out, const char *scope) {
+  const cJSON *lib = lib_all(), *l;
+  int cap = cJSON_GetArraySize(lib);
+  memset(out, 0, sizeof *out);
+  if (cap <= 0 || !(out->t = calloc((size_t)cap, sizeof *out->t))) return 0;
+  snprintf(out->scope, sizeof out->scope, "%s", scope);
+  cJSON_ArrayForEach(l, lib) {
+    const char *type = js_str(l, "type", ""), *id = js_str(l, "_id", "");
+    if (!*id || (strcmp(type, "movie") && strcmp(type, "series"))) continue;
+    const cJSON *s = cJSON_GetObjectItemCaseSensitive(l, "state");
+    const char *other = id_alias_get(type, id);
+    ListTitle *t = &out->t[out->n++];
+    t->id = id_hash(type, id);
+    t->other = other && *other ? id_hash(type, other) : 0;
+    t->movie = !strcmp(type, "movie");
+    t->saved = !js_bool(l, "removed", 0);
+    t->seen = lib_seen(l) != 0;
+    t->at = (int)(js_num(s, "timeOffset", 0) / 1000);
+    t->length = (int)(js_num(s, "duration", 0) / 1000);
+    t->why = js_bool(l, TAKEN_OUT, 0)    ? "taken out by hand"
+             : !js_bool(l, "temp", 0)    ? "removed from the account's list"
+             : !js_str(l, "name", "")[0] ? "its name is not known yet"
+             : import_wants(l, type)     ? "played, for an import to take in unless it was dropped"
+                                         : "opened, not played at WeTrakr";
+    snprintf(t->ids, sizeof t->ids, "%s", id);
+    snprintf(t->video, sizeof t->video, "%s", js_str(s, "video_id", ""));
+    snprintf(t->name, sizeof t->name, "%s", js_str(l, "name", ""));
+    if (t->saved && t->movie) out->movies++;
+    else if (t->saved) out->shows++;
+  }
+  return 1;
+}
+static void list_index(const List *l, IdSet *saved) {
+  for (int i = 0; i < l->n; i++)
+    for (int k = 0; k < 2 && l->t[i].saved; k++) hash_put(saved, k ? l->t[i].other : l->t[i].id);
+}
+static const ListTitle *list_find(const List *l, const ListTitle *t) { /* the one saved, else any copy */
+  const ListTitle *any = NULL;
+  for (int i = 0; i < l->n; i++) {
+    const ListTitle *o = &l->t[i];
+    if (o->id != t->id && (!t->other || (o->id != t->other && o->other != t->other)) && o->other != t->id) continue;
+    if (o->saved) return o;
+    any = o;
+  }
+  return any;
+}
+/* what a has and b does not. say: written too */
+static int lists_differ(const List *a, const List *b, const IdSet *inB, int say, unsigned long long *sum) {
+  int n = 0;
+  for (int i = 0; i < a->n; i++) {
+    const ListTitle *t = &a->t[i], *o;
+    int saved = t->saved && !hash_has(inB, t->id) && !hash_has(inB, t->other), played = 0;
+    if (!saved && !(t->saved && t->seen && !t->movie)) continue; /* (films watched on one side only are in the numbers) */
+    o = list_find(b, t);
+    if (!saved) played = !o || !o->seen;
+    if (!saved && !played) continue;
+    *sum = (*sum ^ t->id ^ (unsigned)(a == &listLast) ^ (unsigned)played << 1) * 1099511628211ull;
+    if (++n > LISTS_NAMED || !say) continue;
+    if (saved)
+      fprintf(stderr, "[wetrakr-lists]   %s (%s, %s): saved on %s, not on %s: %s\n", t->name, t->ids,
+              t->movie ? "film" : "series", list_who(a), list_who(b), o ? o->why : "not known there");
+    else
+      fprintf(stderr, "[wetrakr-lists]   %s (%s): begun on %s, not on %s: its place is %d of %d s in \"%s\"\n", t->name,
+              t->ids, list_who(a), list_who(b), t->at, t->length, t->video);
+  }
+  return n;
+}
+int lib_wetrakr_lists_log(void) {
+  char scope[320];
+  List now;
+  if (!wetrakr_origin_scope(scope, sizeof scope) || !list_read(&now, scope)) return 0;
+  if (listLast.t && strcmp(listLast.scope, scope)) {
+    free(listOther.t);
+    listOther = listLast;
+  } else
+    free(listLast.t);
+  listLast = now;
+  if (!listOther.t || !strcmp(listOther.scope, scope)) return 0;
+  IdSet here = { calloc(IDS_CAP, sizeof *here.id), 0 }, there = { calloc(IDS_CAP, sizeof *there.id), 0 };
+  unsigned long long sum = 1469598103934665603ull;
+  int n = 0;
+  if (here.id && there.id) {
+    list_index(&listLast, &here);
+    list_index(&listOther, &there);
+    n = lists_differ(&listLast, &listOther, &there, 0, &sum) + lists_differ(&listOther, &listLast, &here, 0, &sum);
+    if (sum != listsTold) { /* (once, until it is another difference) */
+      listsTold = sum;
+      fprintf(stderr, "[wetrakr-lists] %s: %d films and %d series saved. %s, when it was last in use: %d and %d. %d differ\n",
+              list_who(&listLast), listLast.movies, listLast.shows, list_who(&listOther), listOther.movies,
+              listOther.shows, n);
+      lists_differ(&listLast, &listOther, &there, 1, &sum);
+      lists_differ(&listOther, &listLast, &here, 1, &sum);
+    }
+  }
+  free(here.id);
+  free(there.id);
+  return n;
 }
 
 /* ---- Dropped at WeTrakr ----

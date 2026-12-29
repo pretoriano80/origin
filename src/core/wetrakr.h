@@ -48,6 +48,12 @@ void lib_wetrakr_import_start(int mode); /* WETRAKR_IMPORT_NONE stops it where i
 /* one step; 1: it has just ended, with how many were added (or taken back), left without a name, and whether Nuvio's
    list is full */
 int lib_wetrakr_import_tick(time_t now, int busy, int *done, int *unnamed, int *full);
+/* the same begun by a sync ("wetrakrAutoImport"): lib_wetrakr_import_state() does not tell of it, and with nothing to
+   add it leaves no trace. Not while the viewer's own is going on */
+void lib_wetrakr_import_auto(void);
+int lib_wetrakr_import_automatic(void); /* one is going on */
+void wetrakr_import_auto_changed(void); /* the option was changed: turned on, it begins without waiting for a sync */
+int lib_wetrakr_lists_log(void); /* debug log: titles this account has and the one used before does not; how many */
 /* titles newly dropped at WeTrakr go out of My List, their history kept: how many. Those dropped before and saved here
    again since stay. Once wetrakr_tracking_list() was read. whole: the account's own list was too; without, a drop whose
    title is not here stays to be looked at again */
