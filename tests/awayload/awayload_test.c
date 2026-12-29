@@ -6,13 +6,15 @@
 #include <stdio.h>
 
 static struct {
-  int open, closing, failed, live, awayHeld, startBack;
+  int open, closing, failed, live, awayHeld, startBack, sbDone;
+  double sbHeld;
   LoadWatch nl;
   struct {
     int conv;
     double convT0;
   } dts;
 } P;
+static char status[8];
 static double clk;
 static double now_(void) {
   return clk;
@@ -71,6 +73,13 @@ int main(void) {
   P.live = 1;
   st = VID_PAUSED;
   assert(!player_away());
+  player_back();
+  assert(st == VID_PAUSED);
+
+  open_film(); /* held until enough is ready (Load before playing): it does not start by itself behind another app */
+  st = VID_PAUSED;
+  P.sbHeld = 5;
+  assert(!player_away() && !P.sbHeld && P.sbDone);
   player_back();
   assert(st == VID_PAUSED);
 

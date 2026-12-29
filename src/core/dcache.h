@@ -29,5 +29,8 @@ typedef struct {
   double waited; /* seconds the player waited for the network so far */
   long long fromRam, fromUsb, fromNet; /* bytes given to the player; fromNet: it had to wait for them */
 } DcState;
+/* the player shows a picture and is about to be held on it: the request it reads the film with is known by its length
+   only after 8 MB, which a held one may never take. The one that took the most so far is it. Never waits */
+void dc_playing(void);
 int dc_state(DcState *out); /* 0: nothing is read ahead. Any thread, it never waits */
 #endif

@@ -531,8 +531,8 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 #define MAXROWS MAX_ADDON_ROWS
 /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
    different category do not conflict here */
-static Setting playBase[22], playS[30]; /* (and the two Trailer rows, and the USB drive's Debrid cache) */
-static Setting usbBase[5]; /* the cache, its expiry, emptying it, its size; reading ahead in memory */
+static Setting playBase[22], playS[31]; /* (and the two Trailer rows, and the USB drive's Debrid cache) */
+static Setting usbBase[6]; /* the cache, its expiry, emptying it, its size; reading ahead in memory, before playing */
 static Setting subsS[17];
 static Setting audS[5];
 static Setting lookS[16]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher
@@ -1911,6 +1911,7 @@ static void play_layout(void) {
   playS[n++] = usbBase[1];
   playS[n++] = usbBase[2];
   playS[n++] = usbBase[4];
+  playS[n++] = usbBase[5];
 #endif
   int lw = rank_lang_wanted(), np = 0, na = 0;
   prefS[np++] = prefBase[PB_AUTO];
@@ -1957,6 +1958,14 @@ static void usb_row(void) {
         "further"),
       OO, 2, "false");
   usbBase[4].raw = 1;
+  static const Opt START[] = {
+    { "0", "Off" }, { "10", "10 s" }, { "30", "30 s" }, { "60", "1 min" }, { "120", "2 min" }
+  };
+  set_s(&usbBase[5], "startBuffer", T("Load before playing"),
+        T("How much of a Debrid/TorBox film must be ready before it starts. In memory a large file fits only a few "
+          "seconds: use a USB cache for more. OK starts it at once"),
+        START, 5, "0");
+  usbBase[5].raw = 1;
   if (usb_drive(&d)) {
     char k[128], dk[128], gb[16];
     snprintf(k, sizeof k, "usbCache_%s", d.id);

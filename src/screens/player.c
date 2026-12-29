@@ -74,6 +74,7 @@
 #include "core/usb.h"
 #include "core/addons.h"
 #include "core/sleeptimer.h"
+#include "core/startbuf.h"
 #include "core/subsync.h"
 #include "core/clockfmt.h"
 #include "core/epid.h"
@@ -523,6 +524,9 @@ static struct {
   double endGoAt;
   double metaRetryAt;
   /* the paused screensaver, the file size, the picture size */
+  StartBuf sb; /* held on the first picture until enough is ready (start_hold) */
+  double sbHeld, sbSaid; /* since when; when the screen last said how much */
+  int sbDone;
   double liveT0, steadyAt; /* the first frame came / playing steadily since */
   int ssOn;
   double ssAt, ssCheckAt, lastAct;
@@ -773,10 +777,17 @@ int player_open(void) {
 int player_is(const char *id) {
   return P.open && !P.closing && !P.isTrailer && !strcmp(P.id, id);
 }
+static char status[400]; /* the loading screen's line */
 int player_away(void) {
   if (!P.open || P.closing)
     return 0;
   VidState s = video_state();
+  if (P.sbHeld) { /* (held until enough is ready: it must not start by itself behind another app) */
+    P.sbHeld = 0;
+    P.sbDone = 1;
+    status[0] = 0;
+    return 0;
+  }
   if (s == VID_PLAYING || s == VID_BUFFERING || s == VID_LOADING) {
     P.awayHeld = !P.live;
     video_pause();
@@ -879,7 +890,6 @@ static double dur_from(void) {
 }
 
 /* ---- the art screen: the title's logo breathing over its cover, a loading line, a status ---- */
-static char status[400];
 /* a line of status words: it fades and slides a few px as it comes and goes, and crossfades when its words change */
 typedef struct {
   char cur[400], old[400];
@@ -938,7 +948,7 @@ static const char *loading_line(const char *st) {
     since = now;
     last[0] = 0;
   }
-  if (P.live || P.failed || live_tv() || clipAt > 0)
+  if (P.live || P.failed || live_tv() || clipAt > 0 || P.sbHeld)
     return st;
   if (!same_but_digits(st, last)) {
     snprintf(last, sizeof last, "%s", st);
@@ -1303,10 +1313,11 @@ static int debrid_cache_mode(const Stream *s, char *identity, size_t cap, double
   char key[128];
   snprintf(key, sizeof key, "debridCache_%s", usb_drive(&d) ? d.id : "");
   const char *mode = store_get(key, "off");
-  int m = !strcmp(mode, "temporary")                           ? HPROXY_CACHE_TEMPORARY
-          : !strcmp(mode, "persistent")                        ? HPROXY_CACHE_PERSISTENT
-          : !strcmp(store_get("debridAhead", "false"), "true") ? HPROXY_CACHE_MEMORY
-                                                               : HPROXY_CACHE_OFF;
+  int m = !strcmp(mode, "temporary")    ? HPROXY_CACHE_TEMPORARY
+          : !strcmp(mode, "persistent") ? HPROXY_CACHE_PERSISTENT
+          : !strcmp(store_get("debridAhead", "false"), "true") || atoi(store_get("startBuffer", "0")) > 0
+              ? HPROXY_CACHE_MEMORY
+              : HPROXY_CACHE_OFF;
   char file[360];
   *size = s->size;
   if (m && sb_stream_file_id(s, file, sizeof file)) {
@@ -1323,6 +1334,54 @@ static double ahead_sec(void) {
   if (P.isP2p || P.isTrailer || !(d > 0) || !dc_state(&s) || s.total <= 0)
     return -1;
   return (double)s.ahead / ((double)s.total / d);
+}
+/* Settings > Playback > Load before playing. Behind the loading screen, at the place it starts from: the film is held
+   on its first picture until that much is ready (core/startbuf.h), which the screen counts. OK starts it at once. 1:
+   held. Once for each play, not after a skip or a reload */
+static void set_status(const char *t);
+static void start_hold_end(void) {
+  P.sbDone = 1;
+  if (!P.sbHeld)
+    return;
+  P.sbHeld = 0;
+  fprintf(stderr, "[ahead] started with %.0f s ready, after %.1f s\n", ahead_sec(), now_() - P.sb.since);
+  set_status("");
+  P.steadyAt = 0;
+  P.liveT0 = now_();
+  if (paused())
+    video_play();
+}
+static int start_hold(void) {
+  if (P.sbDone)
+    return 0;
+  int want = atoi(store_get("startBuffer", "0"));
+  if (want <= 0 || P.isTrailer || P.isP2p || P.isHls || P.r81.on || live_tv() || partyapp_active() ||
+      !debrid_cache_link()) {
+    P.sbDone = 1;
+    return 0;
+  }
+  if (!P.didResume || video_settling() || !(dur() > 0))
+    return P.sbHeld; /* (its place first) */
+  DcState s;
+  dc_playing();
+  double ahead = ahead_sec(), now = now_();
+  if (!startbuf_wait(&P.sb, now, want, ahead, dc_state(&s) && s.full) ||
+      (P.sbHeld && now - P.sbHeld > 2 && !paused())) { /* (something else started it) */
+    start_hold_end();
+    return 0;
+  }
+  if (!P.sbHeld) {
+    P.sbHeld = now;
+    video_pause();
+  }
+  if (now - P.sbSaid >= 0.5) {
+    char a[16], b[16];
+    P.sbSaid = now;
+    snprintf(a, sizeof a, "%.0f", fmax(0, floor(ahead)));
+    snprintf(b, sizeof b, "%d", want);
+    set_status(T2("Loading ahead: {n} of {all} s. OK starts now", "n", a, "all", b));
+  }
+  return 1;
 }
 static int short_clip(void) {
   double d = dur();
@@ -7011,6 +7070,10 @@ void player_key(int k, int down) {
     video_play(); /* (#81: the converted stream was loaded paused, as the film was) */
     return;
   }
+  if (P.sbHeld && !P.live && !P.failed && (k == K_OK || k == K_PLAY || k == K_PLAYPAUSE)) {
+    start_hold_end();
+    return;
+  }
   if (!P.started || !P.live || P.failed) {
     if (k == K_BACK || k == K_EXIT)
       close_player(0, 0);
@@ -9984,12 +10047,12 @@ void player_tick(float dt) {
       load_emb_tracks();
     }
     try_resume();
-    int steady = (video_state() == VID_PLAYING || paused()) && !video_settling();
+    int steady = !start_hold() && (video_state() == VID_PLAYING || paused()) && !video_settling();
     if (!steady)
       P.steadyAt = 0;
     else if (!P.steadyAt)
       P.steadyAt = now_();
-    if ((P.steadyAt && now_() - P.steadyAt > 0.35) || now_() - P.liveT0 > 15) {
+    if ((P.steadyAt && now_() - P.steadyAt > 0.35) || (now_() - P.liveT0 > 15 && !P.sbHeld)) {
       P.live = 1;
       pg_ask();
       SB_DEBUG_LOG("[player] picture running after %.1f s\n", now_() - P.liveT0);

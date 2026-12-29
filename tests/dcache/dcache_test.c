@@ -419,6 +419,24 @@ int main(void) {
   end();
   SIZE = full;
 
+  /* a film held on its first picture has taken less than a piece: it is told which request plays */
+  film(HPROXY_CACHE_MEMORY, 7, "held", (double)SIZE, u, sizeof u);
+  mbs = 1; /* (a piece takes a quarter of a second) */
+  p = ask(u, 7, "0-");
+  take(&p, 1000);
+  verdict("a little read is not the playback yet", !dc_state(&st));
+  int told = 0; /* (either call may find it busy: asked on every frame, as the player does) */
+  for (int i = 0; i < 20 && !told; i++, usleep(2000)) {
+    dc_playing();
+    told = dc_state(&st);
+  }
+  verdict("told so, it is", told && st.play < 1 << 18);
+  mbs = 0;
+  verdict("and read ahead", ready(2 * MEGA, 15));
+  verdict("and all of it right", take(&p, -1) == SIZE - 1000);
+  bye(&p);
+  end();
+
   /* memory only */
   n0 = files("*.pc");
   film(HPROXY_CACHE_MEMORY, 7, "ram", (double)SIZE, u, sizeof u);

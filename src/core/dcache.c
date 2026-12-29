@@ -1150,6 +1150,21 @@ int dc_serve(int fd, const DcOpen *o, const char *range, int head) {
   sess_unref(s);
   return r;
 }
+void dc_playing(void) {
+  if (pthread_mutex_trylock(&gmu))
+    return; /* (busy: asked again by the caller) */
+  Sess *s = cur;
+  if (s && !pthread_mutex_trylock(&s->lk)) {
+    Client *best = NULL;
+    for (Client *c = s->cl; c && !s->main; c = c->next)
+      if (c->open && c->sent > 0 && (!best || c->sent > best->sent))
+        best = c;
+    if (best && s->state == S_READY && !s->stop)
+      follow(s, best);
+    pthread_mutex_unlock(&s->lk);
+  }
+  pthread_mutex_unlock(&gmu);
+}
 int dc_state(DcState *o) {
   static pthread_mutex_t lastMu = PTHREAD_MUTEX_INITIALIZER;
   static DcState last;

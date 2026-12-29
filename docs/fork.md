@@ -74,6 +74,7 @@ Origin loads the film ahead of the TV's own player, and goes on while the film i
 - **Expire cached content after:** 1 to 30 days without use (7 by default), or Never.
 - **Clear Debrid/TorBox cache.**
 - **Read ahead in memory** (off by default): the reading ahead without a USB cache.
+- **Load before playing** (off by default): 10 or 30 seconds, 1 or 2 minutes of the film must be ready before it starts. The loading screen counts them, and OK starts it at once. It also starts when the memory is full, when nothing more comes for 10 seconds, or after 2 minutes. In memory a large remux fits about 10 to 15 seconds, so longer times need the USB cache. It reads ahead in memory even with the switch above off.
 
 Films are kept in pieces of 8 MB, so any size works on any file system, FAT32 included. What an earlier version kept is removed once, as it can't be read any more. Everything is in Origin's own folder on the drive.
 
