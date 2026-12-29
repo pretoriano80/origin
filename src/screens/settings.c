@@ -101,6 +101,7 @@ static int supWant; /* the support row: which code shows (0 the coffee, 1 GitHub
 #include "core/torbox.h"
 #include "core/wetrakr.h"
 #include "core/debuglog.h"
+#include "core/setbackup.h"
 
 typedef struct {
   const char *v, *lb;
@@ -562,7 +563,7 @@ static Setting langS[2];
 static Setting keyS[9 + 5 + 3 + 2 * IPTV_MAX_LISTS + 4]; /* (5: WeTrakr's, 3: TorBox's) */
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
-static Setting supS[9];
+static Setting supS[12]; /* (8, and the two of the settings kept on a USB drive) */
 static Setting profS[24];
 static const Opt KIDS_AGES[] = {{"0", "0+"}, {"6", "6+"}, {"7", "7+"}, {"10", "10+"},
                                 {"12", "12+"}, {"13", "13+"}, {"14", "14+"}, {"16", "16+"}};
@@ -1364,7 +1365,41 @@ static void on_trakt_card(int on, void *ud) {
   if (on)
     toast(T("Ratings and comments now come from Trakt too"), 2000, NULL);
 }
-/* About: the update rows (as the update stands now) and Share logs */
+/* the settings kept on a USB drive: how the thread that writes or reads them ended */
+static void on_settings_restore(int yes, void *ud) {
+  (void)ud;
+  if (!yes) {
+    setbackup_drop();
+    return;
+  }
+  if (setbackup_restore())
+    app_quit(); /* (most of them are read as the app starts) */
+  else
+    toast(T("Could not restore the settings"), 3000, NULL);
+}
+static void setbackup_tick(void) {
+  double at;
+  SetBackupState st = setbackup_poll(&at);
+  if (st == SETBACKUP_NONE || st == SETBACKUP_BUSY)
+    return;
+  if (st == SETBACKUP_LOADED) {
+    char day[24] = "?", body[600];
+    time_t t = (time_t)at;
+    struct tm *tm = at > 0 && at < 4e9 ? localtime(&t) : NULL;
+    if (tm)
+      strftime(day, sizeof day, "%Y-%m-%d %H:%M", tm);
+    snprintf(body, sizeof body, "%s %s", T1("They were saved on {d} and replace the ones in use.", "d", day),
+             T("Origin closes to apply them: open it again after."));
+    confirm_show(T("Restore the settings?"), body, T("Restore"), T("Cancel"), on_settings_restore, NULL);
+    return;
+  }
+  toast(st == SETBACKUP_SAVED         ? T("Settings saved on the USB drive")
+        : st == SETBACKUP_SAVE_FAILED ? T("Could not save the settings on the USB drive")
+        : st == SETBACKUP_NO_FILE     ? T("No saved settings on this USB drive")
+                                      : T("The settings on this USB drive cannot be read"),
+        3000, NULL);
+}
+/* About: the update rows (as the update stands now), the settings on a USB drive and Share logs */
 static unsigned aboutSeen;
 static int about_opts(void) {
   int n = 0;
@@ -1401,6 +1436,22 @@ static int about_opts(void) {
   if (SB_UPDATES)
     set_s(&supS[n++], "updAuto", "Check for updates automatically",
           "When the app starts and every 6 hours. Off: only when you choose Check for updates", OO, 2, "true");
+#if SB_HAS_USB
+  {
+    UsbDrive d;
+    int here = usb_drive(&d);
+    Setting *s = &supS[n++];
+    set_act(s, "__setSave", "Save the settings on USB",
+            here ? "Your choices in Settings, for the profile in use. Sign-ins, keys and lists are not saved"
+                 : "A writable USB drive is required");
+    s->off = !here;
+    s = &supS[n++];
+    set_act(s, "__setLoad", "Restore the settings from USB",
+            here ? "After installing Origin again: sign in first, then restore them"
+                 : "A writable USB drive is required");
+    s->off = !here;
+  }
+#endif
   set_act(&supS[n++], "__logs", "Share logs", "Share the code and describe the issue");
   if (welcome_support_url()[0])
     set_act(&supS[n++], "__support", "Support the project", "A coffee keeps it going. A star helps others find it");
@@ -4576,6 +4627,9 @@ static int key(int k) {
             else
               prof_remove_confirm(id);
           }
+      } else if (!strcmp(op->k, "__setSave") || !strcmp(op->k, "__setLoad")) {
+        if (!(op->k[5] == 'S' ? setbackup_save() : setbackup_load()))
+          toast(T("A writable USB drive is required"), 2500, NULL);
       } else if (!strcmp(op->k, "__logs"))
         logcard_show();
       else if (!strcmp(op->k, "__guide"))
@@ -4653,7 +4707,9 @@ static void tick(float dt) {
       tabs_refresh();
     }
   }
+  setbackup_tick();
   if (usb_serial() != usbSeen) {
+    aboutSeen = update_serial() - 1; /* (the settings kept on a drive: their rows, below) */
     usb_row();
     play_layout();
     S.dirty = 1;

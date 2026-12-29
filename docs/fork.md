@@ -62,6 +62,14 @@ In **Settings > Performance**:
 
 On webOS the app also writes less to the TV's own storage.
 
+### The settings on a USB drive
+
+**Settings > About > Save the settings on USB** writes the choices made in Settings, for the profile in use, to `origin-settings.json` in Origin's folder on the drive. **Restore the settings from USB** puts them back, after installing Origin again or on another TV; Origin then closes, to start with them.
+
+- Not in the file, as anyone can read the drive: sign-ins, keys, addresses, PINs, addons, the library and playlists. Sign in first, then restore.
+- Restoring makes the settings as they were: one that was never changed goes back to its usual value. The choices for other USB drives stay.
+- On webOS the drive needs the same preparation as for the cache, below.
+
 ### Debrid and TorBox films: read ahead, and kept on a USB drive (webOS)
 Origin loads the film ahead of the TV's own player, and goes on while the film is paused. The pause screen says how much is ready. When the connection slows down or drops, playback goes on from there.
 
