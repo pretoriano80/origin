@@ -71,6 +71,18 @@ Code style: the C code follows `.clang-format` at the repo root, with clang-form
 
 Samsung: see [the Samsung guide](tizen.md#build).
 
+## The webOS app from an empty machine
+
+Linux on x86-64 or arm64 (a VPS will do). It needs a C compiler, Git, curl, Python 3, `ar`, `xz`, Ninja and CMake 3.24 or later, which is newer than Ubuntu 22.04's.
+
+```
+tools/ci/setup.sh zig webos-sdk official       # the compiler, the SDK and the official IPK's libraries, into origin-build
+ENGINE_OUT="$PWD/../origin-build/libsbengine.so" tools/build-engine.sh webos   # once: the P2P engine, kept beside them
+packaging/webos/pack.sh --clean                # the IPK, in dist/
+```
+
+The IPK takes the engine from `ENGINE`, then from `build/webos`, then from `origin-build`. With none of them it packs the official 1.0.0 one and says so.
+
 ## Seek previews
 
 Android, webOS and Windows packaging builds the separate libseekpreview library with the target compiler.

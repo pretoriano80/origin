@@ -41,8 +41,11 @@ try:
     shutil.rmtree(A + '/scripts', ignore_errors=True)
     shutil.copytree(ROOT + '/packaging/webos/scripts', A + '/scripts')
 
-    # the P2P engine: ENGINE, else this checkout's own build (tools/build-engine.sh webos), else the official 1.0.0 one
+    # the P2P engine: ENGINE, else this checkout's own build (tools/build-engine.sh webos), else one kept in ORIGIN_BUILD
+    # (--clean empties build/), else the official 1.0.0 one
     eng = os.environ.get('ENGINE') or f'{ROOT}/build/webos/libsbengine.so'
+    kept = os.path.join(os.path.dirname(os.path.abspath(O)), 'libsbengine.so')
+    if not os.environ.get('ENGINE') and not os.path.exists(eng) and os.path.exists(kept): eng = kept
     if not os.path.exists(eng):
         if os.environ.get('RELEASE') == '1': sys.exit('no P2P engine at %s: a release never ships the official 1.0.0 one (tools/build-engine.sh webos)' % eng)
         print('warning: packing the OFFICIAL 1.0.0 engine (libsbengine.so): build it with tools/build-engine.sh webos')

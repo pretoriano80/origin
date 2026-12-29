@@ -18,6 +18,10 @@ DEFAULT_WORK="$ORIGIN_BUILD/engine"
 W="${ENGINE_WORK:-$DEFAULT_WORK}"; mkdir -p "$W"
 case "$(uname -s)-$(uname -m)" in Darwin-arm64) ZIGHOST=aarch64-macos;; Linux-aarch64) ZIGHOST=aarch64-linux;; *) ZIGHOST=x86_64-linux;; esac
 ZIG="${ZIG:-$ORIGIN_BUILD/zig-$ZIGHOST-0.17.0/zig}"
+# (the engine's own floor, said before anything is downloaded; Ubuntu 22.04 has 3.22)
+CMV="$(cmake --version 2>/dev/null | sed -n '1s/[^0-9]*\([0-9.]*\).*/\1/p')"
+[ "$(printf '%s\n' 3.24 "${CMV:-0}" | sort -V | head -1)" = 3.24 ] ||
+  { echo "CMake 3.24 or later is needed, this is ${CMV:-none}: pip install --user cmake, and ~/.local/bin first in PATH" >&2; exit 1; }
 COMMIT=99a18601fa12858cc8c62576dc72b87edbd81b9a
 SRC="$W/src"
 if [ ! -d "$SRC/.git" ]; then git clone -q --no-checkout https://github.com/NuvioMedia/nuvio-engine "$SRC"; fi
