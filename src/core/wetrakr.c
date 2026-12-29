@@ -3068,6 +3068,64 @@ int wetrakr_local_restore_to_planning_episode(const cJSON *show_ids, int season,
   return 1;
 }
 
+/* What WeTrakr refused for good, told once: after the last answer of a run of them, and not over a film. The mark stays
+ * here, so without a word the two would differ and nobody would know why. */
+static struct {
+  int changes, episodes; /* since the last notice; the episodes of the one title */
+  int several;           /* more than one title */
+  char title[128];
+  time_t at;
+} refusals;
+
+/* how many episodes the answer names as not found: of a season, some may have been taken. 0: it does not say */
+static int refused_episodes(const cJSON *reply) {
+  int n = 0;
+  const cJSON *show, *season;
+  cJSON_ArrayForEach(show, cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(reply, "notFound"), "shows"))
+    cJSON_ArrayForEach(season, cJSON_GetObjectItemCaseSensitive(show, "seasons"))
+      n += cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(season, "episodes"));
+  return n;
+}
+
+static void refusal_note(const cJSON *item, const cJSON *reply) {
+  const char *action = js_str(item, "action", ""), *type = js_str(item, "type", "");
+  char *why = debug_logs_on() ? cJSON_PrintUnformatted(reply) : NULL;
+  if (why) fprintf(stderr, "[wetrakr-outbox] the refusal: %.600s\n", why);
+  free(why);
+  if (strcmp(action, "add") && strcmp(action, "drop") && strcmp(action, "restore_to_planning"))
+    return; /* (nothing there to take away: as wanted) */
+  int show = strcmp(type, "movie") != 0;
+  int episodes = !strcmp(type, "episodes") ? cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(item, "episodes"))
+                                           : !strcmp(type, "episode");
+  int named = refused_episodes(reply);
+  if (named > 0 && named < episodes) episodes = named;
+  char id[128] = "";
+  const char *title = "";
+  if (lib_history_resolve_id(show ? "show" : "movie", cJSON_GetObjectItemCaseSensitive(item, "ids"), id,
+                             sizeof id) == 1)
+    title = js_str(lib_get(id), "name", "");
+  if (refusals.changes && strcmp(refusals.title, title)) refusals.several = 1;
+  if (!refusals.changes) snprintf(refusals.title, sizeof refusals.title, "%s", title);
+  refusals.changes++;
+  refusals.episodes += episodes;
+  refusals.at = time(NULL) + 3;
+}
+
+static void refusal_tick(time_t now) {
+  if (!refusals.changes || now < refusals.at || app_away() || player_open()) return;
+  char n[16];
+  if (refusals.several || !refusals.title[0]) {
+    snprintf(n, sizeof n, "%d", refusals.changes);
+    toast(T1("Saved here, but WeTrakr may not have these titles: {n}", "n", n), 6000, NULL);
+  } else if (refusals.episodes) {
+    snprintf(n, sizeof n, "%d", refusals.episodes);
+    toast(T2("Saved here, but WeTrakr may not have these episodes: {title} ({n})", "title", refusals.title, "n", n),
+          6000, NULL);
+  } else
+    toast(T1("Saved here, but WeTrakr may not have it: {title}", "title", refusals.title), 6000, NULL);
+  memset(&refusals, 0, sizeof refusals);
+}
+
 static void outbox_answer(int status, const unsigned char *body, size_t len,
                           const char *responseHeaders, void *ud);
 
@@ -3112,6 +3170,7 @@ static void outbox_answer(int status, const unsigned char *body, size_t len,
     outboxRetryAt = 0;
     fprintf(stderr, refused ? "[wetrakr-outbox] refused by WeTrakr, dropped key=%s\n"
                             : "[wetrakr-outbox] confirmed and durably acknowledged key=%s\n", outboxInFlightKey);
+    if (refused) refusal_note(item, reply);
     if (!strcmp(action, "drop") || !strcmp(action, "restore_to_planning") ||
         !strcmp(action, "remove_planning") || !strcmp(action, "remove_dropped")) {
       tracking_status_cache_invalidate();
@@ -3366,6 +3425,7 @@ void wetrakr_tick(void) {
   int busy = historyApply.active || planningSync.active || app_away() || (player_open() && !player_paused());
   STALL_STEP("WeTrakr: names looked up", lib_history_names_tick(now, busy));
   STALL_STEP("WeTrakr: dropped titles", drops_tick(now, busy));
+  refusal_tick(now);
   STALL_STEP("WeTrakr: titles imported", import_tick(now, busy || historyWorkerRunning));
   STALL_STEP("WeTrakr: the accounts' lists", lists_tick(now, busy || historyWorkerRunning));
   if (persistPending) {
