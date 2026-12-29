@@ -309,11 +309,13 @@ void plat_usb_hooks_setup(void) {
   free(reply);
 }
 
+void homecards_listen(void); /* homecards_webos.c */
 void plat_post_window(SDL_Window *w) {
   (void)w;
   foregroundSub = plat_luna_subscribe("luna://com.webos.applicationManager/getForegroundAppInfo",
                                       "{\"subscribe\":true}", on_foreground, NULL) != 0;
   fprintf(stderr, "[life] SAM foreground subscription: %s\n", foregroundSub ? "on" : "unavailable");
+  homecards_listen();
   pthread_mutex_lock(&locMu);
   locale_start(); /* the TV's language is asked now, and answered by the time the language is chosen */
   pthread_mutex_unlock(&locMu);

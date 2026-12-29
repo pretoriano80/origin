@@ -203,6 +203,11 @@ int plat_sysvol_set(int pct); /* returns 1 done, 0 unsupported, -2 fixed-volume 
    in ms */
 int plat_watch_next_ok(void); /* this device's launcher has such a row */
 void plat_watch_next(const char *list);
+#if SB_WEBOS
+int plat_watch_next_told(void); /* the last list is with the TV: it is given by a worker, and may be refused */
+void plat_watch_next_finish(int ms); /* at the exit: waits for that worker, this long at most */
+void plat_launch_target(const char *json); /* the parameters of a launch: a title's link in them is opened */
+#endif
 #endif
 void plat_gesture_insets(int *left, int *top, int *right, int *bottom); /* the system's gesture edges in window px; 0 where none */
 #if SB_ROUTE_PICKER

@@ -173,6 +173,7 @@
  "Year": "Год",
  "Your Stremio session ended. Sign in again": "Сеанс Stremio завершён. Войдите снова",
  "Your choices in Settings, for the profile in use. Sign-ins, keys and lists are not saved": "Ваш выбор в настройках для текущего профиля. Входы, ключи и списки не сохраняются",
+ "Your titles and next episodes as cards, for LG's Home or a launcher such as Glasshouse. Anyone at the TV can see them. Not shown while a profile or a PIN is asked for": "Ваши фильмы, сериалы и следующие серии в виде карточек для главного экрана LG или лаунчера вроде Glasshouse. Их видит любой у телевизора. Не показываются, если запрашивается профиль или PIN-код",
  "{n} min ready": "Готово: {n} мин",
  "{n} s ready": "Готово: {n} с"
 }

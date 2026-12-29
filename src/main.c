@@ -838,6 +838,10 @@ static void crash_stack(void) {
 int main(int argc, char **argv) {
   clock_gettime(CLOCK_MONOTONIC, &bootT0);
   scrollin_launch_params(argc, argv);
+#if SB_WEBOS
+  if (argc > 1)
+    plat_launch_target(argv[1]); /* (a card of the home screen, core/watchnext.c) */
+#endif
   setlocale(LC_NUMERIC, "C");
 #if SB_PREVIEW
   signal(SIGABRT, on_alarm);
@@ -2303,6 +2307,10 @@ int main(int argc, char **argv) {
     }
   }
   fprintf(stderr, "[exit] after %d frames\n", frame);
+#if SB_WEBOS
+  watchnext_tick(1); /* (the last place, and cards still to be taken off) */
+  plat_watch_next_finish(1500);
+#endif
   partyapp_stop();
   downloads_shutdown();
   p2p_shutdown(); /* the engine's threads end and its buffer files go */

@@ -2477,9 +2477,15 @@ static void build(void) {
   }
 #if SB_WATCH_NEXT
   if (plat_watch_next_ok())
-    set_s(&lookS[nlook++], "watchNextRow", "Continue Watching on the TV's home screen",
-          "What you are watching, in the launcher's own row. Not shown while a profile or a PIN is asked for", OO, 2,
-          "false");
+    set_s(
+        &lookS[nlook++], "watchNextRow", "Continue Watching on the TV's home screen",
+#if SB_WEBOS
+        "Your titles and next episodes as cards, for LG's Home or a launcher such as Glasshouse. Anyone at the TV can "
+        "see them. Not shown while a profile or a PIN is asked for",
+#else
+        "What you are watching, in the launcher's own row. Not shown while a profile or a PIN is asked for",
+#endif
+        OO, 2, "false");
 #endif
 #if SB_SHORTCUTS
   if (form_touch())

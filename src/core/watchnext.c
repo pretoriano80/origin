@@ -12,9 +12,15 @@
 #include <SDL2/SDL.h>
 #include <ctype.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
+#if SB_WEBOS
+#include "homecards.h"
+#define ROW_MAX 16 /* (as many of one app as LG's Home shows) */
+#else
 #define ROW_MAX 10
+#endif
 /* the app opened now shows its Home, with nothing asked first */
 static int open_to_all(void) {
   if (!sb_signed_in() || kids_active() || strcmp(store_get("watchNextRow", "false"), "true"))
@@ -82,8 +88,23 @@ static void row_make(char *out, size_t cap) {
   ItemList l = { 0 };
   lib_cw_items(&l);
   int kept = 0;
+#if SB_WEBOS
+  int *order = malloc(sizeof *order * (size_t)(l.n + 1));
+  unsigned char *up = calloc((size_t)l.n + 1, 1);
+  for (int i = 0; up && i < l.n; i++)
+    up[i] = (unsigned char)l.items[i].up;
+  if (order && up)
+    homecards_order(up, l.n, order);
+  else
+    l.n = 0;
+  free(up);
+#endif
   for (int i = 0; i < l.n && kept < ROW_MAX; i++) {
+#if SB_WEBOS
+    const Item *it = &l.items[order[i]];
+#else
     const Item *it = &l.items[i];
+#endif
     const cJSON *s = js_obj(lib_get(it->id), "state");
     if (!s || !linkable(it->type) || !linkable(it->id) || strlen(out) + 1400 > cap)
       continue;
@@ -106,6 +127,9 @@ static void row_make(char *out, size_t cap) {
     size_t n = strlen(out);
     snprintf(out + n, cap - n, "%s\n", b); /* (numbers: it fits, 1400 were free) */
   }
+#if SB_WEBOS
+  free(order);
+#endif
   itemlist_clear(&l);
 }
 /* "watchNextPut": the launcher has titles of ours, from this run or an earlier one. Without it an empty row is not told
@@ -121,6 +145,13 @@ void watchnext_tick(int away) {
   } was;
   static char told[ROW_MAX * 1500], row[sizeof told];
   Uint32 now = SDL_GetTicks();
+#if SB_WEBOS
+  static int clearing; /* "watchNextPut" stays until the TV has taken the cards off: else the next start asks again */
+  if (clearing && plat_watch_next_told()) {
+    clearing = 0;
+    store_remove("watchNextPut");
+  }
+#endif
   /* a film that plays moves its own place all the time: told when it closes, or as the app leaves */
   if (!away && ((at && now - at < 2000) || player_open()))
     return;
@@ -146,7 +177,11 @@ void watchnext_tick(int away) {
   if (*row && !have_put())
     store_set("watchNextPut", "1");
   plat_watch_next(told);
+#if SB_WEBOS
+  clearing = !*row;
+#else
   if (!*row)
     store_remove("watchNextPut");
+#endif
 }
 #endif

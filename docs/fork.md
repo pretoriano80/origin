@@ -28,6 +28,10 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
 - **Steady numbers.** What Origin knows about a series is kept on the device, so the numbers are right after a start. While some are still being looked up, In progress, Watched and Not watched show "…".
 - **Settings > Appearance > Next episodes in Continue Watching:** how long a series you started stays there with its next episode. Off, 3 months, 1 year (default) or Always.
 - **Settings > Appearance > Next episodes row** (off by default): on Home, the next episodes that are out get a row of their own under Continue Watching, one for each series, the last watched first. Continue Watching keeps the paused titles and the countdowns. The row follows Origin's own marks, so it is the same with Stremio and Nuvio, and shows series for as long as the setting above says (1 year when that is off).
+- **Settings > Appearance > Continue Watching on the TV's home screen** (off by default), on webOS: your titles as cards on LG's Home, where the TV shows apps' recommendations, or in a launcher that reads them, such as Glasshouse with its Recommended row on.
+  - Up to 16 cards: six titles you began, six next episodes, then the rest of each. They are Origin's own list, so it is the same with Stremio and Nuvio. A card opens its title's page.
+  - They change while Origin runs. Anyone at the TV can see them, so there are none in Kids mode, signed out, or while Origin would ask for a profile or a PIN. Off takes them away.
+  - LG does not document this, and some TVs refuse it to an app. Origin then tries through the Homebrew Channel, which needs a rooted TV.
 - **Settings > Tabs > Live TV** covers more than its tab. Off, My List has no TV Channels filter (unless you saved a channel) and Search does not offer Live TV only.
 
 ## Stremio
@@ -116,6 +120,7 @@ After a restart of the TV, the drive is mounted for Origin alone. The script ref
 | `[usb-cache]` | What the expiry check removed and kept, what was cleared, and which cached title a stream is |
 | `[torbox]` | Which download a film played is and how it was found, when it is to be deleted, and why it was kept. Written also with the debug logs off |
 | `[ahead]` | Once a minute: how much of a Debrid film is ready, how fast it comes in, what came from memory, the drive or the network, and each time the player had to wait |
+| `[homecards]`, `[link]` | How many cards the TV's home screen was given, by which way and what the TV refused; whether a card picked while Origin runs can be heard; that a card or a link opened a title |
 | `[resume]`, `[player]` | How old a saved link is, and when a place or a watched mark is saved; why a fresh link was asked for, and a file asked for again after a clip played in its place |
 
 These lines never contain your email address, a key or a PIN.

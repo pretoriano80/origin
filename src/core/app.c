@@ -1956,7 +1956,7 @@ static int link_is_open(const char *u) {
 }
 #endif
 void app_link_tick(void) {
-  if (!app_splash_done || SCR == SCR_LOGIN || app_overlay)
+  if (!app_splash_done || SCR == SCR_LOGIN || app_overlay || profiles_is_open()) /* (who is watching first) */
     return;
   char u[512];
 #if !SB_WINDOWED
@@ -1980,9 +1980,11 @@ void app_link_tick(void) {
     return;
   /* origin://detail/... or origin:///detail/...: the rest, %-escapes undone, as the stremio:///detail/ page it names */
   const char *p = SDL_strncasecmp(u, "origin:", 7) ? NULL : u + 7;
-#if SB_WINDOWED
+#if SB_WINDOWED || SB_WEBOS /* (a launcher may name a title as Stremio does) */
   if (!strncmp(u, "stremio://", 10))
     p = u + 10;
+#endif
+#if SB_WINDOWED
   const char web[] = "https://web.stremio.com/#/";
   if (!strncmp(u, web, sizeof web - 1))
     p = u + sizeof web - 1;

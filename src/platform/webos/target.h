@@ -15,6 +15,7 @@
 #define SB_TV_PACER 1 /* the loop paces itself and finds the panel's refresh rate */
 #define SB_TV_IDLE 1 /* a Home left alone draws every 33 ms (main.c) */
 #define SB_WEBOS 1
+#define SB_WATCH_NEXT 1 /* cards on the TV's home screen (core/watchnext.c; homecards_webos.c) */
 #define SB_CACHE_MB 80 /* the partition is shared with every app's install, but has ~465 MB free; the cache was already at 66 MB of 40 because pruning runs only at start, and the compressed copies are bigger than JPEG */
 #define SB_SYS_JPEG 1 /* the TV has libjpeg.so.62 (libjpeg-turbo): JPEGs decoded scaled (ui/jpegscale.c) */
 #define SB_SCREEN_FIT 1 /* Settings > Appearance > Screen fit: the TV may cut the edges off (overscan) */
