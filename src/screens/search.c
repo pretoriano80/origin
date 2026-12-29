@@ -60,7 +60,7 @@ static float tile_x(int i, int rtl) { /* the RTL mirror, once (tick() and draw()
   return rtl ? SB_W - RIGHT_X - g->w - off : RIGHT_X + off;
 }
 static int scope_there(int s) {
-  return s == SEARCH_VIDEOS ? app_disc_tab_on(6) && sb_video_search_available() : sb_live_available();
+  return s == SEARCH_VIDEOS ? app_disc_tab_on(6) && sb_video_search_available() : app_disc_tab_on(5);
 }
 int search_chip_scope(void) { /* what the chip stands for */
   int other = SEARCH_LIVE + SEARCH_VIDEOS - chipScope;

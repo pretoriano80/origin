@@ -178,7 +178,7 @@ static void draw_page(void) {
   /* the suggested names */
   const char *sg[8];
   int ns = *q ? search_sug_list(sg, 8) : 0, live = search_live_only(),
-      chip = live || sb_live_available() || app_disc_tab_on(6);
+      chip = live || app_disc_tab_on(5) || app_disc_tab_on(6);
   if (ns || chip) {
     float cx = PH_M - Q.chips.off, c0 = cx;
     touch_region(0, y - 6, SB_W, PH_TOUCH, &Q.chips, NULL); /* (a 32 chip, a 44 target: the clip trims it) */

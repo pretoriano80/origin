@@ -27,6 +27,7 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
 - **No title twice.** One saved from two catalogues, under a TMDB id and an IMDb id, shows once.
 - **Steady numbers.** What Origin knows about a series is kept on the device, so the numbers are right after a start. While some are still being looked up, In progress, Watched and Not watched show "…".
 - **Settings > Appearance > Next episodes in Continue Watching:** how long a series you started stays there with its next episode. Off, 3 months, 1 year (default) or Always.
+- **Settings > Tabs > Live TV** covers more than its tab. Off, My List has no TV Channels filter (unless you saved a channel) and Search does not offer Live TV only.
 
 ## Stremio
 - **When Stremio ends the session** (after a password change, for example), Origin says so once per start. Press the red key, or use **Settings > Account > Sign in**. Before, syncing just stopped without a word.

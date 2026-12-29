@@ -138,6 +138,14 @@ static struct {
 int lib_ph_channels(void) {
   return L.tab == CHANNELS;
 }
+/* Settings > Tabs > Live TV off takes the channels' filter away too, unless a channel is saved (All does not show
+   those, so they would be out of reach) or it is the one open */
+static int channels_wanted(void) {
+  return L.counts[CHANNELS] > 0 || !strcmp(store_get("liveTab", "false"), "true");
+}
+static int filter_on(int i) {
+  return i != CHANNELS || L.tab == CHANNELS || channels_wanted();
+}
 static float card_h(void) {
   return lib_ph_channels() ? LW : 450.0f;
 }
@@ -492,7 +500,7 @@ static void rail_labels(void) {
   } /* (the type and the sort: an icon, then the choice in words) */
   float room = SB_W - 2 * RAIL_X - L.lw[TYB] - L.lw[NB - 1] - (NB - 1) * 16, total = 0;
   for (int i = 0; i < NF; i++)
-    total += L.lw[i];
+    total += filter_on(i) ? L.lw[i] : 0;
   if (total > room && room > 0)
     for (int i = 0; i < NF; i++)
       L.lw[i] *= room / total;
@@ -511,6 +519,13 @@ static void rail_paint(int snap) {
   float px[NB], pw[NB];
   for (int i = 0; i < NB; i++) {
     float w = btn_w(i);
+    if (!filter_on(i)) { /* (its place, for the day it comes back) */
+      px[i] = x;
+      pw[i] = w;
+      tween_set(&L.bx[i], x);
+      tween_set(&L.bw[i], w);
+      continue;
+    }
     if (i == NB - 1)
       x = SB_W - 2 * RAIL_X - w; /* the order sits apart at the far end: it sorts, it does not filter */
     else if (i == TYB)
@@ -591,6 +606,10 @@ static void enter(const void *p) {
     load();
     render();
   }
+  if (L.tab == CHANNELS && !channels_wanted()) { /* Live TV was turned off since */
+    L.tab = L.idx = 0;
+    render();
+  }
   L.pc.dur = L.ps.dur = L.pf.dur = L.pt.dur = GLIDE_DUR;
   bg_set(NULL, 0, NULL); /* no backdrop behind My List */
   L.cur.on = L.cur.on && L.shownId[0];
@@ -662,12 +681,12 @@ static int key(int k) {
     int r0 = L.ri;
     if (k == K_RIGHT) {
       if (L.ri < NB - 1)
-        L.ri++;
+        L.ri += filter_on(L.ri + 1) ? 1 : 2; /* (the channels' is never the last: the type and the sort follow) */
       else
         nudge_start(&L.nudge, k);
     } else if (k == K_LEFT) {
       if (L.ri > 0)
-        L.ri--;
+        L.ri -= filter_on(L.ri - 1) ? 1 : 2;
       else
         nudge_start(&L.nudge, k);
     }
@@ -969,6 +988,8 @@ static void draw(void) {
     gfx_opacity_pop();
   }
   for (int i = 0; i < NB; i++) {
+    if (!filter_on(i))
+      continue;
     int f = L.zone == 0 && i == L.ri, open = is_open(i);
     float w = L.bw[i].v > 1 ? L.bw[i].v : btn_w(i), x = RX(L.bx[i].v, w), bxn = f ? nx : 0, byn = f ? ny : 0;
     hit_add(x, RAIL_Y, w, PILL_H, rail_focus, NULL, i, 0);
@@ -1111,7 +1132,10 @@ void lib_ph_set_filter(int f) {
 }
 int lib_ph_filters(const char **labels, int *counts, int max) {
   int n = 0;
-  for (int i = 0; i < NF && n < max; i++) {
+  for (int i = 0; i < NF && n < max;
+       i++) { /* (a filter is asked for by its place here: only the last may be left out) */
+    if (!filter_on(i))
+      continue;
     labels[n] = T(F_LB[i]);
     counts[n] = L.waiting && i >= 3 && i <= 5 ? -1 : L.counts[i];
     n++;
