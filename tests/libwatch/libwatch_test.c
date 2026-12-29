@@ -337,7 +337,13 @@ static void next_kept_for(void) {
   assert(!strcmp(cw_row(LIB_CW_ALL), "ttn1 ttn2 ttn3 "));
   cwNext = "0";
   assert(!strcmp(cw_row(LIB_CW_ALL), ""));
+  /* a row of their own: there with "off" too, as for a year, and gone from Continue Watching */
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttn1 ttn2 "));
   cwNext = NULL;
+  cw_series("ttn4", 5 * 86400, now + 3 * 86400);
+  lib_invalidate();
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttn1 ttn2 "));
+  assert(!strcmp(cw_row(LIB_CW_ALL | LIB_CW_UPCOMING | LIB_CW_NO_NEXT), "[ttn4]"));
   const cJSON *l = cJSON_GetObjectItem(lib, "ttn1");
   assert(!lib_cw_dismissed(l));
   assert(lib_cw_remove("ttn1") && lib_cw_dismissed(l));

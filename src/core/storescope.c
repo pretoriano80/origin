@@ -378,7 +378,7 @@ static const char *const SEEN_KEYS[] = { "adOn_*",     "hrow_*",      "heroSourc
                                          "moviesTab",  "animeTab",    "catalogueTab", "liveTab",   "homeCollections",
                                          "homeMyList", "recsNoAnime", "recsOn",       "seOn_*",    "sugLang",
                                          "addonMeta",  "videosTab",    "cwUpcoming",
-                                         "cwNext" };
+                                         "cwNext",     "homeNext" };
 static int seen_key(const char *k) {
   for (unsigned i = 0; k && i < sizeof SEEN_KEYS / sizeof *SEEN_KEYS; i++) {
     size_t l = strlen(SEEN_KEYS[i]) - 1;

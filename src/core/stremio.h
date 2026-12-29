@@ -242,7 +242,10 @@ enum {
   LIB_CW_MOVIES = 2,
   LIB_CW_ANIME = 3,
   LIB_CW_NO_ANIME = 8,
-  LIB_CW_UPCOMING = 16
+  LIB_CW_UPCOMING = 16,
+  /* Home's Next episodes row (Settings > Appearance): only the next episodes that are out, and all but those */
+  LIB_CW_NEXT_ONLY = 32,
+  LIB_CW_NO_NEXT = 64
 };
 int lib_id_is_anime(const char *type,
                     const char *id); /* type "anime", or an anime id (kitsu:, anilist:, mal:, anidb:) */

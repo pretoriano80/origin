@@ -535,8 +535,8 @@ static Setting playBase[22], playS[31]; /* (and the two Trailer rows, and the US
 static Setting usbBase[6]; /* the cache, its expiry, emptying it, its size; reading ahead in memory, before playing */
 static Setting subsS[17];
 static Setting audS[5];
-static Setting lookS[16]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher
-                             row: 13, the next episodes' time, the two browse filter rows) */
+static Setting lookS[20]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher
+                             row: 13, the next episodes' time and row, My List, the two browse filter rows) */
 enum {
 #if SB_WEBOS
   PERF_CACHE,
@@ -2407,6 +2407,9 @@ static void build(void) {
         "A series you are up to date with stays in Continue Watching, counting down to its next episode", OO, 2,
         "true");
   lookS[nlook++] = upcomingBase;
+  set_s(&lookS[nlook++], "homeNext", "Next episodes row",
+        "The next episodes to watch get a row of their own on Home. Continue Watching keeps what you paused", OO, 2,
+        "false");
   set_s(&lookS[nlook++], "homeMyList", "My List on Home",
         "A row of the films and series you saved, right under Continue Watching", OO, 2, "false");
   if (!form_touch()) {
@@ -2954,7 +2957,7 @@ int settings_apply_pref(const char *k, const char *v) {
 #endif
   if (!strcmp(k, "cwCards") || !strcmp(k, "cwUpcoming") || !strcmp(k, "cwNext"))
     board_cw_stale(); /* the row's cards take the new shape */
-  if (!strcmp(k, "homeMyList"))
+  if (!strcmp(k, "homeMyList") || !strcmp(k, "homeNext"))
     board_invalidate(); /* Home's rows again, with My List or without it */
   if (!strncmp(k, "browse", 6))
     board_filters_changed();
@@ -3213,7 +3216,7 @@ static void set_val(Setting *o, const char *v, int dir) {
 #endif
   if (!strcmp(o->k, "cwCards") || !strcmp(o->k, "cwUpcoming") || !strcmp(o->k, "cwNext"))
     board_cw_stale();
-  if (!strcmp(o->k, "homeMyList"))
+  if (!strcmp(o->k, "homeMyList") || !strcmp(o->k, "homeNext"))
     board_invalidate();
   if (!strncmp(o->k, "browse", 6))
     board_filters_changed();

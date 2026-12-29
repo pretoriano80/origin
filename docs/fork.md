@@ -27,6 +27,7 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
 - **No title twice.** One saved from two catalogues, under a TMDB id and an IMDb id, shows once.
 - **Steady numbers.** What Origin knows about a series is kept on the device, so the numbers are right after a start. While some are still being looked up, In progress, Watched and Not watched show "…".
 - **Settings > Appearance > Next episodes in Continue Watching:** how long a series you started stays there with its next episode. Off, 3 months, 1 year (default) or Always.
+- **Settings > Appearance > Next episodes row** (off by default): on Home, the next episodes that are out get a row of their own under Continue Watching, one for each series, the last watched first. Continue Watching keeps the paused titles and the countdowns. The row follows Origin's own marks, so it is the same with Stremio and Nuvio, and shows series for as long as the setting above says (1 year when that is off).
 - **Settings > Tabs > Live TV** covers more than its tab. Off, My List has no TV Channels filter (unless you saved a channel) and Search does not offer Live TV only.
 
 ## Stremio

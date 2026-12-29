@@ -117,6 +117,7 @@ typedef struct {
   int rank;
   float extra; /* rank: a Top 10 row (numerals); extra: the details under the open card (cinematic Home) */
   int isCw; /* the Continue Watching row itself, not a catalogue that has its name */
+  int isNx; /* Home's Next episodes row (Settings > Appearance > Next episodes row) */
   int isMl; /* Home's My List row (Settings > Appearance > My List on Home) */
   int alIdx1, poster; /* the Anime tab: its row's place in the plan (+1; 0 none) and "portrait cover cards, no logo" */
 } Row;
@@ -588,11 +589,17 @@ static Row *board_cw_find(Board *b) {
       return &b->rows[i];
   return NULL;
 }
+/* Settings > Appearance > Next episodes row: Home only */
+static int next_row_on(const Board *b) {
+  return b->kind == 0 && !strcmp(store_get("homeNext", "false"), "true");
+}
 static void board_cw_fill(Board *b, Row *r, int kind) {
   ItemList cw;
   int noAnime = b->kind != 0 && kind != LIB_CW_ANIME && app_anime_on();
   b->cwStale = 0; /* a lookup may schedule another pass */
-  lib_cw_items_k(&cw, kind | LIB_CW_UPCOMING | (noAnime ? LIB_CW_NO_ANIME : 0));
+  lib_cw_items_k(&cw, kind == LIB_CW_NEXT_ONLY ? kind
+                                               : kind | LIB_CW_UPCOMING | (noAnime ? LIB_CW_NO_ANIME : 0) |
+                                                     (next_row_on(b) ? LIB_CW_NO_NEXT : 0));
   int col = cw.n && r->items.n && !strcmp(cw.items[0].id, r->items.items[0].id) ? r->col : 0;
   if (col > 0 && col < r->items.n) /* (an episode that airs moves its card: the focus stays on its own) */
     for (int i = 0; i < cw.n; i++)
@@ -601,7 +608,8 @@ static void board_cw_fill(Board *b, Row *r, int kind) {
         break;
       }
   row_clear(r);
-  r->isCw = 1;
+  r->isCw = kind != LIB_CW_NEXT_ONLY;
+  r->isNx = !r->isCw;
   r->wide = cw_wide(); /* (the cards of a row kept from before follow a changed setting) */
   r->items = cw;
   r->hidden = !cw.n;
@@ -611,6 +619,9 @@ static void board_cw_fill(Board *b, Row *r, int kind) {
   tween_set(&r->pos, (float)r->col);
 }
 static void board_cw_refresh(Board *b) {
+  for (int i = 0; i < b->n; i++)
+    if (b->rows[i].isNx)
+      board_cw_fill(b, &b->rows[i], LIB_CW_NEXT_ONLY);
   Row *r = board_cw_find(b);
   if (!r) {
     b->cwStale = 0;
@@ -627,6 +638,9 @@ static void board_cw_row_kind(Board *b, int kind) {
 }
 static void board_cw_row(Board *b) {
   board_cw_row_kind(b, LIB_CW_ALL);
+  Row *r = next_row_on(b) ? row_add(b, "Next episodes", cw_wide(), 0) : NULL;
+  if (r)
+    board_cw_fill(b, r, LIB_CW_NEXT_ONLY);
 }
 /* My List of one kind (library titles of it not removed, newest first), the library walk is local; used by the For You
    pages of Shows / Movies */
@@ -3817,7 +3831,8 @@ static void board_tick(float dt) {
   /* Home with nothing to continue and no billboard: the rows kept for Continue Watching and My List are hidden, so the
      focus goes to the first row there is, and up with it as rows come in above, until a key or the pointer moves it */
   if (b->kind == 0 && b->n && !spotOn(b) &&
-      (b->autoRow || (b->rows[b->rowIdx].hidden && (b->rows[b->rowIdx].isCw || b->rows[b->rowIdx].isMl)))) {
+      (b->autoRow || (b->rows[b->rowIdx].hidden &&
+                      (b->rows[b->rowIdx].isCw || b->rows[b->rowIdx].isNx || b->rows[b->rowIdx].isMl)))) {
     int first = first_visible_row(b, 0, 1);
     if (first >= 0) {
       b->autoRow = 1;
@@ -3890,7 +3905,8 @@ static void board_tick(float dt) {
     board_cw_refresh(b);
     if (b->kind == 0)
       board_ml_refresh(b);
-    if (fr && (fr == cw || fr->isMl)) { /* (the focused row emptied: the focus goes to the next one shown) */
+    if (fr &&
+        (fr == cw || fr->isNx || fr->isMl)) { /* (the focused row emptied: the focus goes to the next one shown) */
       if (fr->hidden) {
         int next = first_visible_row(b, b->rowIdx + 1, 1);
         if (next < 0)

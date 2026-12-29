@@ -3400,7 +3400,11 @@ int lib_cw_items_k(ItemList *out, int kind) {
   int base = kind & 7, noAnime = kind & LIB_CW_NO_ANIME, soon = 0;
   int upcoming = (kind & LIB_CW_UPCOMING) && strcmp(store_get("cwUpcoming", "true"), "false");
   /* how long a finished episode's next one stays, in days ("cwNext": 0 is off, 36500 always) */
-  double upFrom = ((double)time(NULL) - atof(store_get("cwNext", "365")) * 86400) * 1000;
+  int nextOnly = kind & LIB_CW_NEXT_ONLY, noNext = kind & LIB_CW_NO_NEXT;
+  double upDays = atof(store_get("cwNext", "365"));
+  if ((nextOnly || noNext) && !(upDays > 0))
+    upDays = 365; /* (off for Continue Watching: their own row has them all the same) */
+  double upFrom = ((double)time(NULL) - upDays * 86400) * 1000;
   CwPick *picks = NULL;
   int n = 0, cap = 0;
   const cJSON *it;
@@ -3412,6 +3416,8 @@ int lib_cw_items_k(ItemList *out, int kind) {
     double to = js_num(s, "timeOffset", 0), d = js_num(s, "duration", 0);
     int up = to <= 0 || (d > 0 && to > d * 0.96); /* finished: a series may still have its next episode to show */
     if (up && (strcmp(ty, "series") || !js_str(s, "video_id", "")[0]))
+      continue;
+    if (nextOnly && !up)
       continue;
     if (!js_str(it, "name", "")[0])
       continue;
@@ -3462,7 +3468,8 @@ int lib_cw_items_k(ItemList *out, int kind) {
       if (!upcoming || !sb_airs_in(now, picks[i].airs, &days))
         continue;
       soon++;
-    }
+    } else if (picks[i].up && noNext)
+      continue;
     picks[kept++] = picks[i];
   }
   n = kept;
