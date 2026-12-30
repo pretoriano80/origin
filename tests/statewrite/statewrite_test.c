@@ -60,6 +60,14 @@ static int state_has(const char *dir, const char *needle) {
   b[n] = 0;
   return b[0] == '{' && n && b[n - 1] == '}' && strstr(b, needle) != NULL;
 }
+static volatile int writing;
+static void *slow_writer(void *a) { /* the writer in the middle of a long write */
+  pthread_mutex_lock(&stateMu);
+  writing = 1;
+  SDL_Delay(600);
+  pthread_mutex_unlock(&stateMu);
+  return a;
+}
 int main(int argc, char **argv) {
   const char *base = argc > 1 ? argv[1] : "/tmp";
   char d[1200];
@@ -99,6 +107,17 @@ int main(int argc, char **argv) {
   store_pump();
   CHECK(!state_has(d, "\"marker\":\"v1\""), "the worker has not saved the queued snapshot");
   CHECK(store_flush() && state_has(d, "\"marker\":\"v1\""), "flush persists a queued save before returning");
+
+  unsigned long long there = store_save_begin();
+  pthread_t slow;
+  pthread_create(&slow, NULL, slow_writer, NULL);
+  while (!writing)
+    SDL_Delay(1);
+  Uint32 asked = SDL_GetTicks();
+  CHECK(store_save_state(there) == 1 && store_save_begin() == there && !store_save_state(there + 1),
+        "what is saved is known during a write");
+  CHECK(SDL_GetTicks() - asked < 200, "and asking does not wait for the write");
+  pthread_join(slow, NULL);
 
   char keyPath[1300];
   snprintf(keyPath, sizeof keyPath, "%s/test.key", d);

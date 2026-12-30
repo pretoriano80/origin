@@ -32,7 +32,11 @@ static Uint32 cleanupAt;
 static Uint32 dirtyAt;
 static pthread_mutex_t stateMu = PTHREAD_MUTEX_INITIALIZER;
 static unsigned long long stateGeneration; /* main thread: most recent submitted snapshot */
-static unsigned long long statePersisted; /* under stateMu: most recent durable snapshot */
+static unsigned long long statePersisted; /* most recent durable snapshot; changed under stateMu, read by persisted() */
+/* without stateMu: the writer holds that through the whole write, seconds on a TV's flash, and the main thread asks */
+static unsigned long long persisted(void) {
+  return __atomic_load_n(&statePersisted, __ATOMIC_ACQUIRE);
+}
 #define SAVE_WAIT_MS 1500u
 #define SAVE_RETRY_MAX_MS 60000u
 static Uint32 saveWait = SAVE_WAIT_MS;
@@ -255,7 +259,8 @@ static cJSON *mirror_restore(void) {
 void store_init(const char *dataDir) {
   pthread_mutex_lock(&stateMu);
   cleanupPending = cleanupTries = 0;
-  statePersisted = ++stateGeneration; /* retire snapshots belonging to the previous store */
+  __atomic_store_n(&statePersisted, ++stateGeneration,
+                   __ATOMIC_RELEASE); /* retire snapshots belonging to the previous store */
   report_state(stateGeneration, 1);
   saveWait = SAVE_WAIT_MS;
   snprintf(dir, sizeof dir, "%s", dataDir);
@@ -690,7 +695,7 @@ static int write_state(const char *p, const void *data, size_t len, unsigned lon
     }
 #endif
     if (ok)
-      statePersisted = generation;
+      __atomic_store_n(&statePersisted, generation, __ATOMIC_RELEASE);
     report_state(generation, ok);
   }
   pthread_mutex_unlock(&stateMu);
@@ -858,10 +863,7 @@ int store_flush(void) {
   int mirrorPending = 0;
 #endif
   if (!dirty && !mirrorPending) {
-    pthread_mutex_lock(&stateMu);
-    int current = statePersisted == stateGeneration;
-    pthread_mutex_unlock(&stateMu);
-    if (current) {
+    if (persisted() == stateGeneration) {
       if (cleanupPending)
         store_forget_copies();
       return 1;
@@ -906,18 +908,13 @@ unsigned long long store_save_begin(void) {
   if (noSave)
     return store_flush() ? stateGeneration : 0; /* (the file nothing may be written over is moved aside first) */
   unsigned long long generation = stateGeneration;
-  pthread_mutex_lock(&stateMu);
-  int persisted = statePersisted == generation;
-  pthread_mutex_unlock(&stateMu);
-  if (!dirty && (persisted || !(__atomic_load_n(&stateReport, __ATOMIC_RELAXED) == ((generation << 1) | 1))))
+  if (!dirty &&
+      (persisted() == generation || !(__atomic_load_n(&stateReport, __ATOMIC_RELAXED) == ((generation << 1) | 1))))
     return generation; /* there already, or on its way */
   return save_later();
 }
 int store_save_state(unsigned long long generation) {
-  pthread_mutex_lock(&stateMu);
-  int persisted = statePersisted >= generation;
-  pthread_mutex_unlock(&stateMu);
-  if (persisted)
+  if (persisted() >= generation)
     return 1;
   unsigned long long report = __atomic_load_n(&stateReport, __ATOMIC_RELAXED);
   return (report >> 1) >= generation && (report & 1) ? -1 : 0;
@@ -967,10 +964,7 @@ int store_forget_copies(void) {
   return !cleanupPending;
 }
 static int state_current(void) {
-  pthread_mutex_lock(&stateMu);
-  int current = !dirty && statePersisted == stateGeneration;
-  pthread_mutex_unlock(&stateMu);
-  return current;
+  return !dirty && persisted() == stateGeneration;
 }
 int store_sign_out(void) {
   cleanupTries = 0;
