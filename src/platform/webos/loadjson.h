@@ -7,16 +7,19 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* malloc'd, or NULL when memory is short. startOpt is a ready JSON fragment ("" or ends in a comma). */
+/* malloc'd, or NULL when memory is short. startOpt is a ready JSON fragment ("" or ends in a comma). A list of pieces
+   (HLS) is loaded as one, as LG's own video plugin does: without that webOS 25 loses the pieces' times and never starts
+ */
 static char *webos_load_json(const char *startOpt, const char *appId, const char *windowId, const char *url) {
+  const char *kind = strstr(url, ".m3u8") ? "\"mediaTransportType\":\"HLS\"," : "";
   size_t cap = 6 * strlen(url) + strlen(startOpt) + strlen(appId) + strlen(windowId) + 256; /* \u00XX: 6 for 1 */
   char *out = malloc(cap);
   if (!out)
     return NULL;
   size_t n = (size_t)snprintf(out, cap,
-                              "{\"payload\":{\"option\":{%s\"useSeekableRanges\":true,\"appId\":\"%s\","
+                              "{\"payload\":{%s\"option\":{%s\"useSeekableRanges\":true,\"appId\":\"%s\","
                               "\"bufferControl\":{\"userBufferCtrl\":false},\"windowId\":\"%s\"}},\"uri\":\"",
-                              startOpt, appId, windowId);
+                              kind, startOpt, appId, windowId);
   for (const unsigned char *p = (const unsigned char *)url; *p; p++) {
     if (*p == '"' || *p == '\\') {
       out[n++] = '\\';

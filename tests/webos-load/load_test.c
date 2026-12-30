@@ -33,6 +33,9 @@ static void round_trip(const char *start, const char *url) {
     const cJSON *a = cJSON_GetObjectItemCaseSensitive(o, "appId"), *w = cJSON_GetObjectItemCaseSensitive(o, "windowId");
     CHECK(cJSON_IsString(a) && !strcmp(a->valuestring, "io.test.app"), "appId: %s", out);
     CHECK(cJSON_IsString(w) && !strcmp(w->valuestring, "window_id_dummy"), "windowId: %s", out);
+    const cJSON *k =
+        cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(j, "payload"), "mediaTransportType");
+    CHECK(strstr(url, ".m3u8") ? cJSON_IsString(k) && !strcmp(k->valuestring, "HLS") : !k, "transport: %s", out);
     if (start[0])
       CHECK(cJSON_GetObjectItemCaseSensitive(o, "transmission") != NULL, "start option lost: %s", out);
     cJSON_Delete(j);
