@@ -410,6 +410,16 @@ int main(void) {
   assert(lib_wetrakr_lists_log() == 2); /* A is not saved, C not begun; B is there under its other id */
   cJSON_ReplaceItemInObject(at("tt0000101"), "removed", cJSON_CreateFalse());
   assert(lib_wetrakr_lists_log() == 1);
+  /* C saved there a second time, under its other id, and begun as that one: no difference, whichever comes first */
+  cJSON_AddStringToObject(aliases, "series_tmdb:103", "tt0000103");
+  cJSON_AddItemToObject(
+      lib, "tmdb:103",
+      cJSON_Parse("{\"_id\":\"tmdb:103\",\"type\":\"series\",\"name\":\"C\",\"removed\":false,\"temp\":false,"
+                  "\"state\":{\"timeOffset\":60000,\"duration\":600000,\"video_id\":\"tmdb:103:1:1\"}}"));
+  sb_account_moved();
+  syncs--;
+  lib_invalidate();
+  assert(lib_wetrakr_lists_log() == 0);
   lib = wholeLib;
   scopeNow = "stremio|u1";
   cJSON_Delete(stremioLib);

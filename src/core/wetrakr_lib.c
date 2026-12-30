@@ -1520,13 +1520,15 @@ static void list_index(const List *l, IdSet *saved) {
   for (int i = 0; i < l->n; i++)
     for (int k = 0; k < 2 && l->t[i].saved; k++) hash_put(saved, k ? l->t[i].other : l->t[i].id);
 }
-static const ListTitle *list_find(const List *l, const ListTitle *t) { /* the one saved, else any copy */
+/* the one saved, else any copy. seen: any copy of it was begun (saved under two ids, only one of them has the marks) */
+static const ListTitle *list_find(const List *l, const ListTitle *t, int *seen) {
   const ListTitle *any = NULL;
+  *seen = 0;
   for (int i = 0; i < l->n; i++) {
     const ListTitle *o = &l->t[i];
     if (o->id != t->id && (!t->other || (o->id != t->other && o->other != t->other)) && o->other != t->id) continue;
-    if (o->saved) return o;
-    any = o;
+    *seen |= o->seen;
+    if (!any || (o->saved && !any->saved)) any = o;
   }
   return any;
 }
@@ -1535,10 +1537,10 @@ static int lists_differ(const List *a, const List *b, const IdSet *inB, int say,
   int n = 0;
   for (int i = 0; i < a->n; i++) {
     const ListTitle *t = &a->t[i], *o;
-    int saved = t->saved && !hash_has(inB, t->id) && !hash_has(inB, t->other), played = 0;
+    int saved = t->saved && !hash_has(inB, t->id) && !hash_has(inB, t->other), played = 0, seen;
     if (!saved && !(t->saved && t->seen && !t->movie)) continue; /* (films watched on one side only are in the numbers) */
-    o = list_find(b, t);
-    if (!saved) played = !o || !o->seen;
+    o = list_find(b, t, &seen);
+    if (!saved) played = !seen;
     if (!saved && !played) continue;
     *sum = (*sum ^ t->id ^ (unsigned)(a == &listLast) ^ (unsigned)played << 1) * 1099511628211ull;
     if (++n > LISTS_NAMED || !say) continue;
