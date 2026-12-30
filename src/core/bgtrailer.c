@@ -547,6 +547,17 @@ void bgt_tick(const BgtView *v) {
     if (H.unload)
       H.unload(H.ud);
   }
+  if ((st == S_LOAD || st == S_SHOW) && v->browsing && v->focused && strncmp(tid, v->focused->id, sizeof tid - 1)) {
+    /* the focus went to another title with no key pressed (the page's rows were made again): cut at once, as a fade
+       would show it in that title's place; that title's own may start */
+    SB_DEBUG_LOG("[btr] stop: %s has the focus now, not %s\n", v->focused->id, tid);
+    idleOn = 0;
+    gen++;
+    if (H.hide)
+      H.hide(1, H.ud);
+    st = S_GONE;
+    hiddenAt = t;
+  }
   static int noBtr = -1;
   if (noBtr < 0)
     noBtr = getenv("SB_NOBTR") != NULL;

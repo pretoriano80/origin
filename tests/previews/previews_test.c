@@ -10,7 +10,7 @@ static int test_clock(struct timespec *t) {
 #define clock_gettime(id, t) test_clock(t)
 #include "../../src/core/bgtrailer.c"
 
-static int fails, saving, loads, hides, clipsWanted, searches;
+static int fails, saving, loads, hides, cutNow, clipsWanted, searches;
 static const char *mode = "", *lang; /* lang: the Trailer language setting, NULL while never set */
 static char loaded[256];
 unsigned anim_moves;
@@ -141,6 +141,7 @@ static void on_load(const char *url, const char *mime, const char *id, void *ud)
 }
 static void on_hide(int at_once, void *ud) {
   hides++;
+  cutNow = at_once;
 }
 static void on_unload(void *ud) {}
 static void check(const char *what, int pass) {
@@ -236,6 +237,17 @@ int main(void) {
   lang = "auto";
   rest(&A, NULL, 0, 3);
   check("following the audio's language: the clip, at once", !strcmp(loaded, "http://clip/tt1"));
+
+  /* the focus goes to another title by itself, as Home's rows are made again, with no key pressed */
+  fresh("", 0);
+  rest(&A, NULL, 0, 3);
+  bgt_playing();
+  rest(&A, NULL, 3, 6);
+  int still = !hides && bgt_state() == BGT_SHOW;
+  rest(&B, NULL, 6, 6.05f);
+  check("the focus moved without a key: the last title's is cut at once", still && hides == 1 && cutNow);
+  rest(&B, NULL, 6.1f, 9);
+  check("and the title there gets its own", !strcmp(loaded, "http://clip/tt2") && bgt_state() == BGT_LOAD);
 
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails != 0;

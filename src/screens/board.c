@@ -1613,8 +1613,10 @@ static void load_catalog_rows(Board *b, int disc, int keep) {
       snprintf(first, sizeof first, "%s", r->items.items[0].id);
   }
   /* A background refresh can bring the billboard back while the remote is
-     resting on a lower row. Do not treat that as a fresh entry into Home. */
-  int browsing = n && !b->featOn && (focused > 0 || cols[0] > 0);
+     resting on a lower row. Do not treat that as a fresh entry into Home.
+     With the billboard up already, the first card of the first row counts too:
+     the focus only gets there by leaving the billboard. */
+  int browsing = n && !b->featOn && (focused > 0 || cols[0] > 0 || (b->bill && billed(b) && !b->autoRow));
   build_catalog_rows(b, disc, keep);
   if (browsing && b->kind == 0) {
     b->featOn = 0;
