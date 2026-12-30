@@ -33,6 +33,12 @@
 #ifndef DC_AHEAD
 #define DC_AHEAD (4LL << 30) /* the furthest the drive is filled ahead of the player */
 #endif
+#define QUIET_S 3 /* a download that brought data and then nothing for this long is begun again on a new connection */
+#define FIRST_S                                                                                        \
+  8 /* the first data of a new one; FIRST_LONG_S once that failed twice (a server that takes its time) \
+     */
+#define FIRST_LONG_S 15
+#define RATE_S 10.0 /* the speed is that of about the last this many seconds */
 #define GIVE_UP_S 40 /* the player's request ends after waiting this long for the network */
 
 typedef struct {
@@ -54,6 +60,9 @@ typedef struct {
   int main, stop, ok, status, got, skip;
   Client *own;
   double held; /* seconds it waited here, not on the network */
+  int holding; /* it waits here now */
+  double lastAt; /* when its last data came */
+  const char *why; /* what ended it, when that was here */
   char hdr[1024];
   size_t hl;
   long long crStart, crTotal;
@@ -88,8 +97,8 @@ struct Sess {
   int full, threads;
   int failN, failStatus;
   double failAt;
-  double netS, waited, wroteS, saidAt, touchedAt;
-  long long netB, fromRam, fromUsb, fromNet, wroteB;
+  double rateAt, rateB, rateS, waited, wroteS, saidAt, touchedAt;
+  long long netB, rateFrom, fromRam, fromUsb, fromNet, wroteB;
   int dropped;
 };
 typedef struct {
@@ -370,6 +379,25 @@ static void sess_unref(Sess *s) { /* lk held; it is let go here */
   free(s->resp);
   free(s);
 }
+/* Mb/s of late, while a download was free to run; 0 not known yet */
+static double rate(const Sess *s) {
+  return s->rateS >= 2 ? s->rateB * 8 / 1e6 / s->rateS : 0;
+}
+static void rate_tick(Sess *s, double now) {
+  double dt = now - s->rateAt;
+  if (s->rateAt > 0 && dt < 1)
+    return;
+  int idle = s->full || !(s->rateAt > 0); /* (all that may be ready is: the network is not what it waits for) */
+  for (int i = 0; i < NFETCH; i++)
+    idle |= s->f[i] && s->f[i]->main && s->f[i]->holding;
+  if (!idle) {
+    double k = dt < RATE_S ? 1 - dt / RATE_S : 0;
+    s->rateB = s->rateB * k + (double)(s->netB - s->rateFrom);
+    s->rateS = s->rateS * k + dt;
+  }
+  s->rateAt = now;
+  s->rateFrom = s->netB;
+}
 static void say_locked(Sess *s, const char *what) {
   long long a = s->play >= 0 && s->total ? first_gap(s, s->play, s->total) - s->play : 0;
   int held = 0;
@@ -378,8 +406,7 @@ static void say_locked(Sess *s, const char *what) {
   SB_DEBUG_LOG(
       "[ahead] %s: at %lld of %lld MB, %lld MB ready; %lld MB in memory; in at %.0f Mb/s; drive %s, %.0f MB/s, "
       "%d not saved; given from memory %lld, drive %lld, network %lld MB; waited %.1f s\n",
-      what, MB(s->play < 0 ? 0 : s->play), MB(s->total), MB(a), MB(held * PIECE),
-      s->netS > 0 ? s->netB * 8 / 1e6 / s->netS : 0,
+      what, MB(s->play < 0 ? 0 : s->play), MB(s->total), MB(a), MB(held * PIECE), rate(s),
       s->diskOn   ? s->noRoom ? "full" : "on"
       : s->dir[0] ? "given up"
                   : "none",
@@ -559,6 +586,10 @@ static int f_body(const unsigned char *p, size_t n, void *ud) {
   pthread_mutex_lock(&s->lk);
   if (p && f->ok)
     s->netB += (long long)n;
+  if (!p && f->got && now_s() - f->lastAt > QUIET_S) {
+    f->why = "it went quiet: again on a new connection";
+    go = 0;
+  }
   while (go) {
     if (s->stop || f->stop || s->state == S_PASS || (!f->main && !f->own) || (p && !f->ok)) {
       go = 0;
@@ -574,12 +605,14 @@ static int f_body(const unsigned char *p, size_t n, void *ud) {
     if (off % BLOCK == 0) {
       f->skip = there(s, f->pos);
       if (f->skip && (f->main || whole(s, pc))) { /* here already: this download is over */
+        f->why = "what follows is here already";
         go = 0;
         break;
       }
     }
     Slot *k = NULL;
     double t0 = now_s();
+    f->holding = 1;
     while (!f->skip && !s->stop && !f->stop && (f->main || f->own)) {
       if ((off % BLOCK || may_go(s, f)) && (k = slot_get(s, pc, f->main)))
         break;
@@ -587,8 +620,10 @@ static int f_body(const unsigned char *p, size_t n, void *ud) {
         break; /* (the connection is not kept idle for long: another is made when there is room) */
       wait_ms(s, 200);
     }
+    f->holding = 0;
     f->held += now_s() - t0;
     if (!f->skip && !k) {
+      f->why = "enough is ready";
       go = 0;
       break;
     }
@@ -609,6 +644,8 @@ static int f_body(const unsigned char *p, size_t n, void *ud) {
       pthread_cond_broadcast(&s->cv);
     }
   }
+  if (p)
+    f->lastAt = now_s(); /* (after a wait here: that was not the network's) */
   pthread_mutex_unlock(&s->lk);
   return go;
 }
@@ -627,16 +664,25 @@ static void *fetch_main(void *a) {
     else
       snprintf(h, hn, "%s%sRange: bytes=%lld-\n", s->req, nl, f->at);
   }
+  int first = s->state == S_READY && s->failN < 2 ? FIRST_S : FIRST_LONG_S, r = 0;
   pthread_mutex_unlock(&s->lk);
   double t0 = now_s();
   if (url && h)
-    net_pipe_sync(url, h, 0, f_head, f_body, f, 15);
+    r = net_pipe_sync(url, h, 0, f_head, f_body, f, first);
   free(url);
   free(h);
   pthread_mutex_lock(&s->lk);
   double t = now_s() - t0 - f->held;
-  if (f->got && t > 0)
-    s->netS += t;
+  if (f->got && t > 0 && (f->main || f->why)) {
+    double mb = (double)(f->pos - f->at) / 1048576.0;
+    SB_DEBUG_LOG("[ahead] a download from %lld MB ended after %.0f MB in %.1f s (%.0f Mb/s): %s\n", MB(f->at), mb, t,
+                 mb * 8.388608 / t,
+                 s->stop || f->stop               ? "the player left or moved"
+                 : f->why                         ? f->why
+                 : f->end > 0 && f->pos >= f->end ? "all of it came"
+                 : r > 0                          ? "the server ended it"
+                                                  : "the connection broke");
+  }
   if (!f->got && !f->stop && !s->stop && !f->ok && s->state != S_PASS) {
     s->failN++;
     s->failAt = now_s();
@@ -705,6 +751,7 @@ static void *ahead_main(void *a) {
   pthread_mutex_lock(&s->lk);
   while (!s->stop && s->state != S_PASS) {
     double now = now_s();
+    rate_tick(s, now);
     if (now - memAt > 5) { /* the TV is short of memory: less of it is held from here on */
       memAt = now;
       int mb = plat_mem_free_mb();
@@ -1188,7 +1235,7 @@ int dc_state(DcState *o) {
       for (int i = 0; i < SLOTS; i++)
         o->ramMb += s->sl[i].b ? (int)MB(PIECE) : 0;
       o->usb = using_disk(s);
-      o->mbps = s->netS > 0 ? s->netB * 8 / 1e6 / s->netS : 0;
+      o->mbps = rate(s);
       o->full = s->full;
       o->waited = s->waited;
       o->fromRam = s->fromRam;

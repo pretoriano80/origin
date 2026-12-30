@@ -24,7 +24,7 @@ void dc_end(void); /* the film was left: the reading stops and its memory is giv
 typedef struct {
   long long total, play, ahead; /* bytes: the file, where the player reads, and what is ready from there on */
   int ramMb, usb; /* the memory held; 1: a drive is in use */
-  double mbps; /* how fast it comes in; 0 not known yet */
+  double mbps; /* how fast it came in over the last seconds; 0 not known yet */
   int full; /* as far ahead as it goes */
   double waited; /* seconds the player waited for the network so far */
   long long fromRam, fromUsb, fromNet; /* bytes given to the player; fromNet: it had to wait for them */

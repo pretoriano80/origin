@@ -85,10 +85,15 @@ static double t_now(void) {
 static volatile long long SIZE = 20000003, cutAfter; /* cutAfter: a connection dies after this many bytes */
 static volatile int status, noRange, reqs, live; /* status: it refuses with this */
 static volatile long mbs = 200; /* MB/s, for each connection */
-static volatile long long sentB;
+static volatile long long sentB,
+    freezeAt; /* freezeAt: a connection stays open and says no more after this many bytes */
 static unsigned char byte_at(int seed, long long at) {
   unsigned x = (unsigned)(at >> 2) * 2654435761u + (unsigned)seed * 97u;
   return (unsigned char)(x >> ((at & 3) * 8));
+}
+static int gone_(int fd) {
+  char c;
+  return recv(fd, &c, 1, MSG_PEEK | MSG_DONTWAIT) == 0;
 }
 static void *one(void *a) {
   int fd = (int)(intptr_t)a, seed = 0;
@@ -130,7 +135,9 @@ static void *one(void *a) {
       size_t m = to - at + 1 < (long long)sizeof b ? (size_t)(to - at + 1) : sizeof b;
       for (size_t i = 0; i < m; i++)
         b[i] = byte_at(seed, at + (long long)i);
-      if ((cutAfter && sent > cutAfter) || send(fd, b, m, MSG_NOSIGNAL) != (ssize_t)m)
+      for (int i = 0; freezeAt && sent > freezeAt && i < 200 && !gone_(fd); i++)
+        usleep(100000);
+      if ((freezeAt && sent > freezeAt) || (cutAfter && sent > cutAfter) || send(fd, b, m, MSG_NOSIGNAL) != (ssize_t)m)
         break;
       at += (long long)m;
       sent += (long long)m;
@@ -537,6 +544,31 @@ int main(void) {
   end();
   verdict("and keeps its last part", files("*.pc") > 4 && files("*.pc") <= 24);
   capMb = "0";
+
+  /* a connection that goes quiet and stays open: another takes over after 3 s */
+  mbs = 200;
+  freezeAt = 8000000;
+  film(KEEP_, 14, "quiet", (double)SIZE, u, sizeof u);
+  p = ask(u, 14, "0-");
+  t0 = t_now();
+  g = take(&p, -1);
+  printf("    %.1f s with two silences\n", t_now() - t0);
+  verdict("a quiet connection is replaced, every byte right", g == SIZE && t_now() - t0 < 12);
+  freezeAt = 0;
+  bye(&p);
+  end();
+
+  /* the speed is known while the one download still runs, and is the line's */
+  mbs = 2;
+  film(KEEP_, 15, "speed", (double)SIZE, u, sizeof u);
+  p = ask(u, 15, "0-");
+  take(&p, MEGA);
+  sleep(5);
+  int known = dc_state(&st);
+  printf("    %.1f Mb/s said of 16\n", known ? st.mbps : -1);
+  verdict("the speed said is the line's", known && st.mbps > 12 && st.mbps < 20);
+  bye(&p);
+  end();
 
   /* left in the middle: everything stops */
   mbs = 5;

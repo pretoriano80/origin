@@ -92,6 +92,8 @@ Origin loads the film ahead of the TV's own player, and goes on while the film i
 - **Clear Debrid/TorBox cache.**
 - **Read ahead in memory** (off by default): the reading ahead without a USB cache.
 - **Load before playing** (off by default): 10 or 30 seconds, 1 or 2 minutes of the film must be ready before it starts. The loading screen counts them, and OK starts it at once. It also starts when the memory is full, when nothing more comes for 10 seconds, or after 2 minutes. In memory a large remux fits about 10 to 15 seconds, so longer times need the USB cache. It reads ahead in memory even with the switch above off.
+- **A film that runs dry** because it comes in slower than it plays is held, with the ring and a count, until 15 seconds are ready (30 when it happens again within 10 minutes, 5 when the line is fast), instead of stopping again a few seconds later. OK or Play goes on at once, Pause makes it an ordinary pause. The first time, a message says that the film comes in too slowly. This has no setting.
+- **A connection that goes quiet** for 3 seconds is replaced by a new one. The debug log says how each download ended, how much it brought and how fast; `in at` is the speed of about the last 10 seconds.
 
 Films are kept in pieces of 8 MB, so any size works on any file system, FAT32 included. What an earlier version kept is removed once, as it can't be read any more. Everything is in Origin's own folder on the drive.
 

@@ -36,6 +36,11 @@ int main(void) {
   CHECK(startbuf_wait(&b, 100, 30, -1, 1), "not known yet is not full");
   b = (StartBuf){ 0 };
   CHECK(!startbuf_wait(&b, 100, 30, 400, 0), "already on the drive: at once");
+  CHECK(rebuf_want(0, 50, 80, 0) == 15 && rebuf_want(0.4, 50, 80, 1) == 30, "ran dry on a slow line: 15 s, then 30");
+  CHECK(rebuf_want(0, 0, 80, 0) == 15, "the speed not known: the same");
+  CHECK(rebuf_want(0, 200, 80, 3) == 5, "a short gap on a fast line: 5 s");
+  CHECK(!rebuf_want(20, 50, 80, 0) && !rebuf_want(-1, 50, 80, 0) && !rebuf_want(0, 50, 0, 0),
+        "enough ready, not read ahead, or no length: no hold");
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails != 0;
 }

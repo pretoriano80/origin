@@ -528,6 +528,11 @@ static struct {
   StartBuf sb; /* held on the first picture until enough is ready (start_hold) */
   double sbHeld, sbSaid; /* since when; when the screen last said how much */
   int sbDone;
+  StartBuf rb; /* held in the middle of the film, which ran dry (rebuf_tick) */
+  double rbHeld, rbSaid, rbDryAt, rbNextAt; /* since when; said; the picture stopped; not again before */
+  double rbEndAt, rbReady; /* rbReady: seconds ready, the player's own part with them */
+  long long rbFrom; /* where the player read when the hold began */
+  int rbN, rbTold, rbStill; /* how many times of late; the message was shown; the picture stands still (css) */
   double liveT0, steadyAt; /* the first frame came / playing steadily since */
   int ssOn;
   double ssAt, ssCheckAt, lastAct;
@@ -790,6 +795,13 @@ int player_away(void) {
     status[0] = 0;
     return 0;
   }
+  if (P.rbHeld > 0) { /* (the same: it stays paused until Play) */
+    P.rbHeld = 0;
+    status[0] = 0;
+    video_pause();
+    save_progress(1);
+    return 1;
+  }
   if (s == VID_PLAYING || s == VID_BUFFERING || s == VID_LOADING) {
     P.awayHeld = !P.live;
     video_pause();
@@ -877,7 +889,7 @@ static int paused(void) {
   return video_state() == VID_PAUSED;
 }
 int player_paused(void) {
-  return P.open && !P.closing && P.live && paused();
+  return P.open && !P.closing && P.live && paused() && !(P.rbHeld > 0);
 } /* (the app's screensaver may come over a paused film) */
 static int live_tv(void);
 /* the length: a live channel's is that of the part one can move in, up to live, 0 when there is none */
@@ -1353,12 +1365,24 @@ static void start_hold_end(void) {
   if (paused())
     video_play();
 }
+static int hold_ok(void) {
+  return !(P.isTrailer || P.isP2p || P.isHls || P.r81.on || live_tv() || partyapp_active() || !debrid_cache_link());
+}
+static void say_held(double *said, double ahead, double want) {
+  double now = now_();
+  if (now - *said < 0.5)
+    return;
+  char a[16], b[16];
+  *said = now;
+  snprintf(a, sizeof a, "%.0f", fmin(want, fmax(0, floor(ahead))));
+  snprintf(b, sizeof b, "%.0f", want);
+  set_status(T2("Loading ahead: {n} of {all} s. OK starts now", "n", a, "all", b));
+}
 static int start_hold(void) {
   if (P.sbDone)
     return 0;
   int want = atoi(store_get("startBuffer", "0"));
-  if (want <= 0 || P.isTrailer || P.isP2p || P.isHls || P.r81.on || live_tv() || partyapp_active() ||
-      !debrid_cache_link()) {
+  if (want <= 0 || !hold_ok()) {
     P.sbDone = 1;
     return 0;
   }
@@ -1376,14 +1400,86 @@ static int start_hold(void) {
     P.sbHeld = now;
     video_pause();
   }
-  if (now - P.sbSaid >= 0.5) {
-    char a[16], b[16];
-    P.sbSaid = now;
-    snprintf(a, sizeof a, "%.0f", fmax(0, floor(ahead)));
-    snprintf(b, sizeof b, "%d", want);
-    set_status(T2("Loading ahead: {n} of {all} s. OK starts now", "n", a, "all", b));
-  }
+  say_held(&P.sbSaid, ahead, want);
   return 1;
+}
+/* A Debrid film that is read ahead and ran dry in the middle, as it comes in slower than it plays: held, with the ring
+   and the count under it, until enough is ready to go on for a while (rebuf_want). Not the viewer's pause: no controls,
+   and nothing is told to an account. play 0: the viewer paused it, it stays so */
+static void rebuf_end(int play) {
+  if (!(P.rbHeld > 0))
+    return;
+  fprintf(stderr, "[ahead] held %.1f s after running dry: %.0f s ready\n", now_() - P.rbHeld, P.rbReady);
+  P.rbHeld = 0;
+  P.rbDryAt = 0;
+  P.rbEndAt = now_();
+  P.rbNextAt = P.rbEndAt + 5;
+  set_status("");
+  if (play && video_state() != VID_PLAYING)
+    video_play();
+}
+static void rebuf_skip(void) { /* the viewer goes on with what there is: not held again at once */
+  rebuf_end(1);
+  P.rbNextAt = now_() + 60;
+}
+static void rebuf_tick(VidState vs) {
+  if (!P.live || P.failed) { /* (another load: from nothing) */
+    P.rbHeld = P.rbDryAt = P.rbNextAt = P.rbEndAt = 0;
+    P.rbN = 0;
+    return;
+  }
+  double now = now_();
+  int seek = video_settling() || P.seekT >= 0, dry = !seek && (vs == VID_BUFFERING || P.rbStill);
+  if (seek)
+    P.rbNextAt = fmax(P.rbNextAt, now + 5); /* (what comes right after a seek plays first) */
+  if (!(P.rbHeld > 0)) {
+    if (!dry)
+      P.rbDryAt = 0;
+    else if (!(P.rbDryAt > 0))
+      P.rbDryAt = now;
+    if (!dry || now - P.rbDryAt < 0.5 || now < P.rbNextAt || !hold_ok())
+      return;
+  }
+  DcState d = { 0 };
+  double ahead = ahead_sec(), film = 0, in = 0;
+  int full = 0;
+  if (ahead >= 0 && dc_state(&d) && dur() > 0) {
+    /* the player goes on reading while it is held, into its own buffer, which had run dry: that is ready as well (its
+       first 20 s: a place far away is another part of the file) */
+    if (P.rbHeld > 0 && d.total > 0)
+      ahead += fmin(20, fmax(0, (double)(d.play - P.rbFrom) * dur() / (double)d.total));
+    film = d.total * 8 / 1e6 / dur();
+    in = d.mbps;
+    full = d.full;
+  }
+  if (!(P.rbHeld > 0)) {
+    if (P.rbN && now - P.rbEndAt > 600)
+      P.rbN = 0;
+    double want = rebuf_want(ahead, in, film, P.rbN);
+    if (!(want > 0))
+      return;
+    fprintf(stderr, "[ahead] ran dry (in at %.0f Mb/s, the film has %.0f): held until %.0f s are ready\n", in, film,
+            want);
+    if (in > 0 && in < film && !P.rbTold) {
+      P.rbTold = 1;
+      toast(T("The film comes in slower than it plays. A long pause helps, or another source"), 6000, NULL);
+    }
+    P.rbHeld = now;
+    P.rbFrom = d.play;
+    ahead = 0;
+    P.rbN++;
+    P.rbSaid = 0;
+    memset(&P.rb, 0, sizeof P.rb);
+    video_pause();
+  }
+  P.rbReady = ahead;
+  double want = rebuf_want(0, in, film > 0 ? film : 1, P.rbN - 1);
+  if (seek || vs == VID_ENDED || vs == VID_ERROR)
+    rebuf_end(vs == VID_PAUSED || vs == VID_BUFFERING);
+  else if (!startbuf_wait(&P.rb, now, want, ahead, full) || (now - P.rbHeld > 2 && vs == VID_PLAYING))
+    rebuf_end(1); /* (or something else started it) */
+  else
+    say_held(&P.rbSaid, ahead, want);
 }
 static int short_clip(void) {
   double d = dur();
@@ -4728,7 +4824,9 @@ int player_resting(void) {
          !video_settling();
 }
 static void toggle(void) {
-  if (paused())
+  if (P.rbHeld > 0)
+    rebuf_skip();
+  else if (paused())
     video_play();
   else {
     video_pause();
@@ -7103,6 +7201,19 @@ void player_key(int k, int down) {
     start_hold_end();
     return;
   }
+  if (P.rbHeld > 0 && P.live) {
+    if (k == K_PLAY || k == K_PLAYPAUSE || (k == K_OK && !P.mode && !P.menu)) {
+      rebuf_skip();
+      return;
+    }
+    if (k == K_PAUSE) { /* (a pause of the viewer's own from here on) */
+      rebuf_end(0);
+      video_pause();
+      save_progress(1);
+      show_osd(1);
+      return;
+    }
+  }
   if (!P.started || !P.live || P.failed) {
     if (k == K_BACK || k == K_EXIT)
       close_player(0, 0);
@@ -8828,10 +8939,13 @@ void player_cast(int cmd, double pos) {
     episode_step(cmd == 5 ? 1 : -1);
     return;
   }
-  if (cmd == 1 && !paused()) {
+  if (cmd == 1 && (P.rbHeld > 0 || !paused())) {
+    rebuf_end(0);
     video_pause();
     save_progress(1);
-  } else if (cmd == 2 && paused())
+  } else if (cmd == 2 && P.rbHeld > 0)
+    rebuf_skip();
+  else if (cmd == 2 && paused())
     video_play();
   else if (cmd == 3 && P.live && live_tv()) {
     if (dur() > 0) {
@@ -8971,7 +9085,12 @@ int player_cast_state(double *pos, double *du, char *title, int cap) {
     return vs == VID_ERROR ? 5 : 1;
   *pos = fmax(video_time() - dur_from(), 0);
   *du = dur();
-  return vs == VID_ENDED ? 4 : vs == VID_ERROR ? 5 : paused() ? 3 : vs == VID_LOADING || vs == VID_BUFFERING ? 1 : 2;
+  return vs == VID_ENDED                            ? 4
+         : vs == VID_ERROR                          ? 5
+         : P.rbHeld > 0                             ? 1
+         : paused()                                 ? 3
+         : vs == VID_LOADING || vs == VID_BUFFERING ? 1
+                                                    : 2;
 }
 void player_media_info(char *sub, int subCap, char *poster, int posterCap) {
   sub[0] = poster[0] = 0;
@@ -9478,7 +9597,9 @@ static void css(void) {
   /* the spinner: loading, a seek on its way, or a picture that stopped moving; it comes after 0.3 s (a quick seek shows
      none) and goes as soon as the time moves again */
   VidState vs = video_state();
-  int wait = P.live && !paused() && (vs == VID_BUFFERING || vs == VID_LOADING || video_settling() || stalled(vs));
+  int stopped = P.rbStill = stalled(vs);
+  int wait = P.live &&
+             (P.rbHeld > 0 || (!paused() && (vs == VID_BUFFERING || vs == VID_LOADING || video_settling() || stopped)));
   static int waited;
   if (wait && !waited && debug_logs_on()) {
     DcState s;
@@ -9709,13 +9830,14 @@ static void sleep_timer_tick(void) {
   if (what == SLEEP_NOW && P.open && !P.closing) {
     P.prompt.autoN = 0; /* (no next episode by itself over a paused film) */
     P.endGoAt = 0;
-    if (!paused()) {
+    if (P.rbHeld > 0 || !paused()) {
+      rebuf_end(0);
       video_pause();
       save_progress(1);
       toast(T("Paused by the sleep timer"), 6000, NULL);
     }
     show_osd(0);
-  } else if (what == SLEEP_WARN && P.open && P.live && !P.closing && !paused())
+  } else if (what == SLEEP_WARN && P.open && P.live && !P.closing && (P.rbHeld > 0 || !paused()))
     toast(T("The sleep timer pauses in a minute"), 5000, NULL);
   if (P.open && left != shown) /* the button says how long is left */
     build_btns();
@@ -10095,8 +10217,9 @@ void player_tick(float dt) {
     try_resume(); /* (still waiting for the clip check: tried again) */
     say_resume();
   }
-  wetrakr_player_tick(vs);
-  wetrakr_player_seek_tick(vs);
+  rebuf_tick(vs);
+  wetrakr_player_tick(P.rbHeld > 0 ? VID_BUFFERING : vs); /* (held to load: no pause to tell of) */
+  wetrakr_player_seek_tick(P.rbHeld > 0 ? VID_BUFFERING : vs);
   if (P.live && !P.skipsAsked && dur() > 0)
     load_skips(); /* once the length is known: segments are checked against it */
   if (P.live) {
@@ -10119,7 +10242,7 @@ void player_tick(float dt) {
     if (P.ssOn && !paused())
       ss_exit();
     /* (the player has no screensaver of its own any more: the app's one comes over a paused film) */
-    int pz = paused() && P.mode != 2;
+    int pz = paused() && P.mode != 2 && !(P.rbHeld > 0);
     if (pz && !P.pausedShown) {
       if (!P.pausedAt)
         P.pausedAt = now_();

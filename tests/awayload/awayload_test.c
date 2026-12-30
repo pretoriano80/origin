@@ -7,7 +7,7 @@
 
 static struct {
   int open, closing, failed, live, awayHeld, startBack, sbDone;
-  double sbHeld;
+  double sbHeld, rbHeld;
   LoadWatch nl;
   struct {
     int conv;
@@ -80,6 +80,14 @@ int main(void) {
   st = VID_PAUSED;
   P.sbHeld = 5;
   assert(!player_away() && !P.sbHeld && P.sbDone);
+  player_back();
+  assert(st == VID_PAUSED);
+
+  open_film(); /* held in the middle, having run dry: the same, and its place is saved */
+  P.live = 1;
+  st = VID_PAUSED;
+  P.rbHeld = 5;
+  assert(player_away() && !(P.rbHeld > 0) && saves == 1);
   player_back();
   assert(st == VID_PAUSED);
 

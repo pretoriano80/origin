@@ -23,4 +23,16 @@ static inline int startbuf_wait(StartBuf *b, double now, double want, double ahe
   return !(now - b->since > STARTBUF_MOST || now - b->grewAt > STARTBUF_STUCK ||
            (ahead < 0 && now - b->since > STARTBUF_NONE));
 }
+
+/* A film that ran dry because it comes in slower than it plays: held again until some of it is ready, else it goes on
+   with nothing in hand and stops a few seconds later. in, film: Mb/s (0 not known); held: how many times before.
+   Seconds to wait for; 0: no hold (it runs dry for another reason, or there is plenty) */
+#define REBUF_LOW 3.0 /* less than this is ready: it did run dry */
+static inline double rebuf_want(double ahead, double in, double film, int held) {
+  if (!(film > 0) || ahead < 0 || ahead >= REBUF_LOW)
+    return 0;
+  if (in >= film * 1.5)
+    return 5; /* (a short gap on a fast line) */
+  return held < 1 ? 15 : 30;
+}
 #endif
