@@ -30,6 +30,7 @@
 #define SLOTS_MIN 5
 #define NFETCH 4
 #define SIDE_AHEAD (PIECE / 2) /* how far a request that is not the playback is read ahead of */
+#define RUN_MIN (2 * PIECE) /* what is here already, and shorter than this, does not end the reading ahead */
 #ifndef DC_AHEAD
 #define DC_AHEAD (4LL << 30) /* the furthest the drive is filled ahead of the player */
 #endif
@@ -564,9 +565,14 @@ static void f_head(const char *line, void *ud) {
   pthread_cond_broadcast(&s->cv);
   pthread_mutex_unlock(&s->lk);
 }
+/* a part asked for inside what is read ahead anyway (the app's reader of the file's subtitles): the reading ahead comes
+   by there, and does not stand aside for it as it does for a seek */
+static int on_the_way(const Sess *s, const Client *c) {
+  return s->main && c != s->main && !c->open && c->pos >= s->play && c->pos < s->play + ahead_max(s);
+}
 static int others_wait(Sess *s) {
   for (Client *c = s->cl; c; c = c->next)
-    if (c->waiting && c != s->main)
+    if (c->waiting && c != s->main && !on_the_way(s, c))
       return 1;
   return 0;
 }
@@ -578,6 +584,14 @@ static int may_go(Sess *s, Fetch *f) {
     return 0;
   }
   return !(others_wait(s) && f->pos > s->play + 2 * PIECE); /* (a seek is served first) */
+}
+/* the reading ahead meets something that is here already: 1 when there is enough of it to begin again after it. Less is
+   read past: a new connection takes a second or more to come up to speed */
+static int long_run(Sess *s, long long pos) {
+  for (long long at = pos; at < pos + RUN_MIN && at < s->total; at += BLOCK)
+    if (!there(s, at))
+      return 0;
+  return 1;
 }
 static int f_body(const unsigned char *p, size_t n, void *ud) {
   Fetch *f = ud;
@@ -604,7 +618,7 @@ static int f_body(const unsigned char *p, size_t n, void *ud) {
     int pc = (int)(f->pos >> DC_SHIFT), off = (int)(f->pos & (PIECE - 1)), b = (int)(off / BLOCK);
     if (off % BLOCK == 0) {
       f->skip = there(s, f->pos);
-      if (f->skip && (f->main || whole(s, pc))) { /* here already: this download is over */
+      if (f->skip && (f->main ? long_run(s, f->pos) : whole(s, pc))) { /* here already: this download is over */
         f->why = "what follows is here already";
         go = 0;
         break;
@@ -733,9 +747,9 @@ static int fetch_start(Sess *s, long long pos, long long end, Client *own) { /* 
   }
   return 1;
 }
-static long long gap_end(Sess *s, long long from) { /* up to the next piece that is here */
+static long long gap_end(Sess *s, long long from, int main) { /* up to the next piece that is here */
   int p = (int)(from >> DC_SHIFT) + 1;
-  while (p < s->np && !whole(s, p))
+  while (p < s->np && !(whole(s, p) && (!main || long_run(s, (long long)p << DC_SHIFT))))
     p++;
   return p >= s->np ? s->total : (long long)p << DC_SHIFT;
 }
@@ -793,7 +807,7 @@ static void *ahead_main(void *a) {
     else if (gap < top - slack)
       s->full = 0;
     if (!busy && !s->full && !others_wait(s) && slot_get(s, (int)(gap >> DC_SHIFT), 1))
-      fetch_start(s, gap, gap_end(s, gap), NULL);
+      fetch_start(s, gap, gap_end(s, gap, 1), NULL);
     else if (!busy && s->full && using_disk(s) && !others_wait(s)) /* pieces a seek or the index left with holes */
       for (int i = 0; i < SLOTS; i++) {
         Slot *k = &s->sl[i];
@@ -995,9 +1009,10 @@ static void moved(Sess *s, Client *c) { /* c has read on */
 static void want(Sess *s, Client *c, long long end) { /* what c waits for is on its way, or is asked for */
   for (int i = 0; i < NFETCH; i++) {
     Fetch *f = s->f[i];
-    if (f && f->main && c != s->main && f->pos > s->play + 2 * PIECE)
+    if (f && f->main && c != s->main && f->pos > s->play + 2 * PIECE && !on_the_way(s, c))
       continue; /* (it stands aside for a request that waits: may_go) */
-    if (f && !f->stop && (f->main || f->own) && (f->pos & ~(BLOCK - 1)) <= c->pos && c->pos - f->pos <= SIDE_AHEAD &&
+    if (f && !f->stop && (f->main || f->own) && (f->pos & ~(BLOCK - 1)) <= c->pos &&
+        c->pos - f->pos <= (f->main && c == s->main ? RUN_MIN : SIDE_AHEAD) && /* (it reads past what is here) */
         (f->end <= 0 || f->end > c->pos)) {
       if (c == s->main)
         f->main = 1;
@@ -1006,7 +1021,7 @@ static void want(Sess *s, Client *c, long long end) { /* what c waits for is on 
       return;
     }
   }
-  long long g = gap_end(s, c->pos);
+  long long g = gap_end(s, c->pos, c == s->main);
   if (c == s->main) {
     for (int i = 0; i < NFETCH; i++) /* it left the reading ahead behind */
       if (s->f[i] && s->f[i]->main)

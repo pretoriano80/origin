@@ -76,6 +76,32 @@ int main(void) {
     fail = 0;
     free(b);
   }
+  { /* a film the app reads ahead itself: only the lines that are here are asked for */
+    Point all[4] = { { .num = 1, .t = 5 }, { .num = 1, .t = 30 }, { .num = 1, .t = 80 }, { .num = 1, .t = 400 } };
+    unsigned char st[4] = { 0 };
+    int urgent;
+    s->all = all;
+    s->nall = 4;
+    s->status = (void *)st;
+    s->sel = -1;
+    s->posAt = mono();
+    s->buffered = -1;
+    st[0] = 2;
+    s->ready = 10;
+    assert(pick(s, &urgent) == -1);
+    s->ready = 40;
+    assert(pick(s, &urgent) == 1);
+    st[1] = 2;
+    assert(pick(s, &urgent) == -1);
+    s->ready = 300;
+    assert(pick(s, &urgent) == 2 && urgent);
+    s->ready = 0;
+    assert(pick(s, &urgent) == -1);
+    s->ready = -1; /* not such a film: as before */
+    assert(pick(s, &urgent) == 2);
+    s->all = NULL;
+    s->status = NULL;
+  }
   pthread_mutex_destroy(&s->mu);
   free(s->window);
   free(s);

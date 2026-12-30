@@ -299,6 +299,7 @@ struct MkvSession {
   int state;
   char err[32];
   double pos, posAt, buffered;
+  double ready; /* the film is here this many seconds ahead, read by the app itself; -1 when it does not */
   double jumpAt;
   int moving;
   int sel, wantN, listed;
@@ -1788,6 +1789,8 @@ static int pick(MkvSession *s, int *urgent) {
   if (s->p2p && s->buffered >= 0)
     hi = now + fmin(P2P_AHEAD_S, s->buffered + P2P_MIN_AHEAD_S); /* a piece not downloaded yet blocks the read (and
                                                                     pulls the engine away from the playhead) */
+  if (s->ready >= 0)
+    hi = now + fmin(AHEAD_S, s->ready); /* (past it the film's own download would share its line with these reads) */
   int a = 0, z = s->nall;
   while (a < z) {
     int m = (a + z) >> 1;
@@ -1803,7 +1806,7 @@ static int pick(MkvSession *s, int *urgent) {
       return i;
     }
   *urgent = 0;
-  if (s->p2p || s->sel < 0)
+  if (s->p2p || s->sel < 0 || (s->ready >= 0 && s->ready < AHEAD_S))
     return -1;
   TState *sel = ts_of(s, s->sel);
   if (!sel || sel->total > FULL_TRACK_MAX)
@@ -2773,6 +2776,10 @@ static void *session_main(void *arg) {
         wait_for(s, 1.0);
         continue;
       }
+      if (s->ready >= 0 && s->cur.on && s->cur.ts > now + s->ready) {
+        wait_for(s, 0.5);
+        continue;
+      } /* (not here yet) */
       double rw = rate_wait(s->scanSent, &s->nscanSent, urg ? RATE_URGENT : SCAN_RATE);
       if (rw > 0) {
         wait_for(s, rw);
@@ -2888,7 +2895,7 @@ MkvSession *mkv_open_index(const char *url, double startPos, int p2p, int wantIn
   s->idxWant = wantIndex; /* (before the thread: it reads this) */
   s->pos = startPos > 0 ? startPos : 0;
   s->posAt = mono();
-  s->buffered = -1;
+  s->buffered = s->ready = -1;
   s->sel = -1;
   s->wantN = -1;
   s->refs = 2;
@@ -2975,6 +2982,13 @@ void mkv_select(MkvSession *s, int n) {
   TState *t = n >= 0 ? ts_by_n(s, n) : NULL;
   s->sel = t ? t->tr->num : -1;
   pthread_cond_signal(&s->cv);
+  unlock(s);
+}
+void mkv_set_ready(MkvSession *s, double secs) {
+  if (!s)
+    return;
+  lock(s);
+  s->ready = secs >= 0 ? secs : -1;
   unlock(s);
 }
 void mkv_set_pos(MkvSession *s, double t, double buffered) {
@@ -3186,7 +3200,8 @@ int mkv_track_status(MkvSession *s, int n) {
   else if (s->listed && !t)
     r = -1; /* not a text track */
   else if (t && s->state == MKV_HARVESTING) {
-    double now = now_pos(s), lo = now - BEHIND_S, hi = now + READY_AHEAD_S;
+    double now = now_pos(s), lo = now - BEHIND_S,
+           hi = now + (s->ready >= 0 ? fmin(READY_AHEAD_S, s->ready) : READY_AHEAD_S);
     for (int i = 0; i < t->n && !r; i++)
       if (t->l[i].e >= lo && t->l[i].s <= hi)
         r = 1;

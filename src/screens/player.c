@@ -529,6 +529,7 @@ static struct {
   double sbHeld, sbSaid; /* since when; when the screen last said how much */
   int sbDone;
   StartBuf rb; /* held in the middle of the film, which ran dry (rebuf_tick) */
+  int ownAhead; /* this link is read ahead by the app (core/dcache.c) */
   double rbHeld, rbSaid, rbDryAt, rbNextAt; /* since when; said; the picture stopped; not again before */
   double rbEndAt, rbReady; /* rbReady: seconds ready, the player's own part with them */
   long long rbFrom; /* where the player read when the hold began */
@@ -1470,6 +1471,7 @@ static void rebuf_tick(VidState vs) {
     P.rbN++;
     P.rbSaid = 0;
     memset(&P.rb, 0, sizeof P.rb);
+    P.rb.stuck = REBUF_STUCK;
     video_pause();
   }
   P.rbReady = ahead;
@@ -7948,6 +7950,8 @@ static void start_video(void) {
                   (P.r81.armed || (P.dts.deferUntil && resume_sec(&fl) > 0)); /* (#81) */
     mkv = mkv_open_index(P.url, P.startAt > 0 ? P.startAt : 0, P.isP2p, idx); /* not Matroska: it gives up after one
                                                                                    small read */
+    if (P.ownAhead && !P.isP2p)
+      mkv_set_ready(mkv, 0); /* (the start has the line for itself) */
   }
   if (!P.downloadKey) {
     load_ext_subs(0);
@@ -8304,6 +8308,7 @@ static void play_stream(const Stream *s, const char *vid, double startAt) {
   char cacheIdentity[512] = "";
   double cacheSize = 0;
   int cacheMode = debrid_cache_mode(s, cacheIdentity, sizeof cacheIdentity, &cacheSize);
+  P.ownAhead = cacheMode != 0;
   if ((s->hdrs[0] || s->rhdrs[0] || cacheMode) && !strncmp(s->url, "http", 4)) {
     hproxy_url_ex(s->url, s->hdrs, s->rhdrs, cacheMode, cacheIdentity, cacheSize, P.url, sizeof P.url);
     char logHost[160];
@@ -9984,8 +9989,13 @@ void player_tick(float dt) {
     double t = video_time(), b = video_buffered_end();
     if (video_live() && !video_settling() && t >= 0)
       P.lastPos = t;
-    if (mkv)
+    if (mkv) {
+      DcState d;
+      double a = ahead_sec(); /* (by the film's average: a busy scene has fewer seconds in as many bytes) */
+      if (P.ownAhead && !P.isP2p)
+        mkv_set_ready(mkv, dc_state(&d) ? fmax(b - t, 0) + fmax(a, 0) * 0.7 : video_live() ? -1 : 0);
       mkv_set_pos(mkv, t, b > t ? b - t : -1);
+    }
     size_from_reader();
     dts_tick();
     vs = video_state();
@@ -10217,9 +10227,11 @@ void player_tick(float dt) {
     try_resume(); /* (still waiting for the clip check: tried again) */
     say_resume();
   }
+  int held = P.rbHeld > 0;
   rebuf_tick(vs);
-  wetrakr_player_tick(P.rbHeld > 0 ? VID_BUFFERING : vs); /* (held to load: no pause to tell of) */
-  wetrakr_player_seek_tick(P.rbHeld > 0 ? VID_BUFFERING : vs);
+  held |= P.rbHeld > 0; /* (vs is from before it: the frame a hold ends still says paused) */
+  wetrakr_player_tick(held ? VID_BUFFERING : vs); /* (held to load: no pause to tell of) */
+  wetrakr_player_seek_tick(held ? VID_BUFFERING : vs);
   if (P.live && !P.skipsAsked && dur() > 0)
     load_skips(); /* once the length is known: segments are checked against it */
   if (P.live) {

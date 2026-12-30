@@ -83,6 +83,10 @@ static double t_now(void) {
 
 /* ---- the server. A path names the file: /f<seed>.mkv */
 static volatile long long SIZE = 20000003, cutAfter; /* cutAfter: a connection dies after this many bytes */
+static volatile int firstMs; /* the server's wait before each answer */
+static volatile int oneLine; /* the speed is that of all connections together */
+static pthread_mutex_t lineMu = PTHREAD_MUTEX_INITIALIZER;
+static double lineAt;
 static volatile int status, noRange, reqs, live; /* status: it refuses with this */
 static volatile long mbs = 200; /* MB/s, for each connection */
 static volatile long long sentB,
@@ -97,6 +101,8 @@ static int gone_(int fd) {
 }
 static void *one(void *a) {
   int fd = (int)(intptr_t)a, seed = 0;
+  int sb = 65536; /* (the rest of a file must not fit into the connection: it would arrive though nobody asks) */
+  setsockopt(fd, SOL_SOCKET, SO_SNDBUF, &sb, sizeof sb);
   char rq[4096];
   size_t n = 0;
   ssize_t k;
@@ -113,6 +119,7 @@ static void *one(void *a) {
   if (f)
     seed = atoi(f + 2);
   char h[400];
+  usleep((unsigned)firstMs * 1000);
   if (status) {
     snprintf(h, sizeof h, "HTTP/1.1 %d No\r\nContent-Length: 0\r\nConnection: close\r\n\r\n", status);
     send(fd, h, strlen(h), MSG_NOSIGNAL);
@@ -143,6 +150,12 @@ static void *one(void *a) {
       sent += (long long)m;
       __atomic_add_fetch(&sentB, (long long)m, __ATOMIC_RELAXED);
       double due = (double)sent / (mbs * 1e6) - (t_now() - t0);
+      if (oneLine) {
+        pthread_mutex_lock(&lineMu);
+        lineAt = (lineAt > t_now() ? lineAt : t_now()) + (double)m / (mbs * 1e6);
+        due = lineAt - t_now();
+        pthread_mutex_unlock(&lineMu);
+      }
       if (due > 0.002)
         usleep((unsigned)(due * 1e6));
     }
@@ -258,10 +271,14 @@ static int ready(long long bytes, double sec) { /* that much is ready ahead, wit
       return 1;
   return 0;
 }
-static int quiet(double sec) { /* no download runs any more */
-  for (double t = t_now(); t_now() - t < sec; usleep(20000))
-    if (!live)
+static int quiet(double sec) { /* no download runs any more: for 0.7 s, as one may follow another at once */
+  double since = t_now();
+  for (double t = since; t_now() - t < sec; usleep(20000)) {
+    if (live)
+      since = t_now();
+    if (t_now() - since > 0.7)
       return 1;
+  }
   return 0;
 }
 static void end(void) {
@@ -289,6 +306,23 @@ static void *many(void *a) {
   return NULL;
 }
 #define MEGA 1000000LL
+typedef struct {
+  const char *u;
+  const Player *p;
+  int seed, bad, n, k;
+} Ahead;
+static void *ahead_reader(void *a) { /* 20 KB here and there, 3 to 7 MB ahead of the player, several a second */
+  Ahead *m = a;
+  while (m->p->at < SIZE - 8 * MEGA) {
+    long long at = m->p->at + 3 * MEGA + 1100000 * m->k + 130000 * (m->n % 7);
+    char r[80];
+    snprintf(r, sizeof r, "%lld-%lld", at, at + 19999);
+    m->bad += !part(m->u, m->seed, r, at, 20000);
+    m->n++;
+    usleep(150000);
+  }
+  return NULL;
+}
 
 int main(void) {
   char u[600], u2[600], c[600];
@@ -555,6 +589,39 @@ int main(void) {
   printf("    %.1f s with two silences\n", t_now() - t0);
   verdict("a quiet connection is replaced, every byte right", g == SIZE && t_now() - t0 < 12);
   freezeAt = 0;
+  bye(&p);
+  end();
+
+  /* a reader of small parts ahead of the player (the file's subtitles) must not keep stopping the download: each new
+     connection takes the server 0.6 s to answer */
+  mbs = 5;
+  firstMs = 600;
+  oneLine = 1;
+  film(KEEP_, 16, "subs", (double)SIZE, u, sizeof u);
+  p = ask(u, 16, "0-");
+  take(&p, MEGA);
+  int asked = reqs;
+  Ahead ar[4];
+  pthread_t at[4];
+  for (int i = 0; i < 4; i++) {
+    ar[i] = (Ahead){ u, &p, 16, 0, 0, i };
+    pthread_create(&at[i], NULL, ahead_reader, &ar[i]);
+  }
+  t0 = t_now();
+  g = take(&p, SIZE - MEGA);
+  double took = t_now() - t0;
+  int parts = 0, badParts = 0;
+  for (int i = 0; i < 4; i++) {
+    pthread_join(at[i], NULL);
+    parts += ar[i].n;
+    badParts += ar[i].bad;
+  }
+  printf("    %.1f s for what the line brings in %.1f s; %d parts, %d requests\n", took, (SIZE - MEGA) / 5e6, parts,
+         reqs - asked);
+  verdict("small parts read ahead do not hold the film up", g == SIZE - MEGA && took < (SIZE - MEGA) / 5e6 * 1.5);
+  verdict("and are right", parts > 8 && !badParts);
+  oneLine = 0;
+  firstMs = 0;
   bye(&p);
   end();
 

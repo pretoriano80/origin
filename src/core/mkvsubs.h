@@ -71,6 +71,9 @@ long long mkv_attachments_at(MkvSession *s);
 /* once listed: 1 the file has Cues, 0 none; -1 not known */ /* once listed: the first video track's CodecID
                                                                 (V_MPEGH/ISO/HEVC...) */
 void mkv_select(MkvSession *s, int n); /* -1 = none; any time (kept until the index is read) */
+/* a film the app reads ahead itself (core/dcache.c): how many seconds from the playhead are here. Its lines are read
+   only that far, as a read past it slows the film's own download. -1: not such a film */
+void mkv_set_ready(MkvSession *s, double secs);
 void mkv_set_pos(MkvSession *s, double t,
                  double bufferedAhead); /* the player, every second or so (bufferedAhead -1 unknown) */
 int mkv_lines_at(MkvSession *s, int n, double t, MkvLine *out, int max, char *textBuf,

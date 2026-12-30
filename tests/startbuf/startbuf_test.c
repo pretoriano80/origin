@@ -36,6 +36,9 @@ int main(void) {
   CHECK(startbuf_wait(&b, 100, 30, -1, 1), "not known yet is not full");
   b = (StartBuf){ 0 };
   CHECK(!startbuf_wait(&b, 100, 30, 400, 0), "already on the drive: at once");
+  StartBuf k = { .stuck = 20 };
+  startbuf_wait(&k, 100, 15, 0, 0);
+  CHECK(startbuf_wait(&k, 115, 15, 0, 0) && !startbuf_wait(&k, 121, 15, 0, 0), "a longer patience of its own");
   CHECK(rebuf_want(0, 50, 80, 0) == 15 && rebuf_want(0.4, 50, 80, 1) == 30, "ran dry on a slow line: 15 s, then 30");
   CHECK(rebuf_want(0, 0, 80, 0) == 15, "the speed not known: the same");
   CHECK(rebuf_want(0, 200, 80, 3) == 5, "a short gap on a fast line: 5 s");
