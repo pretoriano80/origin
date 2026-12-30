@@ -546,8 +546,9 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 #define MAXROWS MAX_ADDON_ROWS
 /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
    different category do not conflict here */
-static Setting playBase[22], playS[31]; /* (and the two Trailer rows, and the USB drive's Debrid cache) */
-static Setting usbBase[6]; /* the cache, its expiry, emptying it, its size; reading ahead in memory, before playing */
+static Setting playBase[22], playS[32]; /* (and the two Trailer rows, and the USB drive's Debrid cache) */
+static Setting usbBase[7]; /* the cache, its expiry, emptying it, its size; reading ahead in memory, before playing;
+                              an EXT4 drive */
 static Setting subsS[17];
 static Setting audS[5];
 static Setting lookS[20]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher
@@ -2054,6 +2055,10 @@ static void play_layout(void) {
   }
   playS[n++] = playBase[15];
 #if SB_HAS_USB
+#if SB_WEBOS
+  if (plat_ext4_can())
+    playS[n++] = usbBase[6];
+#endif
   iUsb = n;
   playS[n++] = playBase[5];
   playS[n++] = usbBase[0];
@@ -2098,7 +2103,29 @@ static void play_layout(void) {
     }
   }
 }
+#if SB_WEBOS
+static unsigned ext4Seen;
+static void ext4_row(void) {
+  static const char *const HOW[] = {
+    [EXT4_OFF] = "webOS does not give apps an EXT4 drive. On a rooted TV Origin can, with the Homebrew Channel",
+    [EXT4_WAIT] = "Connecting the drive…",
+    [EXT4_OK] = "Connected. Origin uses only its own folder on the drive",
+    [EXT4_NONE] = "No EXT4 drive found",
+    [EXT4_MANY] = "More than one EXT4 partition is connected: leave only one",
+    [EXT4_TAKEN] = "The drive is already in use by another app",
+    [EXT4_NOROOT] = "The TV is not rooted, or the Homebrew Channel has no root access",
+    [EXT4_NOWRITE] = "The drive cannot be written to",
+    [EXT4_FAILED] = "The drive could not be connected. The log says why",
+  };
+  ext4Seen = plat_ext4_serial();
+  set_s(&usbBase[6], "ext4Drive", T("EXT4 drive"), T(HOW[plat_ext4_state()]), OO, 2, "false");
+  usbBase[6].raw = 1;
+}
+#endif
 static void usb_row(void) {
+#if SB_WEBOS
+  ext4_row();
+#endif
   Setting *s = &playBase[5], *dc = &usbBase[0];
   UsbDrive d;
   usbSeen = usb_serial();
@@ -3296,6 +3323,23 @@ static void on_debrid_clear_confirmed(int yes, void *ud) {
   else
     toast(T("Could not clear the Debrid/TorBox cache"), 3000, NULL);
 }
+#if SB_WEBOS
+static void ext4_set(const char *v) {
+  store_set("ext4Drive", v);
+  sound_play(SND_TOGGLE);
+  S.dirty = 1;
+}
+static void on_ext4_on(int yes, void *ud) {
+  (void)ud;
+  if (yes)
+    ext4_set("true");
+}
+static void on_ext4_off(int yes, void *ud) {
+  (void)ud;
+  ext4_set("false");
+  plat_ext4_remove(yes);
+}
+#endif
 static void set_val(Setting *o, const char *v, int dir) {
   if (!strncmp(o->k, "debridCache_", 12) && !strcmp(v, "off") && strcmp(cur_val(o), "off")) {
     const char *id = debrid_drive_id(o->k, "debridCache_");
@@ -3307,6 +3351,24 @@ static void set_val(Setting *o, const char *v, int dir) {
                  T("Turn off and clear"), T("Cancel"), on_debrid_off_confirmed, &debridOffAsk);
     return;
   }
+#if SB_WEBOS
+  if (!strcmp(o->k, "ext4Drive")) { /* root is asked for here: an app installed by hand says nothing of it before */
+    if (!strcmp(v, cur_val(o)))
+      return;
+    if (!strcmp(v, "true"))
+      confirm_show(T("Use an EXT4 drive?"),
+                   T("This needs a rooted TV with the Homebrew Channel. Origin asks it, as root, to connect the drive "
+                     "while Origin is open. Nothing is installed on the TV, the drive is not formatted, and only "
+                     "Origin's own folder on it is used."),
+                   T("Turn on"), T("Cancel"), on_ext4_on, NULL);
+    else
+      confirm_show(T("Delete the cache on the drive too?"),
+                   T("The EXT4 drive is no longer used. The films kept in its cache can be deleted now, or left on it. "
+                     "Settings you saved on the drive always stay."),
+                   T("Delete"), T("Keep"), on_ext4_off, NULL);
+    return;
+  }
+#endif
   if (!strcmp(o->k, "bgPreview") && !strcmp(v, "title") &&
       !titleAsk.ok) { /* its cost is said before it is on: the choice stays with the viewer */
     titleAsk.o = o;
@@ -3491,10 +3553,11 @@ static int keep_ds(const Setting *o) {
          !strcmp(o->k, "autoBestOrder") || !strcmp(o->k, "autoAddonOrder") || !strcmp(o->k, "prefRes") ||
          !strcmp(o->k, "prefQuality") || !strcmp(o->k, "prefStreamType") || !strcmp(o->k, "bgPreview") ||
          !strncmp(o->k, "__wetrakr", 9) || !strcmp(o->k, "wetrakrAutoImport") || !strncmp(o->k, "__torbox", 8) ||
-         !strcmp(o->k, "torboxDelete") || !strncmp(o->k, "__tmdb", 6) || !strncmp(o->k, "browse", 6) ||
+         !strcmp(o->k, "ext4Drive") || !strcmp(o->k, "torboxDelete") || !strncmp(o->k, "__tmdb", 6) ||
+         !strncmp(o->k, "browse", 6) ||
          (!strcmp(o->k, "homeLayout") && !strcmp(store_get("homeLayout", "cinematic"), "combined"));
 } /* (bgPreview: its warning about rate limits has to be read; the TMDB key: how to add it; the combined Home: its name
-     does not say what it does) */
+     does not say what it does; the EXT4 drive: connected or why not) */
 static int ds_lines(const Setting *o) {
   if (!o->ds[0] || !keep_ds(o))
     return 0;
@@ -4838,6 +4901,13 @@ static void tick(float dt) {
     }
   }
   setbackup_tick();
+#if SB_WEBOS
+  if (plat_ext4_serial() != ext4Seen) {
+    ext4_row();
+    play_layout();
+    S.dirty = 1;
+  }
+#endif
   if (usb_serial() != usbSeen) {
     aboutSeen = update_serial() - 1; /* (the settings kept on a drive: their rows, below) */
     usb_row();

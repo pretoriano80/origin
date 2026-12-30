@@ -37,7 +37,7 @@ base = "https://betterstremio.github.io/webos"
 desc = "Stremio and Nuvio accounts on your LG TV: artwork, trailers, the best stream in one press, subtitles, torrents. Unofficial."
 md = open(notes, encoding="utf-8").read()
 man = {"id": appid, "version": v, "type": "native", "title": "Origin", "appDescription": desc,
-       "iconUri": base + "/icon.png", "sourceUrl": "https://github.com/" + slug, "rootRequired": False,
+       "iconUri": base + "/icon.png", "sourceUrl": "https://github.com/" + slug, "rootRequired": "optional",
        "ipkUrl": f"https://github.com/{slug}/releases/download/v{v}/{appid}_{v}_arm.ipk",
        "ipkHash": {"sha256": sha}, "releaseNotes": md}
 lst = {"paging": {"page": 1, "count": 1, "maxPage": 1, "itemsTotal": 1},

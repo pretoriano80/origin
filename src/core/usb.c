@@ -570,6 +570,16 @@ void usb_pump(void) {
     if (pthread_create(&th, NULL, watch, NULL))
       running = -1;
   }
+#if SB_WEBOS
+  static unsigned ext4Seen;
+  plat_ext4_pump();
+  if (ext4Seen != plat_ext4_serial()) { /* mounted, or not any more: looked at now */
+    ext4Seen = plat_ext4_serial();
+    pthread_mutex_lock(&mu);
+    pthread_cond_signal(&wake);
+    pthread_mutex_unlock(&mu);
+  }
+#endif
   static double nextT;
   double t = app_now();
   unsigned s = usb_serial();

@@ -106,14 +106,14 @@ Films are kept in pieces of 8 MB, so any size works on any file system, FAT32 in
 - An addon rarely says which download a link is. Origin finds it in your account by the link's own ids or hash, the exact size of the file, its name, or, last, as the only thing added when you pressed play. That can be wrong, and a deleted download has to be added again. What can't be found is left alone.
 - It is deleted also when it was in your account before you played it.
 
-**EXT4 drives.** Some TVs can read EXT4 but do not mount such a drive for apps. On a rooted TV with Homebrew Channel, Origin adds two start-up scripts that can do that. They stay idle until you allow it, as `root` on the TV:
+**EXT4 drives.** Some TVs can read EXT4 but do not mount such a drive for apps. On a rooted TV with the Homebrew Channel, Origin can use one: turn on Settings > Playback > **EXT4 drive** (off by default; the row is there only when the TV's system knows EXT4). The row says whether the drive is connected, or why not.
 
-```sh
-printf 'I_APPROVE_EXTERNAL_USB_RW' > /var/lib/webosbrew/origin-usb-rw-enabled
-chmod 600 /var/lib/webosbrew/origin-usb-rw-enabled
-```
+- **What runs as root:** `scripts/ext4-drive.sh` from the app's own folder, through the Homebrew Channel, each time Origin opens or a drive comes or goes. It mounts the drive for Origin alone, and lets it go when Origin is closed. It refuses when there is more than one EXT4 partition, or when the drive is mounted elsewhere already. It never formats a drive and touches nothing on it but Origin's folder.
+- **Nothing is installed on the TV,** so an uninstall leaves nothing on it to run at start-up. The cache stays on the drive: to delete it as well, turn the switch off first and choose Delete.
+- **From an earlier version** that used start-up scripts: if you had allowed them (`/var/lib/webosbrew/origin-usb-rw-enabled`), the switch is on after the update. The scripts' links, the permission file and their logs are removed the first time Origin opens. Until then the Homebrew Channel only notes at start-up that the scripts are missing.
+- `[ext4]` lines in the log say what the script did.
 
-After a restart of the TV, the drive is mounted for Origin alone. The script refuses when there is more than one EXT4 partition, or when the drive is already mounted elsewhere. It never formats a drive and touches nothing on it but Origin's folder. Delete the file to take the permission back.
+Origin works without root in everything else.
 
 ## Logs
 **Settings > About > Debug logs** (off by default) adds the detailed lines about playback, requests, memory and syncing. A `[stall]` line names what held the app up for 40 ms or longer, such as saving or one service's answer. Turn it on before you repeat a problem, then use Share logs or Logs over the network. Errors are always logged.

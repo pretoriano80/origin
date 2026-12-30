@@ -69,6 +69,8 @@ https://betterstremio.github.io/webos/apps.json
 ```
 
 Origin then shows up in the Homebrew Channel's app list and installs from there, with no computer needed. New versions show up there too. Or install the `.ipk` on a TV in Developer Mode. See [Compatibility](docs/compatibility.md).
+
+Root is optional: Origin works without it. Only an EXT4 USB drive needs it, once you [turn that on](docs/fork.md) in Settings > Playback.
 </details>
 
 <details>

@@ -228,8 +228,24 @@ void plat_gl_size(SDL_Window *w, int *pw, int *ph);
 void plat_gl_destroy(void *ctx);
 #endif
 #if SB_WEBOS
-/* Check EXT4 kernel support and idempotently register bundled USB startup hooks through HBC root exec. */
-void plat_usb_hooks_setup(void);
+/* An EXT4 USB drive, which the TV can read but does not mount for apps (ext4_webos.c): mounted through the Homebrew
+   Channel while Settings' "ext4Drive" is on. Main thread only; the calls to the TV are made by a worker */
+typedef enum {
+  EXT4_OFF,
+  EXT4_WAIT, /* asked, no answer yet */
+  EXT4_OK,
+  EXT4_NONE, /* no such drive in the TV */
+  EXT4_MANY, /* more than one EXT4 partition: which one is not for the app to guess */
+  EXT4_TAKEN, /* mounted somewhere else already */
+  EXT4_NOROOT, /* not a rooted TV, or the Homebrew Channel has no root */
+  EXT4_NOWRITE,
+  EXT4_FAILED
+} Ext4State;
+int plat_ext4_can(void); /* the TV's kernel knows EXT4 */
+void plat_ext4_pump(void); /* once a frame */
+Ext4State plat_ext4_state(void);
+unsigned plat_ext4_serial(void); /* moves when the state does */
+void plat_ext4_remove(int cache); /* it was switched off. cache: delete what is kept on the drive too */
 /* the size in pixels of the EGL surface the app draws to, asked of the driver itself (not of the window): 1 when it
    answered (*pw and *ph set), 0 when it did not (they stay as they were) */
 int plat_egl_surface_size(int *pw, int *ph);
