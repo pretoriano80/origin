@@ -8,10 +8,25 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { HC_ID, HC_LINK, HC_NAME, HC_PIC, HC_WHEN, HC_FILM, HC_UP, HC_WIDE, HC_SE, HC_EP, HC_AT, HC_DUR, HC_FIELDS };
+enum {
+  HC_ID,
+  HC_LINK,
+  HC_NAME,
+  HC_PIC,
+  HC_WHEN,
+  HC_FILM,
+  HC_UP,
+  HC_WIDE,
+  HC_SE,
+  HC_EP,
+  HC_AT,
+  HC_DUR,
+  HC_ROW,
+  HC_FIELDS
+};
 
 /* list: plat_watch_next's. The payload of setContents (to free), and how many cards it has; NULL without any */
-static inline char *homecards_json(const char *list, const char *app, const char *watching, const char *next, int *n) {
+static inline char *homecards_json(const char *list, const char *app, int *n) {
   char lp[200];
   *n = 0;
   cJSON *root = cJSON_CreateObject(), *all = cJSON_CreateArray(), *head = cJSON_CreateObject();
@@ -48,7 +63,7 @@ static inline char *homecards_json(const char *list, const char *app, const char
     cJSON_AddStringToObject(c, "type", "content");
     cJSON_AddStringToObject(c, "contentId", f[HC_ID]);
     cJSON_AddStringToObject(c, "titleText", title);
-    cJSON_AddStringToObject(c, "category", atoi(f[HC_UP]) ? next : watching);
+    cJSON_AddStringToObject(c, "category", f[HC_ROW]);
     if (*f[HC_PIC]) {
       int wide = atoi(f[HC_WIDE]);
       cJSON *img = cJSON_CreateObject();
@@ -116,18 +131,47 @@ static inline char *homecards_quote(const char *s) {
   return out;
 }
 
-/* Which cards come first, as a launcher may show only the first ones (Glasshouse: 12): six titles that were begun, six
-   next episodes, then the others of each. up[i]: title i is a next episode; order: n places */
-#define HOMECARDS_FIRST 6
-static inline void homecards_order(const unsigned char *up, int n, int *order) {
-  int k = 0;
-  for (int late = 0; late < 2; late++)
-    for (int kind = 0; kind < 2; kind++)
-      for (int i = 0, seen = 0; i < n; i++) {
-        if (!!up[i] != kind)
-          continue;
-        if ((seen++ >= HOMECARDS_FIRST) == late)
-          order[k++] = i;
+/* How the rows share the room for cards: one each in turn while they have titles, so a short row leaves its places to
+   the others. The shares for less room are the beginning of the ones for more */
+static inline void homecards_share(const int *have, int rows, int room, int *take) {
+  for (int i = 0; i < rows; i++)
+    take[i] = 0;
+  for (int gave = 1; gave && room > 0;) {
+    gave = 0;
+    for (int i = 0; i < rows && room > 0; i++)
+      if (take[i] < have[i]) {
+        take[i]++;
+        room--;
+        gave = 1;
       }
+  }
+}
+
+/* "id,id,...": whether id is among them; and out: the list with it added at the end, or taken out. 0: no room */
+static inline int homecards_has(const char *list, const char *id) {
+  size_t n = strlen(id);
+  for (const char *p = list; n && (p = strstr(p, id)) != NULL; p += n)
+    if ((p == list || p[-1] == ',') && (p[n] == ',' || !p[n]))
+      return 1;
+  return 0;
+}
+static inline int homecards_with(const char *list, const char *id, int on, char *out, size_t cap) {
+  size_t n = 0;
+  out[0] = 0;
+  for (const char *p = list; *p;) {
+    size_t l = strcspn(p, ",");
+    if (l && !(l == strlen(id) && !strncmp(p, id, l))) {
+      if (n + l + 2 > cap)
+        return 0;
+      n += (size_t)snprintf(out + n, cap - n, "%s%.*s", n ? "," : "", (int)l, p);
+    }
+    p += l + (p[l] == ',');
+  }
+  if (on) {
+    if (n + strlen(id) + 2 > cap)
+      return 0;
+    snprintf(out + n, cap - n, "%s%s", n ? "," : "", id);
+  }
+  return 1;
 }
 #endif

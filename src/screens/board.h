@@ -14,6 +14,7 @@ void tabs_warm_tick(void);
                                                                                  hero is set, the backdrop is up */
 void board_invalidate_all(void); /* another account or profile: every page, with nothing of the last one's kept */
 void board_addons_changed(void); /* an addon came, went or was switched: every page made of their catalogues */
+void board_saved_items(ItemList *out, int max); /* My List: what was saved and not begun, newest first */
 void board_invalidate(void); /* the library changed: Home and Library rebuild when shown */
 void board_hero_changed(void); /* Settings > Hero source, or the addons, changed: Home's hero is asked for again */
 void board_cw_stale(void); /* Up next changed: Continue Watching is built again where it shows */

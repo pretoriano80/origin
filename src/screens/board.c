@@ -919,8 +919,8 @@ static void home_recs_rows(Board *b) {
 #define MYLIST_MIN 8
 #define MYLIST_MAX 40
 /* the library's titles of the kinds asked, newest first, at most max (the walk is local; removed and temporary ones are
-   left out); the list is empty when there is none */
-static void my_list_items(ItemList *out, int series, int movies, int anime, int max) {
+   left out, and with unseen the ones begun or watched); the list is empty when there is none */
+static void my_list_items(ItemList *out, int series, int movies, int anime, int unseen, int max) {
   cJSON *lib = lib_all();
   const cJSON *it;
   int cnt = cJSON_GetArraySize(lib), n = 0;
@@ -933,7 +933,7 @@ static void my_list_items(ItemList *out, int series, int movies, int anime, int 
     if (!((series && !strcmp(ty, "series")) || (movies && !strcmp(ty, "movie"))) || js_bool(it, "removed", 0) ||
         js_bool(it, "temp", 0) || !js_str(it, "name", "")[0])
       continue;
-    if (anime && lib_item_is_anime(it))
+    if ((anime && lib_item_is_anime(it)) || (unseen && lib_seen(it)))
       continue;
     pk[n].it = it;
     pk[n++].at = iso_time_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"));
@@ -968,10 +968,13 @@ static void my_list_items(ItemList *out, int series, int movies, int anime, int 
   }
   free(pk);
 }
+void board_saved_items(ItemList *out, int max) {
+  my_list_items(out, 1, 1, 0, 1, max);
+}
 /* "My List: series|films": the library's titles of the kind, newest first; local, 0 requests; none under 8 */
 static void my_list_row(Board *b, int series, int anime) {
   ItemList l;
-  my_list_items(&l, series, !series, anime, MYLIST_MAX);
+  my_list_items(&l, series, !series, anime, 0, MYLIST_MAX);
   Row *r = l.n >= MYLIST_MIN ? row_add(b, series ? T("My List: series") : T("My List: films"), 0, 0) : NULL;
   if (r) {
     r->items = l;
@@ -983,7 +986,7 @@ static void my_list_row(Board *b, int series, int anime) {
    it is kept when empty (hidden), so it can appear later without moving the rows that have requests in flight. */
 static void board_ml_fill(Row *r) {
   ItemList l;
-  my_list_items(&l, 1, 1, 0, MYLIST_MAX);
+  my_list_items(&l, 1, 1, 0, 0, MYLIST_MAX);
   int col = l.n && r->items.n && !strcmp(l.items[0].id, r->items.items[0].id) ? r->col : 0;
   row_clear(r);
   r->isMl = 1;

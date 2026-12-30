@@ -140,7 +140,7 @@ int plat_watch_next_ok(void) {
 }
 void plat_watch_next(const char *list) {
   int n = 0;
-  char *j = *list ? homecards_json(list, SB_APP_ID, T("Continue Watching"), T("Next episodes"), &n) : NULL;
+  char *j = *list ? homecards_json(list, SB_APP_ID, &n) : NULL;
   if (!j)
     j = strdup("");
   if (!j)

@@ -15,10 +15,11 @@
 static const char *const KEYS[] = {
   /* appearance and tabs */
   "uiLang", "accent", "posterCards", "cwCards", "cwNext", "cwUpcoming", "homeNext", "homeMyList", "browseLayout",
-  "browseFilters", "watchNextRow", "iconTitle", "titleHide", "reduceMotion", "cardGrow", "cardDelay", "posterShine",
-  "ssDelay", "uiScale", "screenFit", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab",
-  "liveOpen", "liveAddon", "homeRows", "catalogueRows", "homeCollections", "homeLayout", "heroSource", "searchFrom",
-  "sugLang", "addonMeta", "libSort", "uiSound", "uiSoundVol",
+  "browseFilters", "watchNextRow", "watchNextOpen", "watchNextCw", "watchNextEp", "watchNextRecs", "watchNextList",
+  "watchNextCats", "iconTitle", "titleHide", "reduceMotion", "cardGrow", "cardDelay", "posterShine", "ssDelay",
+  "uiScale", "screenFit", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab", "liveOpen",
+  "liveAddon", "homeRows", "catalogueRows", "homeCollections", "homeLayout", "heroSource", "searchFrom", "sugLang",
+  "addonMeta", "libSort", "uiSound", "uiSoundVol",
   /* recommendations and trailers */
   "recsOn", "recsRegion", "recsHideCinema", "recsPaused", "recsNoAnime", "bgPreview", "bgTrailer", "bgTrailerVol",
   "trailerLang", "trailerQuality",

@@ -22,6 +22,9 @@
 #include "core/bgtrailer.h"
 #include "core/discord.h"
 #include "core/store.h"
+#if SB_WATCH_NEXT
+#include "core/watchnext.h"
+#endif
 #include "core/lanstream.h"
 #include "core/iptv.h"
 #include "core/iptv_lists.h"
@@ -280,6 +283,9 @@ static int filter_language_selected(const Setting *o, const char *code) {
 }
 static int home_ticked(int i);
 static int from_ticked(int i);
+#if SB_WEBOS
+static int card_ticked(int i);
+#endif
 static int ordLift = -1; /* the lifted row of an order's page (orderPicker) */
 static int choice_selected(const Setting *o, int i, const char *value) {
   if (!strcmp(o->k, "__ordPick"))
@@ -288,6 +294,10 @@ static int choice_selected(const Setting *o, int i, const char *value) {
     return i > 0 && home_ticked(i - 1);
   if (!strcmp(o->k, "__fromTicks"))
     return from_ticked(i);
+#if SB_WEBOS
+  if (!strcmp(o->k, "__cardTicks"))
+    return card_ticked(i);
+#endif
   if (!strcmp(o->k, "subsFont")) { /* value: onest, atkinson, or system:<family> (cur_val) */
     if (!strncmp(value, "system:", 7))
       return i >= 2 && o->opts == fontChoices && !strcasecmp(o->opts[i].v, value + 7);
@@ -516,7 +526,11 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "blue", "Blue" },
                                    { "indigo", "Indigo" },
                                    { "graphite", "Graphite" } };
+#if SB_WEBOS
+#define NCAT 19 /* (with TV's home screen) */
+#else
 #define NCAT 18
+#endif
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
 enum { PB_AUTO, PB_LANG, PB_LANG2, PB_BEST, PB_ORIG, PB_SUBS, PB_SUBS2, PB_RES, PB_QUAL, PB_TYPE, PB_ONLY, PB_N };
 enum { AB_ON, AB_MODE, AB_WAIT, AB_NOLANG, AB_ORDER, AB_ADDONS, AB_N };
@@ -556,6 +570,9 @@ static int ntabs = 6;
 #define HOME_ADDON_MAX 64 /* the addons with catalogues Home rows lists */
 static Setting homeS[4 + HOME_ADDON_MAX]; /* (whose rows, the collections, the addon, the order; then each addon) */
 static Setting catalogueS[2 + HOME_ADDON_MAX]; /* (the same of the Catalogue tab: the addon, the order; then each) */
+#if SB_WEBOS
+static Setting cardS[7]; /* TV's home screen: the switch, what a card does, and the rows that give cards */
+#endif
 static Setting searchS[2]; /* where the results come from (with two sources or more), and their language */
 static Setting langS[2];
 /* (collections, TMDB key, remove it, the Nuvio key, Trakt, remove it, streaming server, the Usenet provider, remove it;
@@ -868,6 +885,12 @@ static int nsearchFrom, nsearch;
 static int is_from_ticks(const Setting *o) {
   return !strcmp(o->k, "searchFrom");
 }
+static int is_card_ticks(const Setting *o) { /* Settings > TV's home screen > Home rows */
+  return !strcmp(o->k, "watchNextCats");
+}
+static int is_own_ticks(const Setting *o) { /* a row of these that opens a page of ticks */
+  return is_from_ticks(o) || is_card_ticks(o);
+}
 static int from_ticked(int i) {
   return searchFrom[i].on;
 }
@@ -915,6 +938,80 @@ static void search_opts(void) {
     S.pick = S.pick < nsearchFrom ? S.pick : nsearchFrom - 1;
   }
 }
+static void close_pick(void);
+#if SB_WEBOS
+/* Settings > TV's home screen: the rows of Home whose catalogues give cards, a tick each */
+static HomeRow cardRows[HOME_ORD_MAX];
+static int ncardRows, ncards;
+static int card_ticked(int i) {
+  return watchnext_catalogue_on(cardRows[i].id);
+}
+static int cards_ticked(void) {
+  int n = 0;
+  for (int i = 0; i < ncardRows; i++)
+    n += card_ticked(i);
+  return n;
+}
+static void card_fill(const Setting *o) {
+  static char names[HOME_ORD_MAX][200];
+  for (int i = 0; i < ncardRows; i++) {
+    int twin = 0;
+    for (int j = 0; j < ncardRows && !twin; j++)
+      twin = j != i && !strcmp(cardRows[i].title, cardRows[j].title);
+    snprintf(names[i], sizeof names[i], "%s%s%s", T(cardRows[i].title), twin ? "  \xc2\xb7  " : "",
+             twin ? cardRows[i].addon : ""); /* (two addons' rows of one name) */
+    tickOpts[i] = (Opt){ cardRows[i].id, names[i] };
+  }
+  set_s(&tickPicker, "__cardTicks", o->lb, "", tickOpts, ncardRows, "");
+}
+static void card_toggle(int i) {
+  int on = !card_ticked(i);
+  char n[12];
+  if (on && cards_ticked() >= WATCHNEXT_CATS) {
+    snprintf(n, sizeof n, "%d", WATCHNEXT_CATS);
+    toast(T1("Up to {n} rows can be chosen", "n", n), 2500, NULL);
+    return;
+  }
+  watchnext_catalogue_set(cardRows[i].id, on);
+  sound_play(SND_TOGGLE);
+  S.dirty = 1;
+}
+static void card_opts(void) {
+  static const Opt OPENS[] = { { "page", "Open the title's page" }, { "play", "Play right away" } };
+  ncards = 0;
+  set_s(&cardS[ncards++], "watchNextRow", "Cards on the TV's home screen",
+        "Titles as cards, for LG's Home or a launcher such as Glasshouse. Anyone at the TV can see them. Not shown "
+        "while a profile or a PIN is asked for",
+        OO, 2, "false");
+  set_s(&cardS[ncards++], "watchNextOpen", "When a card is chosen",
+        "Only Continue Watching and Next episodes can play right away. Other cards open the title's page", OPENS, 2,
+        "page");
+  set_s(&cardS[ncards++], "watchNextCw", "Continue Watching",
+        "What you stopped in the middle of. The rows that are on share the 12 cards a launcher shows", OO, 2, "true");
+  set_s(&cardS[ncards++], "watchNextEp", "Next episodes", "The next episode of each series you started", OO, 2, "true");
+  set_s(&cardS[ncards++], "watchNextRecs", "For You", "Top picks and the other suggestions made for you", OO, 2,
+        "false");
+  set_s(&cardS[ncards++], "watchNextList", "My List", "What you saved and have not started yet", OO, 2, "false");
+  ncardRows = watchnext_catalogues(cardRows, HOME_ORD_MAX);
+  if (ncardRows)
+    set_s(&cardS[ncards++], "watchNextCats", "Home rows", "The rows of Home whose titles become cards too", HMORE, 1,
+          "");
+  int cc = cat_of(cardS);
+  if (cc < 0)
+    return;
+  cats[cc].n = ncards;
+  if (S.cat != cc)
+    return;
+  if (S.idx >= ncards) {
+    S.idx = ncards - 1;
+    if (S.zone == 2)
+      close_pick();
+  } else if (S.zone == 2 && is_card_ticks(&cardS[S.idx])) {
+    card_fill(&cardS[S.idx]);
+    S.pick = S.pick < ncardRows ? S.pick : ncardRows - 1;
+  }
+}
+#endif
 /* the addons or the choices changed: both pages' rows, the focus kept on the one it is on */
 static void rows_refresh(void) {
   ROWS_PAGES(p) {
@@ -933,6 +1030,9 @@ static void rows_refresh(void) {
       S.idx = p->n - 1;
   }
   search_opts();
+#if SB_WEBOS
+  card_opts();
+#endif
 }
 /* a switch per addon: on or off on this TV only */
 static int addon_opts(void) {
@@ -1535,7 +1635,6 @@ static void prio_refresh(void) {
 static const char *ord_key_of(int mode) {
   return mode == ORD_ADDONS ? "autoAddonOrder" : mode == ORD_HOME ? ordPg->order : "autoBestOrder";
 }
-static void close_pick(void);
 static void play_layout(void);
 static int rank_custom(void) {
   return !strcmp(store_get("autoBestRank", "picture"), "custom");
@@ -2475,17 +2574,11 @@ static void build(void) {
     set_s(&lookS[nlook++], "browseFilters", "Browse filters", "Automatic shows filters on browsing pages only", FILTERS,
           3, "auto");
   }
-#if SB_WATCH_NEXT
+#if SB_WATCH_NEXT && !SB_WEBOS /* (there it is a page of its own: card_opts) */
   if (plat_watch_next_ok())
-    set_s(
-        &lookS[nlook++], "watchNextRow", "Continue Watching on the TV's home screen",
-#if SB_WEBOS
-        "Your titles and next episodes as cards, for LG's Home or a launcher such as Glasshouse. Anyone at the TV can "
-        "see them. Not shown while a profile or a PIN is asked for",
-#else
-        "What you are watching, in the launcher's own row. Not shown while a profile or a PIN is asked for",
-#endif
-        OO, 2, "false");
+    set_s(&lookS[nlook++], "watchNextRow", "Continue Watching on the TV's home screen",
+          "What you are watching, in the launcher's own row. Not shown while a profile or a PIN is asked for", OO, 2,
+          "false");
 #endif
 #if SB_SHORTCUTS
   if (form_touch())
@@ -2561,6 +2654,9 @@ static void build(void) {
   }
   ROWS_PAGES(p) rows_opts(p);
   search_opts();
+#if SB_WEBOS
+  card_opts();
+#endif
   int nl = lang_opts(), nk = keys_opts(), na = addon_opts(), nr = recs_opts();
   set_act(&acctS[0], "__logout", "Log out", S.acct);
   acctS[0].raw = 1;
@@ -2582,6 +2678,10 @@ static void build(void) {
       rowsPg[ROWS_HOME].n, 0 },
     { "Screens", "Catalogue rows", "g_stack", "Choose the addons, their catalogues and the order", NULL, catalogueS,
       rowsPg[ROWS_CATALOGUE].n, 0 },
+#if SB_WEBOS
+    { "Screens", "TV's home screen", "ph_live", "Titles as cards on LG's Home or in a launcher", NULL, cardS, ncards,
+      0 },
+#endif
     { "Screens", "Search", "ph_search", "Where the results come from, and their language", NULL, searchS, nsearch, 0 },
     { "Screens", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
     { "Account and system", "Account", "set_acct", "Stremio or Nuvio, and your profiles", NULL, profS, nprof, 0 },
@@ -2617,7 +2717,7 @@ static const char *cur_val(const Setting *o) {
   const RowsPage *rp = rows_addon_row(o);
   if (rp)
     return sb_home_addon(rp->at);
-  if (rows_order_row(o) || rows_ticks_row(o) || is_from_ticks(o))
+  if (rows_order_row(o) || rows_ticks_row(o) || is_own_ticks(o))
     return "";
   if (!strcmp(o->k, "autoAddonOrder"))
     return ""; /* (its words are val_text's, made again with prioGen; the stored list is long to compare every frame) */
@@ -2657,11 +2757,17 @@ static const char *val_text(const Setting *o, char *buf, size_t cap) {
     snprintf(buf, cap, "%d", rp->ordN);
     return buf;
   }
-  if ((rp = rows_ticks_row(o)) || is_from_ticks(o)) {
+  if ((rp = rows_ticks_row(o)) || is_own_ticks(o)) {
     char a[12], b[12];
     int all = nsearchFrom, on = 0;
     if (rp)
       on = rows_shown_of(rp, o->k + strlen(rp->ticks), &all);
+#if SB_WEBOS
+    else if (is_card_ticks(o)) {
+      on = cards_ticked();
+      all = ncardRows;
+    }
+#endif
     else
       for (int i = 0; i < nsearchFrom; i++)
         on += from_ticked(i);
@@ -3369,6 +3475,10 @@ static int keep_ds(const Setting *o) {
     return 1;
   if (o >= searchS && o < searchS + nsearch)
     return 1;
+#if SB_WEBOS
+  if (o >= cardS && o < cardS + ncards) /* (who can see them, and which cards play) */
+    return 1;
+#endif
   return (o >= supS && o < supS + sizeof supS / sizeof *supS) || (o >= homeS && o < homeS + rowsPg[ROWS_HOME].n) ||
          (o >= catalogueS && o < catalogueS + rowsPg[ROWS_CATALOGUE].n) || !strcmp(o->k, "autoBest") ||
          !strcmp(o->k, "autoBestMode") || !strcmp(o->k, "autoBestWait") || !strcmp(o->k, "__bestLang") ||
@@ -3892,7 +4002,7 @@ static const Setting *pick_setting(void) {
     return &tvPicker;
   if (ordMode)
     return &orderPicker;
-  if ((rows_ticks_row(&cats[S.cat].opts[S.idx]) || is_from_ticks(&cats[S.cat].opts[S.idx])) && tickPicker.nopts)
+  if ((rows_ticks_row(&cats[S.cat].opts[S.idx]) || is_own_ticks(&cats[S.cat].opts[S.idx])) && tickPicker.nopts)
     return &tickPicker;
   const Setting *o = &cats[S.cat].opts[S.idx];
   if (is_font_row(o) && fontPicker.nopts)
@@ -4188,6 +4298,10 @@ static void open_pick(void) {
     tick_fill(o);
   if (is_from_ticks(o))
     from_fill(o);
+#if SB_WEBOS
+  if (is_card_ticks(o))
+    card_fill(o);
+#endif
   languagePicker.nopts = 0;
   languageAll = 0;
   languageQuery[0] = 0;
@@ -4299,6 +4413,10 @@ static int key(int k) {
       if (o == &tickPicker) { /* ticks: the page stays */
         if (is_from_ticks(&cats[S.cat].opts[S.idx]))
           from_toggle(S.pick);
+#if SB_WEBOS
+        else if (is_card_ticks(&cats[S.cat].opts[S.idx]))
+          card_toggle(S.pick);
+#endif
         else
           tick_toggle(S.pick);
         return 1;
@@ -4410,7 +4528,7 @@ static int key(int k) {
     return 1;
   } else if ((k == K_LEFT || k == K_RIGHT) && op &&
              (!strcmp(op->k, "autoBestOrder") || !strcmp(op->k, "autoAddonOrder") || rows_order_row(op) ||
-              is_ticks(op) || rows_ticks_row(op) || is_from_ticks(op))) {
+              is_ticks(op) || rows_ticks_row(op) || is_own_ticks(op))) {
     if (k == K_RIGHT)
       open_pick();
     else
@@ -4753,6 +4871,18 @@ static void tick(float dt) {
         close_pick();
     }
   }
+#if SB_WEBOS
+  static unsigned cardSeen;
+  if (S.cat < ncat && cats[S.cat].opts == cardS && cardSeen != store_serial()) { /* (the same for its Home rows) */
+    cardSeen = store_serial();
+    static HomeRow now[HOME_ORD_MAX];
+    int n = watchnext_catalogues(now, HOME_ORD_MAX);
+    if (n != ncardRows || memcmp(now, cardRows, (size_t)n * sizeof *now)) {
+      card_opts();
+      S.dirty = 1;
+    }
+  }
+#endif
   if (ordMode && (ord_stale() || S.idx >= cats[S.cat].n || strcmp(cats[S.cat].opts[S.idx].k, ord_key_of(ordMode)))) {
     ord_drop(); /* its row went (the ranking is no longer Custom) or its addons changed: save a lifted row, close */
     ordMode = 0;

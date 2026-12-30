@@ -33,6 +33,9 @@
 #include "ui/qrcard.h"
 #include "ui/tedit.h"
 #include "core/recs.h"
+#if SB_WATCH_NEXT
+#include "core/watchnext.h"
+#endif
 #include "core/anilist.h"
 #include "core/anime_addon.h"
 #include "core/sync.h"
@@ -2010,6 +2013,14 @@ void app_link_tick(void) {
   t[n] = 0;
   ok = ok && parts >= 1 && t[n - 1] != '/' && (!*p || *p == '?' || *p == '#'); /* (a type and an id, nothing cut off) */
   fprintf(stderr, "[link] %s\n", ok ? "opening title" : "ignored invalid link");
+#if SB_WATCH_NEXT && SB_WEBOS
+  if (ok && !strcmp(u + strcspn(u, "?"), "?play")) { /* a card of what is being watched, for the TV's home screen */
+    char type[24], *id = t + strlen("stremio:///detail/"), *end = strchr(id, '/');
+    snprintf(type, sizeof type, "%.*s", (int)(end - id), id);
+    if (parts == 1 && watchnext_play(type, end + 1))
+      return;
+  }
+#endif
   if (ok)
     app_open_external(t, "");
 }

@@ -200,7 +200,7 @@ int plat_sysvol_set(int pct); /* returns 1 done, 0 unsupported, -2 fixed-volume 
 #if SB_WATCH_NEXT
 /* the launcher's row (core/watchnext.c). list: a title a line, its fields apart by tabs: id, link, title, picture, when
    it was last watched, then numbers: 1 a film, 1 its next episode, 1 a wide picture, season, episode, place and length
-   in ms */
+   in ms; on webOS also the name of the row it is of, last */
 int plat_watch_next_ok(void); /* this device's launcher has such a row */
 void plat_watch_next(const char *list);
 #if SB_WEBOS

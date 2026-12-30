@@ -59,10 +59,10 @@ char *plat_luna_call(const char *uri, const char *payload, int ms) {
   return strdup(root ? "{\"returnValue\":true,\"stdoutString\":\"{\\\"returnValue\\\":true}\\n\"}" : "{\"returnValue\":true}");
 }
 static const char LIST[] =
-    "tt1\torigin://detail/movie/tt1\tL'Astronauta \"uno\"\thttps://image.tmdb.org/a.jpg\t\t1\t0\t1\t0\t0\t10\t100\n"
-    "tt2\torigin://detail/series/tt2\tSerie\t\t\t0\t1\t0\t1\t2\t0\t0\n"
+    "tt1\torigin://detail/movie/tt1\tL'Astronauta \"uno\"\thttps://image.tmdb.org/a.jpg\t\t1\t0\t1\t0\t0\t10\t100\tContinue Watching\n"
+    "tt2\torigin://detail/series/tt2\tSerie\t\t\t0\t1\t0\t1\t2\t0\t0\tNext episodes\n"
     "broken line\n"
-    "k:3\torigin://detail/series/k:3\tAnime\thttps://x/p.jpg\t\t0\t0\t0\t0\t17\t0\t0\n";
+    "k:3\torigin://detail/series/k:3\tAnime\thttps://x/p.jpg\t\t0\t0\t0\t0\t17\t0\t0\tPopular \xc2\xb7 Series\n";
 static void give(const char *l) {
   plat_watch_next(l);
   plat_watch_next_finish(5000);
@@ -77,7 +77,7 @@ static void fresh(int t) {
 }
 int main(void) {
   int n;
-  char *j = homecards_json(LIST, "io.test.app", "Continue Watching", "Next episodes", &n);
+  char *j = homecards_json(LIST, "io.test.app", &n);
   assert(n == 3);
   cJSON *o = cJSON_Parse(j), *a = cJSON_GetObjectItem(o, "contents"), *c = cJSON_GetArrayItem(a, 1);
   assert(!strcmp(cJSON_GetObjectItem(o, "launchPointId")->valuestring, "io.test.app_default"));
@@ -90,28 +90,49 @@ int main(void) {
   assert(!strcmp(cJSON_GetObjectItem(c, "titleText")->valuestring, "Serie · S1 E2"));
   assert(!strcmp(cJSON_GetObjectItem(c, "category")->valuestring, "Next episodes") && !cJSON_GetObjectItem(c, "image"));
   assert(!strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(a, 3), "titleText")->valuestring, "Anime · E17"));
+  assert(!strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(a, 3), "category")->valuestring, "Popular · Series"));
   cJSON_Delete(o);
-  assert(!homecards_json("", "a", "w", "n", &n) && !n);
+  assert(!homecards_json("", "a", &n) && !n);
 
-  /* the order: six of each, then the rest; every title once */
-  unsigned char up[20];
-  int ord[20], seen[20] = { 0 };
-  for (int i = 0; i < 20; i++)
-    up[i] = i >= 9; /* nine begun, eleven next */
-  homecards_order(up, 20, ord);
-  for (int i = 0; i < 20; i++)
-    seen[ord[i]]++;
-  for (int i = 0; i < 20; i++)
-    assert(seen[i] == 1);
-  assert(ord[0] == 0 && ord[5] == 5 && ord[6] == 9 && ord[11] == 14 && ord[12] == 6 && ord[15] == 15);
-  memset(up, 1, sizeof up);
-  homecards_order(up, 20, ord);
-  assert(ord[0] == 0 && ord[19] == 19);
+  /* the room shared among the rows: evenly, and what a short row leaves goes to the others */
+#define SHARE(room, ...)                                                                                               \
+  (memcpy(have, (int[]){ __VA_ARGS__ }, sizeof((int[]){ __VA_ARGS__ })),                                               \
+   homecards_share(have, sizeof((int[]){ __VA_ARGS__ }) / sizeof(int), room, take))
+#define IS(...) (!memcmp(take, (int[]){ __VA_ARGS__ }, sizeof((int[]){ __VA_ARGS__ })))
+  int have[10], take[10];
+  SHARE(12, 16, 16);
+  assert(IS(6, 6));
+  SHARE(16, 16, 16);
+  assert(IS(8, 8));
+  SHARE(12, 16, 16, 16);
+  assert(IS(4, 4, 4));
+  SHARE(12, 16, 16, 16, 16);
+  assert(IS(3, 3, 3, 3));
+  SHARE(12, 2, 16, 0, 16);
+  assert(IS(2, 5, 0, 5));
+  SHARE(12, 3, 1);
+  assert(IS(3, 1));
+  SHARE(12, 0, 0);
+  assert(IS(0, 0));
+  SHARE(12, 16);
+  assert(IS(12));
+
+  /* the catalogues chosen */
+  char v[40];
+  assert(homecards_with("", "0a1b2c3d", 1, v, sizeof v) && !strcmp(v, "0a1b2c3d"));
+  assert(homecards_with("0a1b2c3d", "11111111", 1, v, sizeof v) && !strcmp(v, "0a1b2c3d,11111111"));
+  assert(homecards_has(v, "11111111") && homecards_has(v, "0a1b2c3d") && !homecards_has(v, "1111") && !homecards_has(v, ""));
+  assert(homecards_with("a,b,c", "b", 0, v, sizeof v) && !strcmp(v, "a,c"));
+  assert(homecards_with("a,b,c", "b", 1, v, sizeof v) && !strcmp(v, "a,c,b")); /* (once) */
+  assert(homecards_with("b", "b", 0, v, sizeof v) && !*v);
+  char tight[8];
+  assert(!homecards_with("aaa,bbb", "ccc", 1, tight, sizeof tight));
 
   /* links */
   char t[400];
   assert(homecards_target("{\"contentTarget\":\"origin://detail/movie/tt1\"}", t, sizeof t) && !strcmp(t, "origin://detail/movie/tt1"));
   assert(homecards_target("{\"message\":\"relaunch\",\"parameters\":{\"contentTarget\":\"stremio:///detail/movie/tt2\"}}", t, sizeof t));
+  assert(homecards_target("{\"contentTarget\":\"origin://detail/movie/tt1?play\"}", t, sizeof t) && !strcmp(t, "origin://detail/movie/tt1?play"));
   assert(!homecards_target("{\"contentTarget\":\"https://example.com/\"}", t, sizeof t));
   assert(!homecards_target("{\"contentTarget\":5}", t, sizeof t));
   assert(!homecards_target("{\"contentTarget\":", t, sizeof t) && !homecards_target(NULL, t, sizeof t));
@@ -135,7 +156,7 @@ int main(void) {
   takes = 0;
   give(LIST); /* refused everywhere: said to be untold, and not tried at each change */
   assert(!strcmp(last, j) && calls == 4 && !plat_watch_next_told());
-  give("tt9\torigin://detail/movie/tt9\tX\t\t\t1\t0\t0\t0\t0\t0\t0\n");
+  give("tt9\torigin://detail/movie/tt9\tX\t\t\t1\t0\t0\t0\t0\t0\t0\tMy List\n");
   assert(calls == 4);
   give("");
   assert(!plat_watch_next_told());
