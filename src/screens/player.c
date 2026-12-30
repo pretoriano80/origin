@@ -62,6 +62,7 @@
 #include "core/audiolang.h"
 #include "core/trackmem.h"
 #include "core/best.h"
+#include "core/dv7.h"
 #include "core/trailer.h"
 #include "core/tmdb.h"
 #include "core/parental.h"
@@ -644,6 +645,7 @@ static struct {
     int nOriginal;
     VidTrack original[AUDIO_MAX]; /* platform inventory when Matroska metadata is unavailable */
     int dv, copyA, dvTried, dvSeen; /* dv: the Dolby Vision profile sent through the local stream (7 or 5), else 0 */
+    double dv7At; /* since when the original profile 7 picture has played (dv7_judge) */
     int dvOut; /* the profile the local stream signals (0 none) */
     double dvAt;
     int fellBack; /* the sound couldn't be converted: the original stream plays the TV's own way, no conversion again */
@@ -3412,21 +3414,26 @@ static int audio_convert(int ord, int copy, int dv, const char *why) {
     pic = ", Dolby Vision 5";
   fprintf(stderr, "[dts] audio track %d %s (%s%s) at %.0f s\n", ord, copy ? "copied" : "converted", why, pic,
           P.dts.convAt);
+  if (dv == 7 && !copy && best_learned("dv7Native") == 1)
+    fprintf(stderr, "[dv] this TV plays profile 7 itself, but the sound's conversion drops the enhancement layer\n");
   if (!copy)
     toast(T("Converting the sound for this TV…"), 4000, NULL);
   refresh_tray(3);
   return 1;
 }
-/* ---- Dolby Vision profile 7 (Blu-ray remuxes: a base layer, an enhancement layer and the RPU in one track). A TV
-   with Dolby Vision shows such a file as HDR10 only; converted here to single-layer profile 8.1 (the enhancement
-   layer dropped, each RPU rewritten, the base layer as it is) it shows as Dolby Vision, through the same pipeline from
-   local HLS, with the audio track copied (converted when this TV can't decode it). Only for an http file whose head
-   says profile 7, on a TV with Dolby Vision, with the setting on, and unless this TV has shown that HEVC from local
-   HLS fails or that the converted picture still shows as HDR10. Anything that fails plays the file as before.
-   A profile 5 picture (web copies, no enhancement layer) goes the same way with its RPU as it is: it has no HDR10
-   base layer to fall back on, so a TV that doesn't read Dolby Vision from Matroska shows it as a plain picture with
-   wrong colours (washed out, green). Profile 5 has a lesson of its own, "dv5Hls": what the TV did with a profile 7
-   picture says nothing about it, and the other way round. dv7_wanted gives the profile to send (7, 5) or 0 ---- */
+/* ---- Dolby Vision profile 7 (Blu-ray remuxes: a base layer, an enhancement layer and the RPU in one track). Most TVs
+   with Dolby Vision show such a file as HDR10 only (dv7_native_failed finds out); converted here to single-layer
+   profile 8.1 (the enhancement layer dropped, each RPU rewritten, the base layer as it is) it shows as Dolby Vision,
+   through the same pipeline from local HLS, with the audio track copied (converted when this TV can't decode it). Only
+   for an http file whose head says profile 7, on a TV with Dolby Vision, with the setting on, and unless this TV has
+   shown that HEVC from local HLS fails or that the converted picture still shows as HDR10. Anything that fails plays
+   the file as before. A profile 5 picture (web copies, no enhancement layer) goes the same way with its RPU as it is:
+   it has no HDR10 base layer to fall back on, so a TV that doesn't read Dolby Vision from Matroska shows it as a plain
+   picture with wrong colours (washed out, green). Profile 5 has a lesson of its own, "dv5Hls": what the TV did with a
+   profile 7 picture says nothing about it, and the other way round. dv7_wanted gives the profile to send (7, 5) or 0
+   ---- */
+/* (webOS says what it shows; SB_VID_HDR: the desktop build's stand-in, for the tests) */
+#define DV7_ASKS_TV (SB_WEBOS || getenv("SB_VID_HDR"))
 static const char *dv_lesson(int profile) {
   return profile == 5 ? "dv5Hls" : "dv81Hls";
 }
@@ -3460,9 +3467,30 @@ static int dv7_wanted(void) {
   }
   return best_learned(dv_lesson(p)) == 0 ? 0 : p;
 }
+/* A profile 7 picture plays as it is first: some TVs show it in Dolby Vision themselves, with its enhancement layer (a
+   rooted LG with DTS Enabler), which converting would drop. 1: converted (the TV showed one as something else, now or
+   before: "dv7Native"), 0: left as it is, or not known yet (asked again at the next tick). Looked at in every film, so
+   a TV that no longer does it goes back to converting. Only where the TV says what it shows; elsewhere converted at
+   once */
+static int dv7_native_failed(void) {
+  if (!DV7_ASKS_TV || best_learned("dv7Native") == 0)
+    return 1;
+  char h[32] = "";
+  int shown = native_shows_dv(), playing = !P.dts.conv && video_state() == VID_PLAYING && video_live();
+  int v = dv7_judge(playing, shown, now_(), &P.dts.dv7At);
+  if (v == DV7_WAIT)
+    return 0;
+  video_hdr(h, sizeof h);
+  fprintf(stderr, "[dv] the TV shows the original profile 7 picture as %s: %s\n", h[0] ? h : "(it doesn't say)",
+          v == DV7_KEEP ? "left as it is" : "converted from here on");
+  best_learn("dv7Native", v == DV7_KEEP);
+  if (v == DV7_KEEP)
+    P.dts.dvTried = 1; /* (settled for this film) */
+  return v == DV7_CONVERT;
+}
 static int dv7_convert(const AudioTracks *a, int ord, const char *why) {
   int dv = P.dts.dvTried ? 0 : dv7_wanted();
-  if (!dv)
+  if (!dv || (dv == 7 && !dv7_native_failed()))
     return 0;
   P.dts.dvTried = 1;
   int kind = aud_kind(a->file[ord].codec);
@@ -3475,7 +3503,8 @@ static int dv7_defer_wanted(void) {
   if (P.isTrailer || P.isHls || strncmp(P.url, "http", 4) || !hls_conv_available())
     return 0;
   /* (the profile isn't known yet: waiting pays when either profile could start converted) */
-  int p7 = strcmp(store_get("dv7Convert", "true"), "false") && !best_dv_prefer() && best_learned("dv81Hls") != 0;
+  int p7 = strcmp(store_get("dv7Convert", "true"), "false") && !best_dv_prefer() && best_learned("dv81Hls") != 0 &&
+           (!DV7_ASKS_TV || best_learned("dv7Native") == 0); /* (else the original is played first) */
   int p5 = !strcmp(store_get("dv5Convert", "false"), "true") && best_learned("dv5Hls") != 0;
   if (best_learned("hlsHevcOk") == 0 || (!p7 && !p5))
     return 0;
@@ -7515,7 +7544,8 @@ static void dts_defer_tick(void) {
 static int r81_start(void) {
   char vc[32] = "";
   if (!mkv || !mkv_listed(mkv) || !hls_conv_available() || P.dts.conv || P.dts.fellBack ||
-      !mkv_video_codec(mkv, vc, sizeof vc) || (!strstr(vc, "AVC") && !strstr(vc, "HEVC")) || dv7_wanted())
+      !mkv_video_codec(mkv, vc, sizeof vc) || (!strstr(vc, "AVC") && !strstr(vc, "HEVC")) ||
+      (dv7_wanted() && best_learned("dv7Native") != 1))
     return 0;
   AudioTracks a;
   audio_read(&a);

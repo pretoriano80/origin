@@ -2421,9 +2421,13 @@ static void build(void) {
   autoBase[AB_ADDONS].sub = 1;
   rankSig[0] = 0;
   set_s(&playBase[7], "dv7Convert", "Dolby Vision for Blu-ray copies",
+#if SB_WEBOS
+        "Shown in Dolby Vision, not HDR10: converted on this TV, unless the TV does it by itself",
+#else
         FORM_SAYS("Their picture is converted on this TV so it shows in Dolby Vision, not HDR10",
                   "Their picture is converted on this computer so it shows in Dolby Vision, not HDR10",
                   "Their picture is converted on this device so it shows in Dolby Vision, not HDR10"),
+#endif
         OO, 2, "true");
   set_s(&playBase[11], "dv5Convert", "Dolby Vision for profile 5",
         FORM_SAYS("Try remuxing when the TV does not report HDR", "Try remuxing when the screen does not report HDR",
@@ -3371,6 +3375,8 @@ static void set_val(Setting *o, const char *v, int dir) {
   S.dirty = 1;
   if (!strcmp(o->k, "torboxDelete"))
     torbox_option_changed();
+  if (!strcmp(o->k, "dv7Convert"))
+    best_forget("dv7Native"); /* (switched off and on: the TV is asked again, as after installing DTS Enabler) */
   if (!strcmp(o->k, "wetrakrAutoImport"))
     wetrakr_import_auto_changed();
   tabs_changed(o->k);

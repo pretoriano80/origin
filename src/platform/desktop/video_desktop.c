@@ -147,10 +147,11 @@ float video_frame_rate(void) {
 double video_fps(void) {
   return 0;
 }
+/* SB_VID_HDR="DolbyVision": what the TV says it shows (the original file; a local stream says nothing) */
 int video_hdr(char *out, int cap) {
-  if (cap > 0)
-    out[0] = 0;
-  return 0;
+  const char *e = getenv("SB_VID_HDR");
+  snprintf(out, (size_t)cap, "%s", e && live ? e : "");
+  return out[0] != 0;
 }
 /* SB_VID_AUDIO="dts:eng:6,ac3:fre:6": the file's audio tracks (codec:language:channels); SB_VID_NODTS=1: DTS and TrueHD
    tracks answer as the TV's error 200 does (picture on, no sound) */

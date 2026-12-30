@@ -1967,8 +1967,8 @@ const TvCaps *best_caps(void) {
   }
   return capsKnown > 0 ? &caps : NULL;
 }
-/* the learned flags sit beside the asked ones in tvCaps2 ("dtsLearned", "hlsHevcOk", "dv81Hls", "dv5Hls"): kept when
- * the caps are asked again */
+/* the learned flags sit beside the asked ones in tvCaps2 ("dtsLearned", "hlsHevcOk", "dv81Hls", "dv5Hls", "dv7Native"):
+ * kept when the caps are asked again */
 static const char *learned_key(const char *what) {
   return !strcmp(what, "dts") ? "dtsLearned" : what;
 }
@@ -2025,6 +2025,20 @@ void best_learn(const char *what, int yes) {
   if (!strcmp(what, "dts") && capsKnown > 0)
     caps.dts = yes != 0;
   fprintf(stderr, "[best] learned: %s %s\n", what, yes ? "yes" : "no");
+}
+/* what playback learned is found out again at the next film */
+void best_forget(const char *what) {
+  const cJSON *o = store_node("tvCaps2");
+  if (!cJSON_GetObjectItemCaseSensitive(o, learned_key(what)))
+    return;
+  cJSON *n = cJSON_Duplicate(o, 1);
+  if (!n)
+    return;
+  char k[48];
+  at_key(what, k, sizeof k);
+  cJSON_DeleteItemFromObjectCaseSensitive(n, learned_key(what));
+  cJSON_DeleteItemFromObjectCaseSensitive(n, k);
+  store_set_node("tvCaps2", n);
 }
 /* a luna answer read the web's way: anything set and not false counts */
 static int truthy(const cJSON *v) {
@@ -2160,7 +2174,7 @@ static void caps_landed(const TvCaps *c, int sure, int dtsCfg) {
     if (dtsCfg >= 0)
       cJSON_AddBoolToObject(n, "dtsCfg", dtsCfg);
     /* what playback taught stays */
-    static const char *const KEEP[] = { "dtsLearned", "hlsHevcOk", "dv81Hls", "dv5Hls" };
+    static const char *const KEEP[] = { "dtsLearned", "hlsHevcOk", "dv81Hls", "dv5Hls", "dv7Native" };
     for (size_t i = 0; i < sizeof KEEP / sizeof KEEP[0]; i++) {
       int v = best_learned(KEEP[i]); /* (an expired "no" is dropped) */
       if (v >= 0)

@@ -133,6 +133,7 @@
  "Series you started stay in Continue Watching with their next episode, for as long as you choose": "Начатые сериалы остаются в разделе «Продолжить просмотр» со следующей серией столько, сколько вы выберете",
  "Settings saved on the USB drive": "Настройки сохранены на USB-накопителе",
  "Share of the available storage: {n}%. At least 150 MB stays free.": "Доля доступной памяти: {n}%. Свободными остаются не менее 150 МБ.",
+ "Shown in Dolby Vision, not HDR10: converted on this TV, unless the TV does it by itself": "В Dolby Vision, а не в HDR10: преобразуются на этом телевизоре, если он не умеет этого сам",
  "Space for the Debrid/TorBox cache": "Место для кэша Debrid/TorBox",
  "Subtitles only if needed": "Субтитры только при необходимости",
  "Sync WeTrakr now": "Синхронизировать WeTrakr сейчас",
