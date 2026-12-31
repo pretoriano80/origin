@@ -28,7 +28,7 @@ Origin holds one WeTrakr account at a time, for the whole device. Every account 
 What changes here goes out shortly after. Origin asks WeTrakr for news every 15 minutes, and for the lists every 30. **Settings > Keys > Sync WeTrakr now** does it at once, and lays the whole watched history over the library again (else once a week). What could not be sent is kept on the device and sent later. What WeTrakr refuses for good, mostly episodes it does not have, stays marked here only, and a message says so.
 
 ### Watched in another app
-What you watch on your phone or computer, in Stremio's or Nuvio's own app, comes to Origin with the account in use. Origin then reads WeTrakr's history again and, about a minute later, sends what WeTrakr still does not have, with the day it was watched. Your other account gets it from WeTrakr the next time you use it in Origin.
+What you watch on your phone or computer, in Stremio's or Nuvio's own app, comes to Origin with the account in use. Origin then reads WeTrakr's history again and, about a minute later, sends what WeTrakr still does not have, with the day it was watched. Your other account gets it from WeTrakr the next time you use it in Origin. That includes a series Origin had not seen before.
 
 - Only the account in use is read. What you watch on the other one goes out once you switch to it.
 - A play you took back at WeTrakr is not sent again because an account still has the old mark. Watching the film again after that is. For an episode of a Stremio account Origin cannot tell the two apart, as Stremio keeps one day for the whole series, so it is not sent.
@@ -81,11 +81,28 @@ Hold OK on a film or a series:
 
 ## Numbers that differ
 - **WeTrakr shows fewer than In progress:** its Next to Watch lists have only series with an episode that is out. In progress also has films, and series you are part of the way through.
+- **An episode is watched at WeTrakr and not yet here:** WeTrakr counts from 90%, Origin from 95% or when you go on to the next episode. Leave between the two and the mark comes back from WeTrakr with the next check, within about 15 minutes while Origin is open. Continue Watching can still offer the last minutes of it.
+- **A series has more episodes on one side:** the two number some series differently, for example a finale in one part or in two. WeTrakr can't take an episode it does not have, so that one stays marked here only.
 - **My List shows "…":** Origin is still looking up some series. It changes to the number once it has them all.
 
-If a title stays wrong, turn on **Settings > About > Debug logs**, choose Sync WeTrakr now, and look for the lines that start with `[wetrakr]` and `[lib]`.
+If a title stays wrong, turn on **Settings > About > Debug logs**, choose Sync WeTrakr now, and look at the log.
 
-After you switch account, and once that one has synced, `[wetrakr-lists]` names the titles that only one of the two accounts has saved or begun, and why.
+### In the log
+
+With **Debug logs** on:
+
+| Line | What it tells |
+|---|---|
+| `[wetrakr]` | What you play, as it was told to WeTrakr, and what WeTrakr answered |
+| `[wetrakr-sync]`, `[wetrakr-tracking]` | Planning, Dropped and the titles you are in the middle of: what was read, added and taken out |
+| `[wetrakr-progress]` | Places taken over from WeTrakr, and sent to it |
+| `[wetrakr-history]` | The watched history: what was read and laid over the library. `gave no id to find it by` names a series WeTrakr has under no id that Origin knows, so its episodes can't be marked here |
+| `[wetrakr-outbox]` | Changes that wait to be sent, and those WeTrakr took or refused |
+| `[wetrakr-tell]` | What was sent, or taken back, because of another app |
+| `[wetrakr-untold]` | What this account has and WeTrakr does not |
+| `[wetrakr-lists]` | After you switch account, once that one has synced: the titles that only one of the two accounts has saved or begun, and why |
+| `[wetrakr-import]` | What the import added |
+| `[lib]` | Each series in In progress, with the reason it is there |
 
 ## For developers
 `src/core/wetrakr.c` has the account, the requests and the timing; `src/core/wetrakr_lib.c` the library's side; `src/screens/playerwt.h` the player's. `wetrakr_history_*.c` read and keep the watched history, and `wetrakr_outbox*.c` what waits to be sent. The tests are `tests/wetrakr_*`.

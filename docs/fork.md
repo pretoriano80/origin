@@ -2,10 +2,11 @@
 
 This is a fork of [Origin](https://github.com/betterstremio/origin), kept on top of its releases. This page lists what is different here, and where each setting is. Everything else works as the [README](../README.md) says.
 
-Three things to know first:
+Four things to know first:
 
 - **There are no releases and no update checks.** You build the app yourself ([Building](building.md)) and install a new version the way you installed this one. Settings > About has no update rows, and the app never asks for upstream's version.
 - **The keys are yours.** Your private keys file decides which services a build has: Nuvio, WeTrakr, TMDB, Trakt.
+- **Version 4.1.3 is built on upstream's 3.3.18.** [Versions](#versions) says what each one brought. The fork counts its own versions, so its number says nothing about upstream's.
 - **Tested on:** an LG webOS TV. The other platforms share most of this code, but these changes have not been tried on them.
 
 ## WeTrakr
@@ -17,7 +18,8 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
 - **The library syncs change by change.** The whole list is no longer replaced at each push. A removal that failed is sent again instead of bringing the title back, and a push that failed is tried again after 1, 2, 4 and 8 minutes, then every 15.
 - **Unwatched stays unwatched.** Only the places you stopped at on this TV are sent. Another device's old ones are no longer sent back, which made Nuvio mark a finished title as watched again.
 - **What you watch in Stremio's or Nuvio's own app reaches WeTrakr too**, through the account in use, with the day it was watched, and from there your other account. A play you took back at WeTrakr is not sent again. A title you save there goes to Planning. A mark you take back there, or a title you remove from My List, is taken back at WeTrakr too, a few at a time.
-- **A list that came down incomplete takes nothing away.** Nuvio sends long lists in parts, and when many entries share a date a server may repeat some and leave out others. Origin sees the repeated ones, un-marks and removes nothing from that answer, and asks again after a minute.
+- **A list that came down incomplete takes nothing away.** Nuvio sends long lists in parts, and when many entries share a date a server may repeat some and leave out others. Origin sees the repeated ones, un-marks and removes nothing from that answer, and asks again after a minute, then less often.
+- **How long a list can be:** up to 6,000 saved titles and about 10,800 watched marks are read. Of a longer list Origin sends no changes and takes none away, as it can't see all of it.
 - **Watched episodes keep their day.** They are sent with the day WeTrakr has them watched, or the day they first aired where WeTrakr only says "unknown date", or else the day you last watched the series, instead of the time of the sync. Episodes sent before with that time are put right once. A day you add in WeTrakr later replaces the day it aired.
 - **Signing out ends the TV's session only.** Your phone and the web stay signed in.
 - **A saved title keeps more**: its description, genres, rating, year and the addon it was found in.
@@ -57,6 +59,8 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
 - **Settings > Preferences > Secondary Audio Language** and **Second subtitle language** are used when a film has nothing in the first ones. Romanian is in the short language list.
 - **Settings > Subtitles > Subtitles only if needed** (off by default): no subtitles come on by themselves when the audio that plays is in your Preferred Audio Language. Audio in the secondary language still gets them, and forced subtitles work as before.
 - **Resuming a title after a while** asks its addon for a fresh link to the same file when the saved one is over 6 hours old. Without an answer in 10 seconds the saved link is used; if the file is gone, another source is picked.
+- **A film the debrid service is still preparing** often plays a short clip in its place. Origin says so and asks for the film again after 8, 15 and 25 seconds; Back closes. If it is still a clip, the list of sources opens.
+- **When something counts as watched:** past 95%, at its end, or when you go on to the next episode, wherever you are in this one. Leaving with Back before 95% keeps your place instead. WeTrakr counts from 90%: see [WeTrakr](wetrakr.md#numbers-that-differ).
 - **"Link expired" clips:** when a link picked by the app plays something far shorter than the title, Origin looks for a fresh link or another source. Such a clip is never saved as your place or as watched, nor kept in the USB cache when the addon gives the file's size.
 - **Dolby Vision profile 7 (Blu-ray remuxes, FEL and MEL) on webOS:** the film's own picture is played first. A TV that shows it in Dolby Vision itself, such as a rooted LG with DTS Enabler, keeps it, with the enhancement layer. On any other TV the picture is converted to profile 8.1 after 3 seconds, and from the start in the films after it; the TV is asked again after 14 days, or when Settings > Playback > Dolby Vision for Blu-ray copies is switched off and on. Sound that has to be converted (TrueHD, unless Settings > Audio > TrueHD sound is Off) still takes the picture through the converter, without the enhancement layer.
 - **Settings > Playback > Trailer quality:** Auto starts with the MP4, which is quicker. High starts with the HLS stream, which seeks better. One that shows no picture in 15 seconds gives way to the MP4.
@@ -78,7 +82,7 @@ On webOS the app also writes less to the TV's own storage.
 
 - Not in the file, as anyone can read the drive: sign-ins, keys, addresses, PINs, addons, the library and playlists. Sign in first, then restore.
 - Restoring makes the settings as they were: one that was never changed goes back to its usual value. The choices for other USB drives stay.
-- On webOS the drive needs the same preparation as for the cache, below.
+- On webOS an EXT4 drive needs the switch described [below](#debrid-and-torbox-films-read-ahead-and-kept-on-a-usb-drive-webos).
 
 ### Debrid and TorBox films: read ahead, and kept on a USB drive (webOS)
 Origin loads the film ahead of the TV's own player, and goes on while the film is paused. The pause screen says how much is ready. When the connection slows down or drops, playback goes on from there.
@@ -127,11 +131,25 @@ Origin works without root in everything else.
 | `[stremio]`, `[lib]` | What Stremio took or refused, with its reason, and how many titles are newer on each side, and the titles Stremio was sent but does not show |
 | `[usb-cache]` | What the expiry check removed and kept, what was cleared, and which cached title a stream is |
 | `[torbox]` | Which download a film played is and how it was found, when it is to be deleted, and why it was kept. Written also with the debug logs off |
+| `[nuvio]` | What was sent to Nuvio, what it refused, and a list that came down incomplete (`rows that came down twice`) |
+| `[wetrakr…]` | What WeTrakr was told and what came from it: see [WeTrakr](wetrakr.md#in-the-log) |
+| `[next]` | Which series are in the Next episodes row, and why the others are not |
+| `[backup]` | Settings saved on a USB drive or put back |
+| `[dv]` | Whether the TV shows Dolby Vision profile 7 itself or gets the converted picture |
 | `[ahead]` | Once a minute: how much of a Debrid film is ready, how fast it comes in, what came from memory, the drive or the network, and each time the player had to wait |
 | `[homecards]`, `[link]` | How many cards the TV's home screen was given, from which rows, by which way and what the TV refused; whether a card picked while Origin runs can be heard; that a card or a link opened a title, or played it |
 | `[resume]`, `[player]` | How old a saved link is, and when a place or a watched mark is saved; why a fresh link was asked for, and a file asked for again after a clip played in its place |
 
 These lines never contain your email address, a key or a PIN.
+
+## Versions
+
+| Version | On upstream's | What it brought |
+|---|---|---|
+| 4.1.0 | 3.3.14, later 3.3.17 | WeTrakr, the Debrid/TorBox cache on USB, storage limits, second audio and subtitle languages, filters for browsing, Nuvio's sign-in with a code and its list of devices, debug logs |
+| 4.1.1 | 3.3.17 | Import from WeTrakr, titles dropped there leave My List, steady numbers in My List |
+| 4.1.2 | 3.3.18 | Reading ahead in memory and on the drive, Delete from TorBox, Next episodes row, cards on the TV's home screen, settings on USB, EXT4 drives as a switch, Dolby Vision profile 7 left to TVs that play it, both of Nuvio's sign-ins, signing in to Stremio again without losing the library |
+| 4.1.3 | 3.3.18 | WeTrakr as a bridge between your accounts: what you watch, save, un-mark or remove in Stremio's or Nuvio's own app reaches the other one. Episodes of new series too, and nothing taken away on an incomplete list |
 
 ## For developers
 - `origin-build`, the folder with the toolchains and your keys, is beside the checkout. An existing `~/origin-build` is used while there is none beside it.

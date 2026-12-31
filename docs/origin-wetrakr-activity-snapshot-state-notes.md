@@ -13,6 +13,10 @@ snapshot in each existing WeTrakr account + Origin account/profile history scope
 - Schema 1/2/3 states remain loadable; their missing snapshot is treated as not yet captured.
 - The bootstrap worker stores the same normalized snapshot used to establish the initial Journal boundary.
 
+- Added later: each marker is stored under its section and name (`episodes.last_tracking_watched_at`). Films, shows and
+  episodes shared the bare name before, came back with the films' stamp, and made every check look like a change. The bare
+  names are still written for older versions, and read when the full ones are missing.
+
 ## Why
 Incremental sync must compare the relevant activity markers, not the raw response:
 `journal_visible_until` advances independently and must not itself trigger a sync.

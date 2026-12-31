@@ -7,7 +7,8 @@ Every request carries your IP address, as any internet request does. Most of Ori
 version and the platform (`StremioOrigin/<version> (<platform>; native)`). Video playback and update downloads can send
 other User-Agents, and a stream request can carry headers that the addon supplied.
 
-**In this fork:** the update check below is never made, WeTrakr can be connected, and a TMDB key can be built in. Those
+**In this fork:** the update check below is never made, WeTrakr and TorBox can be connected, titles can be shown on an LG TV's home
+screen, films and settings can be kept on a USB drive, and a TMDB key can be built in. Those
 parts say so.
 
 ## Without you doing anything
@@ -33,7 +34,8 @@ parts say so.
   and the device's name. It does so at start, about every 15 minutes and when the app comes back to the foreground.
 - **WeTrakr, if you connected it.** Origin asks `api.wetrakr.com` for your lists, history and places, and sends what
   changed here, at start and while it is open (see "WeTrakr" below).
-- **TorBox, if you connected it.** Once a film or an episode you played is watched, Origin asks `api.torbox.app` for your
+- **TorBox, if you connected it.** Once a film or an episode you played is watched, or you remove it from Continue
+  Watching, Origin asks `api.torbox.app` for your
   account's list of downloads, and tells it to delete the one that was played (see "TorBox" below).
 - **Getting screens ready.** Origin can load rows and pictures before you open a tab. Continue Watching can ask matching
   addons, or Cinemeta, for the episode lists of series you watched recently. With the Anime tab on, Origin uses its
@@ -117,12 +119,13 @@ parts say so.
   (see [Watch history](watch-history.md)).
 - **WeTrakr** (Settings > Keys) is off until you approve a code on its site, and only in a build that has a WeTrakr
   client id. WeTrakr then gets what you play (the title's ids and name, the episode, how far you are, and Origin's
-  version), the films and episodes you watched or marked and when, where you stopped, and the saved titles you have not
-  begun. That includes titles watched before you connected, and every account and profile used on this device. **It is
+  version), the films and episodes you watched, marked or un-marked and when, where you stopped, the saved titles you
+  have not begun, and those you remove. That includes what you do in Stremio's or Nuvio's own app with the account in
+  use here, titles watched before you connected, and every account and profile used on this device. **It is
   not paused in Kids mode.** The sign-in is kept on your device, unencrypted, until you disconnect, and so is a copy of
   your WeTrakr history (see [WeTrakr](wetrakr.md)).
 - **TorBox** (Settings > Keys) is off until you approve a code on its site and choose when watched films are deleted.
-  Origin reads the list of your downloads and deletes those you watched. It sends TorBox no titles and nothing about
+  Origin reads the list of your downloads and deletes those you watched or removed from Continue Watching. It sends TorBox no titles and nothing about
   what you watch beyond that. The sign-in, and a list of what you played that is still to be deleted, are kept on your
   device, unencrypted, until you disconnect.
 - **Discord status** is off by default. When you turn on Settings > Playback > "Show what you watch on Discord" on a
@@ -139,6 +142,14 @@ parts say so.
   pictures. A picture that is not on a public picture server is not given, as its address can carry a key of yours.
   Nothing is given while Origin asks for a profile or a PIN when it starts, or in Kids mode. Turning it off, or signing
   out, takes the titles away.
+- **The home screen on an LG TV** is off by default. When you turn on Settings > TV's home screen, Origin gives the TV up
+  to 16 titles from the rows you choose, with their name, episode, picture and the row's name. The TV keeps them, and its
+  Home or any launcher on it can read them and loads the pictures. As on Android TV, a picture that is not on a public
+  picture server is not given. Nothing is given in Kids mode, signed out, or while Origin would ask for a profile or a
+  PIN. Turning it off takes the titles away.
+- **On a USB drive**, only if you choose it: the Debrid/TorBox cache keeps parts of the films you streamed, and "Save the
+  settings on USB" writes your choices in Settings, without sign-ins, keys, addresses, PINs, addons or the library. Neither
+  is encrypted, so anyone with the drive can read them.
 - **The app's icon on an Android phone or tablet**: holding it lists Search, My List and Continue Watching. The list is
   given to the phone's launcher, another app, which keeps it and shows it without Origin. It names no title unless you
   turn on Settings > Appearance > "Name the title on the app's icon" (off by default): then the launcher gets the name
