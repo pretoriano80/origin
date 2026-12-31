@@ -1716,7 +1716,8 @@ static cJSON *read_json(const char *p) {
 static void *merge_thread(void *a) {
   plat_thread_background(15);
   Job *j = a;
-  if (!nm_rows_from_pages(j->bodies, j->kind, j->nb, j->rows)) {
+  int again[3];
+  if (!nm_rows_from_pages(j->bodies, j->kind, j->nb, j->rows, again)) {
     fprintf(stderr, "[nuvio] sync: a page that came down could not be read; nothing merged\n");
     j->unread = 1;
     __atomic_store_n(&j->done, 1, __ATOMIC_RELEASE);
@@ -1745,6 +1746,13 @@ static void *merge_thread(void *a) {
   in->tell = j->tell;
   in->libCapped = j->libCapped;
   in->watCapped = j->watCapped;
+  in->libShort = again[0] > 0;
+  in->watShort = again[2] > 0;
+  if (in->libShort || in->watShort)
+    fprintf(stderr,
+            "[nuvio] sync: rows that came down twice, so others are missing: library %d, watched %d; nothing is taken "
+            "as removed there, and it is read again\n",
+            again[0], again[2]);
   nm_merge(in, &j->out);
   {
     cJSON *o = cJSON_CreateObject();
@@ -1857,7 +1865,7 @@ static void pushes_settle(Pushes *p) {
   if (--p->left > 0)
     return;
   if (p->failed) {
-    fprintf(stderr, "[nuvio] a push was not taken: the next sync starts from the previous one\n");
+    fprintf(stderr, "[nuvio] a sync that is not whole: the next one starts from the previous one\n");
     if (p->gen == syncGen)
       sync_retry();
   } else if (p->gen == syncGen && atof(store_get("nvLastSync", "0")) < p->start) { /* (a later sync may have ended) */
@@ -1971,6 +1979,7 @@ static void job_tick(Job *j) {
     ps->left = 1; /* (held until every push is sent: one answered at once does not settle them) */
     ps->gen = j->gen;
     ps->start = j->startMs;
+    ps->failed = j->in.libShort || j->in.watShort; /* (the next one starts from the previous one too) */
   }
   for (int i = 0; i < o->nPushLib; i++)
     send_body("sync_push_library_items", &o->pushLib[i], i ? 0 : o->nLib, "library", ps);

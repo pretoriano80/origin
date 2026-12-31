@@ -467,7 +467,7 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds, Map *prevLocalIds) {
       mark(c, l);
     }
   }
-  if (!in->libCapped)
+  if (!in->libCapped && !in->libShort)
     cJSON_ArrayForEach(it, in->lib) {
       const char *id = js_str(it, "_id", "");
       if (js_bool(it, "removed", 1) || js_bool(it, "temp", 0))
@@ -489,7 +489,7 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds, Map *prevLocalIds) {
     const char *id = js_str(it, "_id", "");
     cJSON_AddItemToArray(o->libLocalIds, cJSON_CreateString(id));
     const cJSON *src = map_get(remote, id);
-    if (!src && strlen(id) > NM_SENT)
+    if (!src && (strlen(id) > NM_SENT || (in->libShort && map_get(prevIds, id))))
       continue;
     cJSON *r = cJSON_CreateObject();
     int news = !src;
@@ -868,7 +868,12 @@ static void merge_watched(Cx *c, Map *prevW) {
   }
   free(stamps);
   /* removed on the phone since the last sync: unwatched here too */
-  if (!in->watCapped && cJSON_IsArray(in->prevW)) {
+  if (in->watShort) {
+    const cJSON *k;
+    cJSON_ArrayForEach(k, in->prevW)
+      if (cJSON_IsString(k) && !map_get(&seen, k->valuestring) && !map_get(&dels, k->valuestring))
+        w_keep(o->wKeys, &seen, k->valuestring);
+  } else if (!in->watCapped && cJSON_IsArray(in->prevW)) {
     const cJSON *k;
     cJSON_ArrayForEach(k, in->prevW) {
       if (!cJSON_IsString(k) || map_get(&seen, k->valuestring) || map_get(&dels, k->valuestring))
@@ -972,7 +977,7 @@ void nm_merge(const NmIn *in, NmOut *o) {
       cJSON_AddItemToArray(o->libIds, cJSON_CreateString(id));
     map_put(&remote, id, (void *)row);
   }
-  if (in->libCapped) {
+  if (in->libCapped || in->libShort) {
     cJSON_ArrayForEach(row, in->prevIds) {
       if (cJSON_IsString(row) && row->valuestring && *row->valuestring && !map_get(&remote, row->valuestring))
         cJSON_AddItemToArray(o->libIds, cJSON_CreateString(row->valuestring));
@@ -988,6 +993,12 @@ void nm_merge(const NmIn *in, NmOut *o) {
   merge_lib(&c, &remote, &prevIds, &prevLocalIds);
   merge_prog(&c);
   merge_watched(&c, &prevW);
+  if (in->libShort) /* (removed here, its row not seen: still to be told at the next sync) */
+    cJSON_ArrayForEach(row, localIds) {
+      const cJSON *l = cJSON_IsString(row) ? map_get(&c.items, row->valuestring) : NULL;
+      if (l && js_bool(l, "removed", 0) && !map_get(&remote, row->valuestring))
+        cJSON_AddItemToArray(o->libLocalIds, cJSON_CreateString(row->valuestring));
+    }
   map_free(&remote);
   map_free(&prevIds);
   map_free(&prevLocalIds);
@@ -995,8 +1006,27 @@ void nm_merge(const NmIn *in, NmOut *o) {
   map_free(&c.items);
   map_free(&c.chg);
 }
-int nm_rows_from_pages(char **bodies, const int *kind, int nb, cJSON *rows[3]) {
+static int drop_repeated(cJSON *rows) {
+  int n = 0;
+  Map ids;
+  map_init(&ids, (unsigned)cJSON_GetArraySize(rows) + 8);
+  for (cJSON *r = rows->child, *next; r; r = next) {
+    next = r->next;
+    const char *id = js_str(r, "id", "");
+    if (!*id)
+      continue;
+    if (map_get(&ids, id)) {
+      cJSON_Delete(cJSON_DetachItemViaPointer(rows, r));
+      n++;
+    } else
+      map_put(&ids, id, r);
+  }
+  map_free(&ids);
+  return n;
+}
+int nm_rows_from_pages(char **bodies, const int *kind, int nb, cJSON *rows[3], int again[3]) {
   int whole = 1;
+  memset(again, 0, 3 * sizeof *again);
   for (int k = 0; k < 3; k++)
     if (!(rows[k] = cJSON_CreateArray()))
       whole = 0;
@@ -1014,6 +1044,8 @@ int nm_rows_from_pages(char **bodies, const int *kind, int nb, cJSON *rows[3]) {
       cJSON_AddItemToArray(rows[kind[i]], cJSON_DetachItemViaPointer(t, e));
     cJSON_Delete(t);
   }
+  for (int k = 0; whole && k < 3; k++)
+    again[k] = drop_repeated(rows[k]);
   return whole;
 }
 void nm_out_free(NmOut *o) {

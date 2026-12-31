@@ -14,6 +14,22 @@ static void check(int ok, const char *name) {
 static cJSON *parse(const char *s) { return cJSON_Parse(s); }
 
 
+static void test_snapshot_kept(void) {
+  cJSON *j = parse("{\"journal_visible_until\":\"2026-12-24T12:00:10.000Z\","
+                   "\"movies\":{\"last_tracking_watched_at\":\"2026-12-01T00:00:00.000Z\"},"
+                   "\"shows\":{},\"episodes\":{\"last_tracking_watched_at\":\"2026-12-24T00:00:00.000Z\"}}");
+  WetrakrActivitySnapshot now, kept;
+  check(wetrakr_activity_snapshot_parse(j, &now), "films and episodes with a stamp each");
+  cJSON *saved = wetrakr_activity_snapshot_to_json(&now);
+  check(wetrakr_activity_snapshot_from_json(saved, &kept) && !wetrakr_activity_snapshot_changes(&kept, &now),
+        "kept and read back, nothing has changed");
+  cJSON *old = cJSON_CreateObject(), *e;
+  cJSON_ArrayForEach(e, saved) if (!strchr(e->string, '.')) cJSON_AddItemToObject(old, e->string, cJSON_Duplicate(e, 1));
+  check(wetrakr_activity_snapshot_from_json(old, &kept) && wetrakr_activity_snapshot_changes(&kept, &now),
+        "one an older version kept is still read, and looks like a change once");
+  cJSON_Delete(old); cJSON_Delete(saved); cJSON_Delete(j);
+}
+
 static void test_account_and_scope(void) {
   char id[128], a[65], b[65], c[65], d[65], req1[65], req2[65];
   cJSON *j = parse("{\"user\":{\"id\":42},\"id\":99}");
@@ -45,6 +61,7 @@ static void test_account_and_scope(void) {
 }
 
 int main(void) {
+  test_snapshot_kept();
   const char *a = "{\"journal_visible_until\":\"2026-12-23T10:00:00.000Z\",\"movies\":{\"last_tracking_planning_at\":\"2026-12-22T10:00:00Z\",\"last_tracking_watched_at\":\"2026-12-21T10:00:00Z\",\"last_tracking_removed_at\":\"2026-12-20T10:00:00Z\",\"last_playback_at\":\"2026-12-19T10:00:00Z\"},\"shows\":{\"last_tracking_planning_at\":\"2026-12-18T10:00:00Z\",\"last_tracking_watched_at\":\"2026-12-17T10:00:00Z\",\"last_tracking_removed_at\":\"2026-12-16T10:00:00Z\",\"last_tracking_hold_at\":\"2026-12-15T10:00:00Z\"},\"episodes\":{\"last_tracking_watched_at\":\"2026-12-13T10:00:00Z\",\"last_tracking_removed_at\":\"2026-12-12T10:00:00Z\",\"last_playback_at\":\"2026-12-11T10:00:00Z\"}}";
   const char *watermark = "{\"journal_visible_until\":\"2026-12-23T10:00:05.000Z\",\"movies\":{\"last_tracking_planning_at\":\"2026-12-22T10:00:00Z\",\"last_tracking_watched_at\":\"2026-12-21T10:00:00Z\",\"last_tracking_removed_at\":\"2026-12-20T10:00:00Z\",\"last_playback_at\":\"2026-12-19T10:00:00Z\"},\"shows\":{\"last_tracking_planning_at\":\"2026-12-18T10:00:00Z\",\"last_tracking_watched_at\":\"2026-12-17T10:00:00Z\",\"last_tracking_removed_at\":\"2026-12-16T10:00:00Z\",\"last_tracking_hold_at\":\"2026-12-15T10:00:00Z\"},\"episodes\":{\"last_tracking_watched_at\":\"2026-12-13T10:00:00Z\",\"last_tracking_removed_at\":\"2026-12-12T10:00:00Z\",\"last_playback_at\":\"2026-12-11T10:00:00Z\"}}";
   WetrakrActivitySnapshot old, next;

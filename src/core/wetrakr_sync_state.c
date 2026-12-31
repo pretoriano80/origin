@@ -183,7 +183,12 @@ cJSON *wetrakr_activity_snapshot_to_json(const WetrakrActivitySnapshot *snapshot
     if (!snapshot->journal_visible_until[0] || !wetrakr_sync_valid_iso8601(snapshot->journal_visible_until)) goto fail;
     for (int i = 0; i < WETRAKR_ACTIVITY_COUNT; i++) {
       if (snapshot->marker[i][0] && !wetrakr_sync_valid_iso8601(snapshot->marker[i])) goto fail;
-      if (!cJSON_AddStringToObject(json, activity_fields[i].field, snapshot->marker[i])) goto fail;
+      /* The field's name alone is what older versions read, and is the same for films, shows and episodes: they came
+       * back with the films' stamp, and each check looked like a change */
+      char key[64];
+      snprintf(key, sizeof key, "%s.%s", activity_fields[i].section, activity_fields[i].field);
+      if (!cJSON_AddStringToObject(json, key, snapshot->marker[i]) ||
+          !cJSON_AddStringToObject(json, activity_fields[i].field, snapshot->marker[i])) goto fail;
     }
   }
   return json;
@@ -203,7 +208,10 @@ int wetrakr_activity_snapshot_from_json(const cJSON *json, WetrakrActivitySnapsh
     if (!wetrakr_sync_valid_iso8601(visible->valuestring) || strlen(visible->valuestring) >= sizeof next.journal_visible_until) return 0;
     memcpy(next.journal_visible_until, visible->valuestring, strlen(visible->valuestring) + 1);
     for (int i = 0; i < WETRAKR_ACTIVITY_COUNT; i++) {
-      const cJSON *value = cJSON_GetObjectItemCaseSensitive(json, activity_fields[i].field);
+      char key[64];
+      snprintf(key, sizeof key, "%s.%s", activity_fields[i].section, activity_fields[i].field);
+      const cJSON *value = cJSON_GetObjectItemCaseSensitive(json, key);
+      if (!value) value = cJSON_GetObjectItemCaseSensitive(json, activity_fields[i].field);
       if (!cJSON_IsString(value) || !value->valuestring ||
           (value->valuestring[0] && !wetrakr_sync_valid_iso8601(value->valuestring)) ||
           strlen(value->valuestring) >= sizeof next.marker[i]) return 0;

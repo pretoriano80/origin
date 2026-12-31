@@ -930,9 +930,9 @@ static void t_absurd(void) { /* numbers and dates of any size: no overflow, no g
 static void t_pages(void) {
   char *b[4] = { strdup("[{\"content_id\":\"tt1\"},{\"content_id\":\"tt2\"}]"), strdup("[{\"content_id\":\"tt3\"}]"),
                  strdup("[]"), strdup("[{\"content_id\":\"tt1\",\"video_id\":\"tt1\"}]") };
-  int kind[4] = { 0, 0, 1, 2 };
+  int kind[4] = { 0, 0, 1, 2 }, again[3];
   cJSON *rows[3];
-  CHECK(nm_rows_from_pages(b, kind, 4, rows) == 1, "whole pages: usable");
+  CHECK(nm_rows_from_pages(b, kind, 4, rows, again) == 1, "whole pages: usable");
   CHECK(cJSON_GetArraySize(rows[0]) == 3 && cJSON_GetArraySize(rows[1]) == 0 && cJSON_GetArraySize(rows[2]) == 1,
         "each page's rows under its kind, both library pages in one list");
   CHECK(!b[0] && !b[1] && !b[2] && !b[3], "each body freed once read");
@@ -941,17 +941,77 @@ static void t_pages(void) {
   char *c[3] = { strdup("[{\"content_id\":\"tt1\"}]"), strdup("[{\"content_id\":\"tt2\",\"na"),
                  strdup("[{\"content_id\":\"tt3\"}]") };
   int ck[3] = { 0, 0, 2 };
-  CHECK(nm_rows_from_pages(c, ck, 3, rows) == 0, "a page cut short: the pull is not to be merged");
+  CHECK(nm_rows_from_pages(c, ck, 3, rows, again) == 0, "a page cut short: the pull is not to be merged");
   CHECK(!c[0] && !c[1] && !c[2], "and every body is freed all the same");
   for (int k = 0; k < 3; k++)
     cJSON_Delete(rows[k]);
   char *d[1] = { strdup("{\"message\":\"not a list\"}") };
   int dk[1] = { 1 };
-  CHECK(nm_rows_from_pages(d, dk, 1, rows) == 0, "an object where a list was expected: not merged");
+  CHECK(nm_rows_from_pages(d, dk, 1, rows, again) == 0, "an object where a list was expected: not merged");
   for (int k = 0; k < 3; k++)
     cJSON_Delete(rows[k]);
 }
+/* rows of one date in another order for each page: some come twice, and as many not at all */
+static void t_short_pull(void) {
+  char *b[4] = { strdup("[{\"id\":\"a\",\"content_id\":\"tt1\"},{\"id\":\"b\",\"content_id\":\"tt2\"}]"),
+                 strdup("[{\"id\":\"b\",\"content_id\":\"tt2\"}]"),
+                 strdup("[{\"id\":\"a\",\"content_id\":\"tt9\",\"season\":1,\"episode\":1,\"watched_at\":1000}]"),
+                 strdup("[{\"id\":\"a\",\"content_id\":\"tt9\",\"season\":1,\"episode\":1,\"watched_at\":1000}]") };
+  int kind[4] = { 0, 0, 2, 2 }, again[3];
+  cJSON *rows[3];
+  CHECK(nm_rows_from_pages(b, kind, 4, rows, again) == 1 && again[0] == 1 && !again[1] && again[2] == 1,
+        "a row that comes twice is told");
+  CHECK(cJSON_GetArraySize(rows[0]) == 2 && cJSON_GetArraySize(rows[2]) == 1, "and there once");
+  /* tt3 and 1:2 did not come; tt4 and 1:4 were taken out here since; tt5 and 1:3 are new here */
+  cJSON *nine = item("tt9", "series", 0, OLD, OLD, 0, 0, "tt9:1:2"), *s = cJSON_GetObjectItem(nine, "state");
+  cJSON_AddItemToObject(s, "nvEps", J("[\"1:1\",\"1:2\",\"1:3\"]"));
+  cJSON_ReplaceItemInObject(nine, "_mtime", cJSON_CreateString(OLD));
+  cJSON *lib = obj_with(nine), *e = J("[]");
+  cJSON_AddItemToObject(lib, "tt1", item("tt1", "movie", 0, OLD, OLD, 0, 0, ""));
+  cJSON_AddItemToObject(lib, "tt2", item("tt2", "movie", 0, OLD, OLD, 0, 0, ""));
+  cJSON_AddItemToObject(lib, "tt3", item("tt3", "movie", 0, OLD, OLD, 0, 0, ""));
+  cJSON_AddItemToObject(lib, "tt4", item("tt4", "movie", 1, NEW, OLD, 0, 0, ""));
+  cJSON_AddItemToObject(lib, "tt5", item("tt5", "movie", 0, NEW, OLD, 0, 0, ""));
+  NmIn in = base(lib, rows[0], e, rows[2]);
+  NmOut o, next;
+  in.tell = 1;
+  in.libShort = in.watShort = 1;
+  in.prevIds = J("[\"tt1\",\"tt2\",\"tt3\",\"tt4\",\"tt9\"]");
+  in.prevLocalIds = J("[\"tt1\",\"tt2\",\"tt3\",\"tt4\",\"tt9\"]");
+  in.prevW = J("[\"tt9|1|1\",\"tt9|1|2\",\"tt9|1|4\"]");
+  nm_merge(&in, &o);
+  CHECK(!js_bool(cJSON_GetObjectItem(lib, "tt3"), "removed", 1), "a title that did not come stays");
+  CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(s, "nvEps")) == 3 && !js_obj(nine, "_wetrakrTell"),
+        "so does an episode's mark, and WeTrakr is told nothing");
+  CHECK(o.nLib == 1 && strstr(o.pushLib[0], "tt5") && !o.nLibDel, "only the title that is new here goes up");
+  CHECK(o.nW == 1 && strstr(o.pushW, "\"episode\":3"), "and the mark that is");
+  /* the next one is whole: what was not seen counts now */
+  cJSON *lib2 = J(
+      "[{\"id\":\"a\",\"content_id\":\"tt1\"},{\"id\":\"b\",\"content_id\":\"tt2\"},{\"id\":\"d\",\"content_id\":\"tt4\"},{\"id\":\"e\",\"content_id\":\"tt5\"},{\"id\":\"f\",\"content_id\":\"tt9\"}]");
+  cJSON *wat2 = J(
+      "[{\"id\":\"a\",\"content_id\":\"tt9\",\"season\":1,\"episode\":1,\"watched_at\":1000},{\"id\":\"c\",\"content_id\":\"tt9\",\"season\":1,\"episode\":3,\"watched_at\":1000}]");
+  NmIn in2 = base(lib, lib2, e, wat2);
+  in2.prevIds = o.libIds;
+  in2.prevLocalIds = o.libLocalIds;
+  in2.prevW = o.wKeys;
+  nm_merge(&in2, &next);
+  CHECK(js_bool(cJSON_GetObjectItem(lib, "tt3"), "removed", 0), "really removed there: seen by the next whole one");
+  CHECK(js_bool(cJSON_GetObjectItem(lib, "tt4"), "removed", 0) && next.nLibDel == 1, "removed here: told there then");
+  CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(s, "nvEps")) == 2, "and the mark taken back there goes");
+  nm_out_free(&next);
+  nm_out_free(&o);
+  cJSON_Delete((cJSON *)in.prevIds);
+  cJSON_Delete((cJSON *)in.prevLocalIds);
+  cJSON_Delete((cJSON *)in.prevW);
+  for (int k = 0; k < 3; k++)
+    cJSON_Delete(rows[k]);
+  cJSON_Delete(lib2);
+  cJSON_Delete(wat2);
+  cJSON_Delete(lib);
+  cJSON_Delete(e);
+}
 int main(void) {
+  t_short_pull();
   t_told();
   t_told_saved();
   t_told_undone();

@@ -84,6 +84,14 @@ ctl "primary=1"; run primary "340:ok" 900
 check "the primary's addons as soon as Nuvio says so" "s.get('nvProfile')=='2' and nadd==3 and [r['b'] for r in log if r['k']=='addons'][-1]==1"
 ctl "primary=0"; run own "340:ok" 900
 check "its own addons again" "nadd==1 and [r['b'] for r in log if r['k']=='addons'][-1]==2"
+# 5c. a watched list that comes down with one row twice and another missing: not taken as unmarked there
+TS2="lib.get('tt0120363',{}).get('state',{}).get('timesWatched')"
+ctl "wat=1"; run watwhole "340:ok" 900; check "a second film watched on the phone" "$TS2==1"
+ctl "wat=2"; run wattwice "340:ok" 900
+check "a list with a row twice unmarks nothing, and sends nothing" "$TS2==1 and not any(x.startswith('sync_push_w') or x.startswith('sync_delete') for x in k)"
+if grep -q 'came down twice' "$O/wattwice.log"; then echo "ok   the log says so"; else echo "FAIL the log does not say so"; FAILS=$((FAILS + 1)); fi
+ctl "wat=3"; run watgone "340:ok" 900; check "unmarked there in a whole list: unmarked here" "$TS2==0"
+ctl "wat=0"
 # 6. the PIN: Locked (Right), wrong then right
 PIN="340:right,370:ok,420:ok,450:down,480:down,510:down,540:right,570:right,600:ok,  660:left,690:left,720:up,750:up,780:up,810:ok,840:right,870:ok,900:right,930:ok,960:down,990:left,1020:left,1050:ok,1080:down,1110:down,1140:right,1170:right,1200:ok"
 run pin "${PIN// /}" 1700

@@ -9,7 +9,7 @@ import json, sys, time, threading, struct, zlib, re
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlparse, parse_qs
 PORT, LOG = int(sys.argv[1]), sys.argv[2]
-S = {"dead": 0, "fail": 0, "expire": 0, "refuse": 0, "empty_addons": 0, "fail_push": 0, "reg_fail": 0, "polls": 0, "primary": 0}
+S = {"dead": 0, "fail": 0, "expire": 0, "refuse": 0, "empty_addons": 0, "fail_push": 0, "reg_fail": 0, "polls": 0, "primary": 0, "wat": 0}
 LK = threading.Lock()
 BASE = [
  {"profile_index": 1, "name": "Sam", "avatar_color_hex": "#1E88E5", "uses_primary_addons": False, "is_primary": True, "avatar_id": "av1", "avatar_url": None, "profile_background_id": "bg1", "profile_background_url": "https://example.test/b.png", "uses_primary_plugins": True},
@@ -20,6 +20,11 @@ LIB = {1: [{"content_id": "tt0111161", "content_type": "movie", "name": "Shawsha
        2: [{"content_id": "tt0317219", "content_type": "movie", "name": "Cars", "poster": "", "added_at": 1700000000000}], 3: []}
 PROG = {1: [{"content_id": "tt0468569", "content_type": "movie", "video_id": "tt0468569", "position": 600000, "duration": 9000000, "last_watched": 1795000000000, "progress_key": "tt0468569"}], 2: [], 3: []}
 WAT = {1: [], 2: [{"content_id": "tt0114709", "content_type": "movie", "title": "Toy Story", "watched_at": 1795000000000}], 3: []}
+def watched(prof):
+    # /ctl?wat=1: a second film; 2: the first film twice in its place, as pages in another order bring it; 3: without it
+    rows = [dict(r, id="w%d" % i) for i, r in enumerate(WAT.get(prof, []))]
+    if S["wat"] and rows: rows += [[dict(rows[0], id="w9", content_id="tt0120363", title="Toy Story 2")], [rows[0]], []][S["wat"] - 1]
+    return rows
 def avatar_png(n=128):
     rows = b""
     for y in range(n):
@@ -125,7 +130,7 @@ class H(BaseHTTPRequestHandler):
         if fn == "verify_profile_pin": self.note("pin", b.get("p_pin")); return self.out(200, [{"unlocked": b.get("p_pin") == "1234", "retry_after_seconds": 0}])
         if fn == "sync_pull_library": self.note("pull_lib", prof); return self.out(200, LIB.get(prof, []) if not b.get("p_offset") else [])
         if fn == "sync_pull_watch_progress": self.note("pull_prog", prof); return self.out(200, PROG.get(prof, []))
-        if fn == "sync_pull_watched_items": self.note("pull_wat", prof); return self.out(200, WAT.get(prof, []))
+        if fn == "sync_pull_watched_items": self.note("pull_wat", prof); return self.out(200, watched(prof))
         if fn == "sync_push_profiles": self.note(fn, b); PROFILES[:] = b["p_profiles"]; return self.out(200, [])
         if fn.startswith("sync_push") or fn.startswith("sync_delete"): self.note(fn, b); return self.out(200, [])
         self.note("unknown", fn); self.out(404, {"message": "no " + fn})
