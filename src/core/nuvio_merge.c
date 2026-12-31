@@ -390,6 +390,37 @@ static char **batches(const NmIn *in, const char *key, cJSON *rows, int *count) 
   *count = n;
   return out;
 }
+/* what was taken back in Nuvio's own app: noted for WeTrakr (core/wetrakr_lib.c, "undo" and "taken") */
+static cJSON *undone_note(Cx *c, cJSON *l) {
+  cJSON *t = cJSON_GetObjectItemCaseSensitive(l, "_wetrakrTell");
+  if (!t)
+    t = cJSON_AddObjectToObject(l, "_wetrakrTell");
+  set_n(t, "at", c->in->now);
+  cJSON_DeleteItemFromObjectCaseSensitive(t, "settled");
+  c->out->nTold++;
+  return t;
+}
+static void unmark_note(Cx *c, cJSON *l, const cJSON *s, int isEp, int se, int ep) {
+  char k[48] = "movie";
+  if (isEp)
+    snprintf(k, sizeof k, "episode:%d:%d", se, ep);
+  const cJSON *ids = fld(fld(fld(s, "wetrakrOwnership"), k), "play_ids");
+  int here = isEp ? eps_has(s, se, ep) : js_num(s, "timesWatched", 0) > 0;
+  /* (a film with a place in it is being watched again) */
+  if (!c->in->tell || c->in->last <= 0 || !here || (isEp && !cJSON_GetArraySize(ids)) ||
+      (!isEp && js_num(s, "timeOffset", 0) > 0))
+    return;
+  cJSON *t = undone_note(c, l), *undo = cJSON_GetObjectItemCaseSensitive(t, "undo");
+  if (!undo)
+    undo = cJSON_AddObjectToObject(t, "undo");
+  cJSON_DeleteItemFromObjectCaseSensitive(undo, k);
+  cJSON_AddItemToObject(undo, k, ids ? cJSON_Duplicate(ids, 1) : cJSON_CreateArray()); /* (a film: its plays may be kept
+                                                                                          under its other id) */
+  if (!isEp)
+    set_n(t, "upto", c->in->last);
+  if (!isEp)
+    cJSON_DeleteItemFromObjectCaseSensitive(t, "film");
+}
 static void merge_lib(Cx *c, Map *remote, Map *prevIds, Map *prevLocalIds) {
   const NmIn *in = c->in;
   NmOut *o = c->out;
@@ -443,6 +474,8 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds, Map *prevLocalIds) {
         continue;
       if (!map_get(remote, id) && map_get(prevIds, id) && item_mtime(it) <= last) {
         set_b(it, "removed", 1);
+        if (in->tell)
+          set_n(undone_note(c, it), "taken", 1);
         mark(c, it);
       }
     } /* removed on the phone */
@@ -851,6 +884,7 @@ static void merge_watched(Cx *c, Map *prevW) {
       if (!l || item_mtime(l) > last)
         continue;
       cJSON *s = state_of(l);
+      unmark_note(c, l, s, isEp, se, ep);
       if (isEp)
         eps_set(s, se, ep, 0);
       else

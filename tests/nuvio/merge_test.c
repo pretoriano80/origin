@@ -134,6 +134,44 @@ static void t_told_saved(void) {
   cJSON_Delete(rw);
   cJSON_Delete(ids);
 }
+/* taken back in Nuvio's own app: noted with WeTrakr's plays of it */
+static void t_told_undone(void) {
+  cJSON *a = item("tt1", "movie", 0, OLD, OLD, 0, 0, ""), *b = item("tt2", "series", 0, OLD, OLD, 0, 0, ""),
+        *d = item("tt3", "movie", 0, OLD, OLD, 0, 0, ""), *lib = obj_with(a), *rl, *rp = J("[]"), *rw = J("[]"),
+        *ids = J("[\"tt1\",\"tt2\",\"tt3\"]"), *keys = J("[\"tt1\",\"tt2|1|1\",\"tt3\"]");
+  rl = J(
+      "[{\"content_id\":\"tt1\",\"content_type\":\"movie\",\"name\":\"A\"},{\"content_id\":\"tt3\",\"content_type\":\"movie\",\"name\":\"C\"}]");
+  cJSON_AddItemToObject(lib, "tt2", b);
+  cJSON_AddItemToObject(lib, "tt3", d);
+  cJSON *s1 = cJSON_GetObjectItem(a, "state"), *s2 = cJSON_GetObjectItem(b, "state"),
+        *s3 = cJSON_GetObjectItem(d, "state");
+  cJSON_ReplaceItemInObject(s1, "timesWatched", cJSON_CreateNumber(1));
+  cJSON_ReplaceItemInObject(s3, "timesWatched", cJSON_CreateNumber(1)); /* WeTrakr has no play of this one */
+  cJSON_AddItemToObject(s1, "wetrakrOwnership", J("{\"movie\":{\"play_ids\":[\"p1\"]}}"));
+  cJSON_AddItemToObject(s2, "wetrakrOwnership", J("{\"episode:1:1\":{\"play_ids\":[\"p2\"]}}"));
+  cJSON_AddItemToObject(s2, "nvEps", J("[\"1:1\"]"));
+  NmIn in = base(lib, rl, rp, rw);
+  NmOut o;
+  in.tell = 1;
+  in.prevIds = ids;
+  in.prevW = keys;
+  nm_merge(&in, &o);
+  cJSON *t1 = cJSON_GetObjectItem(cJSON_GetObjectItem(lib, "tt1"), "_wetrakrTell"),
+        *t2 = cJSON_GetObjectItem(cJSON_GetObjectItem(lib, "tt2"), "_wetrakrTell");
+  CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(cJSON_GetObjectItem(t1, "undo"), "movie")) == 1,
+        "a film unmarked there");
+  CHECK(cJSON_GetArraySize(cJSON_GetObjectItem(cJSON_GetObjectItem(t2, "undo"), "episode:1:1")) == 1, "an episode");
+  CHECK(cJSON_GetObjectItem(t2, "taken") && !cJSON_GetObjectItem(t1, "taken"), "one taken out of My List there");
+  cJSON *t3 = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(lib, "tt3"), "_wetrakrTell"), "undo");
+  CHECK(t3 && !cJSON_GetArraySize(cJSON_GetObjectItem(t3, "movie")), "a film with no play of its own");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(rl);
+  cJSON_Delete(rp);
+  cJSON_Delete(rw);
+  cJSON_Delete(ids);
+  cJSON_Delete(keys);
+}
 static void t_pull_new_title(void) {
   cJSON *
       lib = cJSON_CreateObject(),
@@ -916,6 +954,7 @@ static void t_pages(void) {
 int main(void) {
   t_told();
   t_told_saved();
+  t_told_undone();
   t_pull_new_title();
   t_removed_here_stays();
   t_unconfirmed_save();

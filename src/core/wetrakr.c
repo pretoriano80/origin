@@ -1084,7 +1084,7 @@ static int planning_entry_id(const cJSON *entry, char *out, size_t cap) {
 static int planning_library_has_alias(const char *id) {
   const cJSON *entry;
   cJSON_ArrayForEach(entry, lib_all()) {
-    if (js_bool(entry, "removed", 0)) continue;
+    if (js_bool(entry, "removed", 0) && !lib_wetrakr_taken_out(entry)) continue;
     const char *originId = js_str(entry, "_id", "");
     if (!strcmp(originId, id)) return 1;
     const char *type = js_str(entry, "type", "movie");
@@ -1203,6 +1203,7 @@ static void planning_export_answer(int status, const unsigned char *body, size_t
   fprintf(stderr, "[wetrakr-sync] Planning upload response: HTTP %d not-found=%d/%d errored=%d/%d confirmed=%d/%d markers-cleared=%d\n",
           status, missingMovies, missingShows, errorMovies, errorShows,
           confirmedMovies, confirmedShows, cleared);
+  if (!accounted) SB_DEBUG_LOG("[wetrakr-sync] Planning upload, what WeTrakr says of it: %.600s\n", body ? (const char *)body : "");
   net_json_free(reply);
   /* Markers still kept are sent with the next ordinary pass: the lists were read. */
   planning_sync_finish(answered);
@@ -2087,6 +2088,10 @@ static double historyStartedAt; /* the history that is read or applied now: when
 void wetrakr_marks_arrived(void) {
   if (!initialized || !wetrakr_connected() || historySyncRequestedAt) return;
   historySyncRequestedAt = time(NULL) + WETRAKR_ARRIVED_S;
+}
+void wetrakr_history_again(void) {
+  historyAgain = 1;
+  if (!historySyncRequestedAt) historySyncRequestedAt = time(NULL) + 5;
 }
 void wetrakr_sync_request(void) {
   tracking_status_cache_invalidate();
@@ -3374,11 +3379,11 @@ static void lists_tick(time_t now, int busy) {
     listsDue = 2;
   }
   if (lib_wetrakr_import_automatic()) return;
-  listsDue = 0;
   if (debug_logs_on()) {
+    if (lib_wetrakr_untold_log() < 0) return;
     lib_wetrakr_lists_log();
-    lib_wetrakr_untold_log();
   }
+  listsDue = 0;
 }
 void wetrakr_import_auto_changed(void) { listsDue = 1; }
 void wetrakr_tick(void) {

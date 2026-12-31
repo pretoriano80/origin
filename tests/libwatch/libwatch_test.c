@@ -42,18 +42,23 @@ cJSON *store_branch(const char *key, int create) {
     return drops ? drops : (drops = cJSON_CreateObject());
   return !strcmp(key, "cwDismissed") ? dismissed : NULL;
 }
-static cJSON *tellSince;
+static cJSON *tellSince, *takenBack;
 cJSON *store_node(const char *key) {
   return !strcmp(key, "lib")                ? lib
          : !strcmp(key, "cwDismissed")      ? dismissed
          : !strcmp(key, "seriesKept")       ? kept
          : !strcmp(key, "wetrakrDropsSeen") ? drops
          : !strcmp(key, "wetrakrTellSince") ? tellSince
+         : !strcmp(key, "wetrakrTakenBack") ? takenBack
          : !strcmp(key, "idAliases")        ? aliases
          : !strcmp(key, "addons")           ? addons
                                             : NULL;
 }
 int store_set_node(const char *key, cJSON *n) {
+  if (!strcmp(key, "wetrakrTakenBack")) {
+    cJSON_Delete(takenBack);
+    takenBack = n;
+  }
   if (!strcmp(key, "wetrakrTellSince")) {
     cJSON_Delete(tellSince);
     tellSince = n;

@@ -46,6 +46,14 @@ static int remote_count(const cJSON *ids, int unmapped, int *out) {
   return 1;
 }
 
+/* The plays that were taken back are gone, and what is there now came after them: it counts */
+static int only_newer(const cJSON *old_ids, const cJSON *ids) {
+  const cJSON *a, *b;
+  if (!cJSON_GetArraySize(old_ids) || !cJSON_GetArraySize(ids)) return 0;
+  cJSON_ArrayForEach(a, old_ids) cJSON_ArrayForEach(b, ids) if (cJSON_Compare(a, b, 1)) return 0;
+  return 1;
+}
+
 cJSON *wetrakr_history_ownership_movie_prepare(const cJSON *old_entry,
                                                 int local_count,
                                                 const cJSON *remote_play_ids,
@@ -76,7 +84,8 @@ cJSON *wetrakr_history_ownership_movie_prepare(const cJSON *old_entry,
     base = merged - remote;
     known = (local_count == 0 || remote == 0);
   }
-  int suppress_remote = cJSON_IsTrue(get(old_entry, "suppress_remote"));
+  int suppress_remote = cJSON_IsTrue(get(old_entry, "suppress_remote")) &&
+                        !only_newer(get(old_entry, "play_ids"), remote_play_ids);
   /* A positive local baseline and positive remote ledger may overlap (for
    * example, this device's own scrobble returned by WeTrakr). Without an exact
    * local-play correlation ID, retain max() and mark provenance ambiguous. */
@@ -107,7 +116,8 @@ cJSON *wetrakr_history_ownership_episode_prepare(const cJSON *old_entry,
       !wetrakr_history_ownership_validate_ids(remote_play_ids)) return NULL;
   int remote = cJSON_GetArraySize(remote_play_ids) > 0 || remote_unmapped > 0;
   int local_base = 0, known = 0;
-  int suppress_remote = cJSON_IsTrue(get(old_entry, "suppress_remote"));
+  int suppress_remote = cJSON_IsTrue(get(old_entry, "suppress_remote")) &&
+                        !only_newer(get(old_entry, "play_ids"), remote_play_ids);
   if (old_entry) {
     if (!cJSON_IsObject(old_entry) || !cJSON_IsBool(get(old_entry, "local_watched")) ||
         !cJSON_IsBool(get(old_entry, "known")) || !cJSON_IsBool(get(old_entry, "suppress_remote")) ||

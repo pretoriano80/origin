@@ -32,13 +32,18 @@ What you watch on your phone or computer, in Stremio's or Nuvio's own app, comes
 
 - Only the account in use is read. What you watch on the other one goes out once you switch to it.
 - A play you took back at WeTrakr is not sent again because an account still has the old mark. Watching the film again after that is. For an episode of a Stremio account Origin cannot tell the two apart, as Stremio keeps one day for the whole series, so it is not sent.
-- Taking a mark back in another app does not take it back at WeTrakr. Do that in Origin or at WeTrakr.
+- A mark you take back there is taken back at WeTrakr too, and then in your other account:
+  - Only the plays Origin knew of when you took the mark back count. If WeTrakr got a newer one since, the title stays watched.
+  - One play is taken back, the last, as when you unmark it in Origin. A title played more than once stays watched.
+  - When more than five titles are unmarked or removed at once, nothing is sent: that looks more like a list that was emptied than like your choice. WeTrakr's marks then come back to the account. Unmark them in Origin instead.
+  - A series saved under two different ids is left as it is at WeTrakr.
+  - With **Debug logs** on, `[wetrakr-tell]` says what was done with each title.
 - What an account had as watched before Origin first synced it with WeTrakr is not sent. With **Debug logs** on, `[wetrakr-untold]` lists it, and `[wetrakr-tell]` says what was sent and what was not.
 
 ### Planning
 A title you save in Origin goes to Planning. So does one you save in Stremio's or Nuvio's own app, a minute or two after it comes to Origin with the account in use. A title that is only still saved is not sent again, so what you take out of Planning at WeTrakr stays out.
 
-To take a title out of both, remove it in Origin. One you remove in another app comes back to My List while it is still in Planning.
+To take a title out of both, remove it in Origin. Removing it in Stremio's or Nuvio's own app does the same, a minute or two after that comes to Origin. A title you already began keeps its place at WeTrakr.
 
 With **Debug logs** on, `[wetrakr-untold]` also lists what is saved here, not begun, and not in Planning, such as titles from before Origin first synced the account. To send one, remove it from My List and save it again.
 

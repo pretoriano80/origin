@@ -14,7 +14,8 @@ typedef struct {
   double last, now; /* epoch ms: the last finished sync (0 when never), this one */
   int profile; /* p_profile_id */
   const char *client; /* p_origin_client_id */
-  int tell; /* a watched mark, or a title saved there, that came since the last sync is noted on its title
+  int tell; /* a watched mark, or a title saved there, that came since the last sync, or was taken back, is noted on its
+             * title
              * ("_wetrakrTell", core/wetrakr_lib.c)
              */
   int libCapped, watCapped; /* the list was longer than we fetch: nothing is pushed or inferred from it */

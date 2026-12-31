@@ -58,7 +58,9 @@ void wetrakr_import_auto_changed(void); /* the option was changed: turned on, it
 void wetrakr_marks_arrived(void); /* some came: that sync is made soon */
 void lib_wetrakr_tell_ready(double started);
 void lib_wetrakr_tell_tick(time_t now, int busy);
-int lib_wetrakr_untold_log(void); /* debug log: watched here before that, and not at WeTrakr; how many titles */
+int lib_wetrakr_taken_out(const cJSON *l); /* taken out of My List on another device, and Planning not told yet */
+void wetrakr_history_again(void); /* the whole history is laid over the library again, soon */
+int lib_wetrakr_untold_log(void); /* debug log: watched here, and not at WeTrakr; how many titles. -1: not yet */
 int lib_wetrakr_lists_log(void); /* debug log: titles this account has and the one used before does not; how many */
 /* titles newly dropped at WeTrakr go out of My List, their history kept: how many. Those dropped before and saved here
    again since stay. Once wetrakr_tracking_list() was read. whole: the account's own list was too; without, a drop whose

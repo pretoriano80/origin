@@ -10,7 +10,10 @@
 static int connected, configured, added, places, syncs, planningOut, showsOut;
 static char watched[256]; /* the last change queued, as text */
 static char day[48]; /* and the date it went with */
-static int queued, refuse, arrivals;
+static int queued, refuse, arrivals, again;
+void wetrakr_history_again(void) {
+  again++;
+}
 void wetrakr_marks_arrived(void) {
   arrivals++;
 }
@@ -51,7 +54,8 @@ int wetrakr_local_watch_movie(const cJSON *ids, int on, const char *at) {
     return 0;
   queued++;
   snprintf(day, sizeof day, "%s", at ? at : "");
-  snprintf(watched, sizeof watched, "%s %d %d", cJSON_GetObjectItem(ids, "imdb")->valuestring, on, at && *at);
+  snprintf(watched, sizeof watched, "%s %d %d", cJSON_GetObjectItem(ids, "imdb") ? cJSON_GetObjectItem(ids, "imdb")->valuestring : "-",
+           on, at && *at);
   return 1;
 }
 int wetrakr_local_watch_episodes(const cJSON *ids, const cJSON *eps, int on, const char *at) {
@@ -160,9 +164,10 @@ static void account_copy(const char *id, int plays, const char *bits, const char
   cJSON *was = at(id), *in;
   char b[400];
   snprintf(b, sizeof b,
-           "{\"_id\":\"%s\",\"type\":\"%s\",\"name\":\"T\",\"removed\":false,\"temp\":false,\"state\":{"
+           "{\"_id\":\"%s\",\"type\":\"%s\",\"name\":\"T\",\"removed\":%s,\"temp\":false,\"state\":{"
            "\"timesWatched\":%d,\"lastWatched\":\"%s\"}}",
-           id, bits ? "series" : "movie", plays, last);
+           id, bits ? "series" : "movie", cJSON_IsTrue(cJSON_GetObjectItem(was, "removed")) ? "true" : "false", plays,
+           last);
   in = cJSON_Parse(b);
   if (bits)
     cJSON_AddStringToObject(cJSON_GetObjectItem(in, "state"), "watched", bits);
@@ -177,6 +182,11 @@ static int noted(const char *id) {
   return cJSON_GetObjectItem(at(id), "_wetrakrTell") != NULL;
 }
 /* WeTrakr's history was read again by a sync that began then: what went; -1: something is still waited for */
+static int untold(void) { /* (-1 until the index of ids is ready) */
+  int n;
+  while ((n = lib_wetrakr_untold_log()) < 0) lib_history_resolver_tick();
+  return n;
+}
 static int tell_run(double started) {
   static time_t clock = 2200000000;
   int before = queued;
@@ -220,7 +230,7 @@ static void saved_test(double later) { /* (from tell_test: the account is known 
   assert(!noted("tt0000302") && !tell_run(later) && !lib_wetrakr_planning_wanted(at("tt0000302")));
   /* removed there, and saved again: it does. (An old title too) */
   account_save("tt0000301", "movie", 1, old);
-  assert(!noted("tt0000301"));
+  assert(lib_wetrakr_taken_out(at("tt0000301")));
   account_save("tt0000301", "movie", 0, old);
   assert(noted("tt0000301"));
   account_save("tt0000301", "movie", 1, old); /* changed their mind before it went */
@@ -248,6 +258,190 @@ static void saved_test(double later) { /* (from tell_test: the account is known 
   assert(!noted("tt0000308"));
   connected = 1;
 }
+static void film_plays(const char *id, const char *plays, int n) { /* what WeTrakr has of a film, read again */
+  char b[400];
+  snprintf(b, sizeof b,
+           "[{\"_id\":\"%s\",\"type\":\"movie\",\"timesWatched\":%d,\"play_ids\":[%s],\"unmappedPlays\":0,\"lastWatched\":\"%s\"}]",
+           id, n, plays, n ? "2026-01-09T00:00:00.000Z" : "");
+  assert(apply(b) == 1);
+}
+static void film_begin(const char *id, const char *plays, int n) { /* watched, by the account and WeTrakr alike */
+  account_copy(id, 1, NULL, "2026-01-01T00:00:00.000Z");
+  film_plays(id, plays, n);
+  assert(st(id, "timesWatched") == n && !noted(id));
+}
+static void twin_begin(const char *hidden, const char *id, const char *plays) {
+  char key[64];
+  if (!aliases) aliases = cJSON_CreateObject();
+  snprintf(key, sizeof key, "movie_%s", id);
+  cJSON_AddStringToObject(aliases, key, hidden);
+  account_copy(hidden, 1, NULL, "2026-01-01T00:00:00.000Z");
+  cJSON_ReplaceItemInObject(at(hidden), "removed", cJSON_CreateTrue());
+  cJSON_DeleteItemFromObject(at(hidden), "_wetrakrTell");
+  film_begin(id, plays, 1);
+  lib_forget_kept();
+  lib_invalidate();
+}
+/* marked not watched in the account's own app (from tell_test) */
+static void undone_test(double later) {
+  const char *day9 = "2026-01-09T00:00:00.000Z";
+  film_begin("tt0000401", "\"u1\"", 1);
+  account_copy("tt0000401", 0, NULL, day9);
+  assert(noted("tt0000401"));
+  film_plays("tt0000401", "\"u1\"", 1); /* the history is read before WeTrakr is told: it does not come back */
+  assert(!st("tt0000401", "timesWatched"));
+  queued = again = 0;
+  assert(tell_run(later) == 1 && !strcmp(watched, "tt0000401 0 0") && !again && !noted("tt0000401"));
+  assert(cJSON_GetObjectItem(takenBack, "u1"));
+  film_plays("tt0000401", "\"u1\"", 1); /* nor while that waits to be sent */
+  assert(!st("tt0000401", "timesWatched"));
+  film_plays("tt0000401", "", 0);
+  assert(!st("tt0000401", "timesWatched") && tell_run(later) == 0);
+  film_plays("tt0000401", "\"u2\"", 1); /* watched later on: that counts */
+  assert(st("tt0000401", "timesWatched") == 1);
+
+  /* the other account: its own mark and WeTrakr's play were there from the start. Taken back from here, it goes; by
+     someone else, the mark is kept, as ever */
+  film_begin("tt0000402", "\"v1\"", 1);
+  film_begin("tt0000403", "\"v2\"", 1);
+  cJSON *b = cJSON_Duplicate(takenBack, 1);
+  cJSON_AddNumberToObject(b, "v1", 5);
+  store_set_node("wetrakrTakenBack", b);
+  film_plays("tt0000402", "", 0);
+  film_plays("tt0000403", "", 0);
+  assert(!st("tt0000402", "timesWatched") && st("tt0000403", "timesWatched") == 1);
+
+  /* a newer play came to WeTrakr meanwhile: nothing is taken back, and it is watched */
+  film_begin("tt0000404", "\"w1\"", 1);
+  account_copy("tt0000404", 0, NULL, day9);
+  film_plays("tt0000404", "\"w1\",\"w2\"", 2);
+  queued = again = 0;
+  assert(!tell_run(later) && !queued && again == 1);
+  film_plays("tt0000404", "\"w1\",\"w2\"", 2);
+  assert(st("tt0000404", "timesWatched") == 2);
+  /* two plays: the last is taken back, the older one keeps it watched (as when it is unmarked here) */
+  film_begin("tt0000405", "\"x1\",\"x2\"", 2);
+  account_copy("tt0000405", 0, NULL, day9);
+  again = 0;
+  assert(tell_run(later) == 1 && again == 1 && !cJSON_GetObjectItem(takenBack, "x1"));
+  film_plays("tt0000405", "\"x1\"", 1);
+  assert(st("tt0000405", "timesWatched") == 1);
+  /* an older copy of it written over the title, and one WeTrakr has no play of */
+  film_begin("tt0000406", "\"y1\"", 1);
+  account_copy("tt0000406", 0, NULL, "2026-01-02T00:00:00.000Z");
+  assert(!noted("tt0000406"));
+  account_copy("tt0000407", 1, NULL, "2026-01-01T00:00:00.000Z");
+  account_copy("tt0000407", 0, NULL, "2026-01-01T00:00:00.000Z");
+  queued = 0;
+  assert(!tell_run(later) && !queued && !noted("tt0000407"));
+  /* could not be queued: another day */
+  film_begin("tt0000408", "\"z1\"", 1);
+  account_copy("tt0000408", 0, NULL, day9);
+  refuse = 1;
+  assert(!tell_run(later) && noted("tt0000408"));
+  refuse = 0;
+  assert(tell_run(later) == 1 && !noted("tt0000408"));
+  /* six at once: none, and WeTrakr's plays mark them again */
+  for (int i = 0; i < 6; i++) {
+    char id[24], p[24];
+    snprintf(id, sizeof id, "tt000042%d", i);
+    snprintf(p, sizeof p, "\"q%d\"", i);
+    film_begin(id, p, 1);
+    account_copy(id, 0, NULL, day9);
+    film_plays(id, p, 1);
+  }
+  queued = again = 0;
+  assert(!tell_run(later) && !queued && again == 6);
+  for (int i = 0; i < 6; i++) {
+    char id[24], p[24];
+    snprintf(id, sizeof id, "tt000042%d", i);
+    snprintf(p, sizeof p, "\"q%d\"", i);
+    assert(!noted(id));
+    film_plays(id, p, 1);
+    assert(st(id, "timesWatched") == 1);
+  }
+  /* what is left of too many, for another round, is not taken for a few */
+  for (int i = 0; i < 6; i++) {
+    char id[24], p[24];
+    snprintf(id, sizeof id, "tt000043%d", i);
+    snprintf(p, sizeof p, "\"r%d\"", i);
+    film_begin(id, p, 1);
+    account_copy(id, 0, NULL, day9);
+  }
+  lib_wetrakr_tell_ready(later);
+  for (time_t c = 2300000000; noted("tt0000430"); c++) {
+    lib_wetrakr_tell_tick(c, 0);
+    lib_history_resolver_tick();
+  }
+  assert(noted("tt0000435") && !tell_run(later) && !queued && !noted("tt0000435"));
+
+  /* a film under two ids, one of them out of My List: WeTrakr's play is with the other. Unmarked in the account under
+     the first: both go */
+  twin_begin("tt0000440", "tmdb:440", "\"t1\"");
+  account_copy("tt0000440", 0, NULL, "2026-01-01T00:00:00.000Z");
+  assert(noted("tt0000440"));
+  queued = 0;
+  tell_run(later);
+  assert(queued == 1 && !st("tmdb:440", "timesWatched") && cJSON_GetObjectItem(takenBack, "t1"));
+  /* in the other account: its play is gone, and the mark under its second id goes with it, untold */
+  twin_begin("tt0000441", "tmdb:441", "\"t2\"");
+  assert(st("tt0000441", "timesWatched") == 1);
+  b = cJSON_Duplicate(takenBack, 1);
+  cJSON_AddNumberToObject(b, "t2", 5);
+  store_set_node("wetrakrTakenBack", b);
+  film_plays("tmdb:441", "", 0);
+  queued = 0;
+  tell_run(later);
+  assert(!st("tmdb:441", "timesWatched") && !st("tt0000441", "timesWatched") && !queued);
+
+  /* unmarked here: the play is remembered for the other account; marked again, it is forgotten */
+  film_begin("tt0000409", "\"k1\"", 1);
+  lib_set_movie_watched(at("tt0000409"), 0);
+  assert(cJSON_GetObjectItem(takenBack, "k1"));
+  lib_set_movie_watched(at("tt0000409"), 1);
+  assert(!cJSON_GetObjectItem(takenBack, "k1"));
+
+  /* a series of a Stremio account */
+  const cJSON *videos = cJSON_GetObjectItem(sb_meta_cached("series", "tt0000210"), "videos");
+  int f3[5] = { 1, 1, 1 }, f1[5] = { 1 };
+  char *three = sb_watched_bits(videos, f3), *one = sb_watched_bits(videos, f1), text[900];
+  cJSON *u = cJSON_Parse("[{\"_id\":\"tt0000210\",\"type\":\"series\",\"lastWatched\":\"\",\"episodes\":["
+                         "{\"season\":1,\"episode\":2,\"watched\":true,\"play_ids\":[\"e2\"],\"unmappedPlays\":0},"
+                         "{\"season\":1,\"episode\":3,\"watched\":true,\"play_ids\":[\"e3\"],\"unmappedPlays\":0}]}]");
+  cJSON_AddItemToObject(u->child, "videos", cJSON_Duplicate(videos, 1));
+  account_copy("tt0000210", 0, three, day9);
+  assert(tell_run(later) >= 0 && lib_history_apply_batch(u) == 1);
+  cJSON_DeleteItemFromObject(at("tt0000210"), "_wetrakrTell");
+  account_copy("tt0000210", 0, one, cJSON_GetObjectItem(cJSON_GetObjectItem(at("tt0000210"), "state"), "lastWatched")->valuestring);
+  assert(noted("tt0000210") && lib_history_apply_batch(u) == 1);
+  assert(sb_watched_bits_count(cJSON_GetObjectItem(cJSON_GetObjectItem(at("tt0000210"), "state"), "watched")->valuestring) == 1);
+  assert(tell_run(later) == 1 && !noted("tt0000210"));
+  snprintf(text, sizeof text, "tt0000210 0 0 [{\"season\":1,\"episode\":2},{\"season\":1,\"episode\":3}]");
+  assert(!strcmp(watched, text) && cJSON_GetObjectItem(takenBack, "e2") && cJSON_GetObjectItem(takenBack, "e3"));
+  cJSON_Delete(u);
+  free(three);
+  free(one);
+}
+static void taken_test(double later) { /* taken out of My List in the account's own app */
+  tracking = cJSON_Parse("[{\"type\":\"movie\",\"status\":\"planning\",\"ids\":{\"imdb\":\"tt0000501\"}},"
+                         "{\"type\":\"movie\",\"status\":\"planning\",\"ids\":{\"imdb\":\"tt0000502\"}}]");
+  const char *old = "2026-01-01T00:00:00.000Z";
+  account_save("tt0000501", "movie", 0, old);
+  account_save("tt0000502", "movie", 0, old);
+  account_save("tt0000503", "movie", 0, old);
+  account_save("tt0000501", "movie", 1, old);
+  account_save("tt0000503", "movie", 1, old); /* not in Planning */
+  assert(lib_wetrakr_taken_out(at("tt0000501")) && !lib_wetrakr_taken_out(at("tt0000502")));
+  int out = planningOut;
+  tell_run(later);
+  assert(planningOut == out + 1 && !noted("tt0000501") && !noted("tt0000503"));
+  account_save("tt0000502", "movie", 1, old);
+  account_save("tt0000502", "movie", 0, old); /* and back: not taken out, and there already */
+  tell_run(later);
+  assert(planningOut == out + 1 && !noted("tt0000502"));
+  cJSON_Delete(tracking);
+  tracking = NULL;
+}
 static void tell_test(void) {
   const double later = ((double)time(NULL) + 100) * 1000;
   cJSON *rest = lib;
@@ -260,9 +454,9 @@ static void tell_test(void) {
   /* an account seen for the first time: what was watched before that is not sent */
   account_copy("tt0000201", 1, NULL, "2026-01-05T10:00:00.000Z");
   assert(!noted("tt0000201") && !arrivals && !tellSince);
-  assert(!lib_wetrakr_untold_log());
+  assert(!untold());
   assert(tell_run(1767700000000.0) == 0 && cJSON_GetArraySize(tellSince) == 1); /* 2026-01-06 */
-  assert(lib_wetrakr_untold_log() == 1); /* (told in the log) */
+  assert(untold() == 1); /* (told in the log) */
   /* since then: a film never here, one watched again; with the day it was watched, and once */
   account_copy("tt0000202", 1, NULL, "2026-01-07T10:20:30.500Z");
   assert(noted("tt0000202") && arrivals == 1);
@@ -366,6 +560,9 @@ static void tell_test(void) {
   free(five);
   cJSON_Delete(videos);
 
+  undone_test(later);
+  taken_test(later);
+
   /* Nuvio's note (nuvio_merge.c): each episode with its own day; one unmarked since is left out */
   acctKind = "nuvio";
   cJSON_AddItemToObject(
@@ -378,6 +575,13 @@ static void tell_test(void) {
   queued = 0;
   assert(tell_run(later) == 2 && !noted("tt0000211") && !strcmp(day, "2023-11-14T22:15:00.000Z"));
   assert(own("tt0000211", "episode:1:1") && own("tt0000211", "episode:1:3") && !own("tt0000211", "episode:1:4"));
+  cJSON_AddItemToObject(lib, "tt0000212", cJSON_Parse("{\"_id\":\"tt0000212\",\"type\":\"series\",\"name\":\"S\","
+      "\"removed\":false,\"temp\":false,\"_wetrakrTell\":{\"at\":5,\"undo\":{\"episode:1:1\":[\"n1\"],\"episode:1:2\":[\"n2\"]}},"
+      "\"state\":{\"nvEps\":[\"1:2\"],\"wetrakrOwnership\":{"
+      "\"episode:1:1\":{\"play_ids\":[\"n1\"],\"unmapped\":0,\"local_base\":0,\"known\":true,\"episode\":true,\"local_watched\":false,\"suppress_remote\":false},"
+      "\"episode:1:2\":{\"play_ids\":[\"n2\"],\"unmapped\":0,\"local_base\":0,\"known\":true,\"episode\":true,\"local_watched\":false,\"suppress_remote\":false}}}}"));
+  lib_invalidate();
+  assert(tell_run(later) == 1 && !strcmp(watched, "tt0000212 0 0 [{\"season\":1,\"episode\":1}]"));
   acctKind = NULL;
   cJSON_Delete(lib);
   lib = rest;
