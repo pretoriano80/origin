@@ -2098,6 +2098,8 @@ int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs,
       sl = f_slist_append(sl, h);
   }
   f_easy_setopt(c, CURLOPT_URL, url);
+  if (!headers || !strcasestr(headers, "cookie:")) /* (the addon's own are sent alone) */
+    f_easy_setopt(c, CURLOPT_COOKIEFILE, "");
   f_easy_setopt(c, CURLOPT_HEADERFUNCTION, pipe_hdr);
   f_easy_setopt(c, CURLOPT_HEADERDATA, &x);
   f_easy_setopt(c, CURLOPT_WRITEFUNCTION, pipe_data);
@@ -2134,7 +2136,11 @@ int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs,
 /* ---- ranged reads ---------------------------------------------------------------------------- */
 struct NetRange {
   CURL *c;
-  int follow; /* 1: redirects followed (an addon's link); 0: a resolved address, a redirect comes back as NR_MOVED */
+  int follow; /* 0: a resolved address, a redirect comes back as NR_MOVED; 1: an addon's link, followed at every read;
+                 2 (as made): followed once, then read where it led */
+  char link[4096], direct[4096]; /* (2) the link last followed and where it led ("" nowhere yet) */
+  long long size; /* ...and the file's size there, -1 unknown */
+  int fresh; /* ...and nothing read from it yet */
   char eff[4096]; /* where the last good read came from (its redirects followed) */
   char loc[4096]; /* a redirect not followed: where it pointed */
   char why[256]; /* the last failure in curl's words, for the log (hosts only: debrid links carry tokens) */
@@ -2273,7 +2279,7 @@ NetRange *net_range_new(void) {
     free(r);
     return NULL;
   }
-  r->follow = 1;
+  r->follow = 2;
   return r;
 }
 void net_range_strict(NetRange *r, int on) {
@@ -2282,7 +2288,7 @@ void net_range_strict(NetRange *r, int on) {
 }
 void net_range_follow(NetRange *r, int on) {
   if (r)
-    r->follow = on;
+    r->follow = on != 0;
 }
 const char *net_range_url(NetRange *r) {
   return r ? r->eff : "";
@@ -2327,8 +2333,8 @@ void net_range_free(NetRange *r) {
     f_easy_cleanup(r->c);
   free(r);
 }
-int net_range_get(NetRange *h, const char *url, long long start, long len, unsigned char **out, long *got,
-                  long long *total, int *httpStatus, int timeoutMs) {
+static int range_read(NetRange *h, const char *url, int follow, long long start, long len, unsigned char **out,
+                      long *got, long long *total, int *httpStatus, int timeoutMs) {
   *out = NULL;
   *got = 0;
   if (total)
@@ -2357,12 +2363,13 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
   char rg[64];
   snprintf(rg, sizeof rg, "%lld-%lld", start, start + len - 1);
   f_easy_setopt(c, CURLOPT_URL, url);
+  f_easy_setopt(c, CURLOPT_COOKIEFILE, ""); /* (a host's redirect may set a cookie its file asks for: this handle's) */
   f_easy_setopt(c, CURLOPT_RANGE, rg);
   f_easy_setopt(c, CURLOPT_HEADERFUNCTION, range_hdr);
   f_easy_setopt(c, CURLOPT_HEADERDATA, &r);
   f_easy_setopt(c, CURLOPT_WRITEFUNCTION, range_data);
   f_easy_setopt(c, CURLOPT_WRITEDATA, &r);
-  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, h->follow ? 1L : 0L);
+  f_easy_setopt(c, CURLOPT_FOLLOWLOCATION, follow ? 1L : 0L);
   f_easy_setopt(c, CURLOPT_MAXREDIRS, 5L);
   f_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
   f_easy_setopt(c, CURLOPT_CONNECTTIMEOUT_MS, 6000L);
@@ -2417,7 +2424,7 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
     return NR_OK;
   } /* full, or a server that cut the response: what came */
   free(r.buf);
-  if (!h->follow && r.status >= 300 && r.status < 400) {
+  if (!follow && r.status >= 300 && r.status < 400) {
     char *l = NULL;
     f_easy_getinfo(c, CURLINFO_REDIRECT_URL, &l);
     snprintf(h->loc, sizeof h->loc, "%s", l ? l : "");
@@ -2446,6 +2453,39 @@ int net_range_get(NetRange *h, const char *url, long long start, long len, unsig
   if (r.status >= 400)
     return NR_HTTP;
   return NR_NET;
+}
+/* An addon's link most often sends the reader on to the file's server. Asking the link again for every part costs a
+   round trip (and the addon's own work) each time, which made small reads several times slower than the server is */
+int net_range_get(NetRange *h, const char *url, long long start, long len, unsigned char **out, long *got,
+                  long long *total, int *httpStatus, int timeoutMs) {
+  long long t = -1;
+  int e;
+  if (h && h->follow == 2 && h->direct[0] && !strcmp(h->link, url)) {
+    e = range_read(h, h->direct, 0, start, len, out, got, &t, httpStatus, timeoutMs);
+    if (total)
+      *total = t;
+    if (e == NR_OK && (t < 0 || h->size < 0 || t == h->size)) {
+      h->fresh = 0;
+      return e;
+    }
+    h->direct[0] = 0; /* expired, moved or failing: the link is asked again */
+    if (e == NR_HTTP && h->fresh)
+      h->follow = 1; /* (good only through the link: it wants the link's name and password, or serves once) */
+    if (e == NR_NET || e == NR_TIMEOUT || e == NR_BUSY)
+      return e; /* ...by the caller's next try: this one has had its time */
+    free(*out); /* (another file's bytes) */
+  }
+  e = range_read(h, url, !h || h->follow, start, len, out, got, &t, httpStatus, timeoutMs);
+  if (total)
+    *total = t;
+  if (e == NR_OK && h->follow == 2 && strcmp(h->eff, url) && strlen(url) < sizeof h->link &&
+      strlen(h->eff) < sizeof h->eff - 1) { /* (one that may have been cut is not kept) */
+    snprintf(h->link, sizeof h->link, "%s", url);
+    snprintf(h->direct, sizeof h->direct, "%s", h->eff);
+    h->size = t;
+    h->fresh = 1;
+  }
+  return e;
 }
 
 /* ---- a connection kept open for a WebSocket (net.h, net_ws_*) ------------------------------------------------ */

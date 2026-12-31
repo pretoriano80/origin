@@ -168,9 +168,8 @@ static void hero_list(int a, int b) {
   Ph *p = cur();
   if (!p->hasHero)
     return;
-  int had = lib_has(p->hero.id);
-  lib_toggle(&p->hero);
-  toast(T(had ? "Removed from your Library" : "Added to your Library"), 1800, NULL);
+  int had = lib_has(p->hero.id), done = lib_toggle(&p->hero);
+  toast(T(!done ? "Could not load title" : had ? "Removed from your Library" : "Added to your Library"), 1800, NULL);
 }
 static void open_settings(int a, int b) {
   (void)a;
@@ -394,7 +393,7 @@ static void tablet_hero_ahead(Ph *p, float w, float h) {
 }
 static void hero_type_line(const Item *it, char *out, size_t cap) {
   const char *kind = !strcmp(it->type, "movie") ? T("Movie") : T("Series");
-  snprintf(out, cap, "%s%s%s", kind, it->metaLine[0] ? "  •  " : "", it->metaLine);
+  snprintf(out, cap, "%s%s%s", kind, it->metaLine[0] ? "  •  " : "", phone_meta(it->metaLine));
 }
 static void tablet_hero_text(Ph *p, const Item *it, float x, float y, float w, float h, float a) {
   char lb[512], meta[128];
@@ -531,9 +530,9 @@ static float hero_draw(Ph *p, float y) {
       text_draw(phone_name(it), bx, ty - text_line_height(land ? 26 : 22), land ? 26 : 22, 800, PH_TXT, -0.5f, row,
                 ALIGN_LEFT);
     if (it->metaLine[0])
-      text_draw(it->metaLine, bx, my, PH_TX_SMALL + 1, 600, WHITE_A(235), 0, row, ALIGN_LEFT);
+      text_draw(phone_meta(it->metaLine), bx, my, PH_TX_SMALL + 1, 600, WHITE_A(235), 0, row, ALIGN_LEFT);
   } else if (it->metaLine[0])
-    text_draw(it->metaLine, x + w / 2, my, PH_TX_SMALL + 1, 600, WHITE_A(235), 0, row, ALIGN_CENTER);
+    text_draw(phone_meta(it->metaLine), x + w / 2, my, PH_TX_SMALL + 1, 600, WHITE_A(235), 0, row, ALIGN_CENTER);
   phone_button(plabel, "play", bx, by, pw, 44, 1, hero_play, 0, 0);
   phone_button(llabel, lib_has(it->id) ? "check" : "plus", bx + pw + 10, by, lw, 44, 0, hero_list, 0, 0);
   gfx_scale_pop();

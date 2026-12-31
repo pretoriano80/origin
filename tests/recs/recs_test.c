@@ -61,6 +61,8 @@ static void synthetic(void) {
   CHECK(barely == 0, "under 5%% watched is ignored");
   CHECK(started >= 0.48, "a series just started counts as being watched (%.3f)", started);
   CHECK(recs_seed_weight(1, 0.1, 0, 1, 4) > fresh, "a series 4 episodes in counts more than a film");
+  CHECK(recs_tried(0.1, 0, 0) && !recs_tried(0.3, 0, 0) && !recs_tried(0, 1, 0) && !recs_tried(0.1, 0, 1),
+        "a film left early was only tried; one marked watched, or a series, was not");
   CHECK(recs_key(5, 'm') != recs_key(5, 't'), "movie and tv ids kept apart");
   CHECK(recs_days("1970-01-02") == 1 && recs_days("2026-11-08") > 20000, "date to days");
 
@@ -559,6 +561,13 @@ static void t_rows(void) {
       if (d[i].family == RF_BYW && d[i].seed == 7)
         seven++;
     CHECK(seven == 0, "rows: a seed with too little material (5 titles) gets no byw row");
+    static RecRowDef d2[160];
+    seeds[0].tried = 1;
+    int n2 = recs_rows_build(&cx, d2, 160), zero = 0;
+    seeds[0].tried = 0;
+    for (int i = 0; i < n2; i++)
+      zero += d2[i].family == RF_BYW && d2[i].seed == 0;
+    CHECK(zero == 0 && count_fam(d2, n2, RF_BYW) == 5, "rows: a film only tried names no row, another one does");
   }
   CHECK(count_fam(d, n, RF_CHART) == 2 && count_fam(d, n, RF_TREND) == 1, "rows: two charts and trending");
   int ok = 1;
@@ -753,6 +762,13 @@ static void t_rows(void) {
     CHECK(pin == 3 && fl,
           "providers: India has 3 (no Disney+), each with a vote floor, popularity sort, region in path and key (%d)",
           pin);
+    c2.region = "US";
+    k = recs_rows_build(&c2, d, 160);
+    int prime = 0;
+    for (int i = 0; i < k; i++)
+      if (d[i].family == RF_PROVIDER && has(d[i].title, "Prime Video"))
+        prime += has(d[i].path, "watch_region=US&with_watch_providers=9%7C119&");
+    CHECK(prime == 1, "providers: Prime Video is asked for by both of its numbers");
     c2.region = "IE";
     k = recs_rows_build(&c2, d, 160);
     pr = 0;

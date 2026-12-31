@@ -943,6 +943,8 @@ static void shaped_free(Shaped *s) {
    bold: a fallback face drawn for a heavy weight (it has one weight only): its outlines are thickened */
 static float shape_run(Shaped *out, Font *f, const uint32_t *cps, int a, int b, int rtl, int px, float tracking,
                        float penX, hb_script_t sc, int bold) {
+  if (rtl)
+    tracking = 0; /* Arabic letters join: apart they are broken, closer they overlap, and their marks stray */
   font_size(f, px);
   hb_buffer_t *buf = hb_buffer_create();
   hb_buffer_add_codepoints(buf, cps, b, a, b - a);

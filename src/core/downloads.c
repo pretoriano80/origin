@@ -50,6 +50,7 @@ static Uint32 netChecked;
 static unsigned lookup;
 static Stream candidate;
 static int candidateFound, twins;
+static int candidateWorse; /* 1: there is no room for it */
 static SDL_Thread *worker;
 static Transfer transfer;
 static char directory[448];
@@ -688,6 +689,9 @@ static int match(const Entry *e, const Stream *s) {
   return (e->name[0] || e->description[0]) && !strcmp(e->name, s->name) && !strcmp(e->description, s->title);
 }
 
+/* the line a source is weighed against: a phone's storage is what is short, not the line. A file of up to about 16 Mbps
+   goes before a remux of twice that and more, which is still taken when there is nothing lighter */
+#define LINE_MBPS 40
 static int resolution(const Stream *s) {
   char label[850];
   best_stream_info(s, label, sizeof label);
@@ -725,11 +729,20 @@ static void on_sources(StreamGroup *group, int index, void *ud) {
         if (height < 0 || height > e->maxRes)
           continue;
       }
-      const Stream *both[] = { &candidate, s }, **options = both + !candidateFound; /* (the first is scored too) */
-      BestRate rate;
-      if (best_pick_l(options, 1 + candidateFound, best_dur(NULL, e->item.type), NULL, 10000, &rate, &langs) == s &&
-          !rate.noPicture) {
+      double dur = best_dur(NULL, e->item.type);
+      BestRate rate = { 0 };
+      best_pick_l(&s, 1, dur, NULL, LINE_MBPS, &rate, &langs);
+      /* (not dropped: a text can give the size of the whole season) */
+      int large = rate.sized && !check_space((long long)(rate.need * dur * 60 / 8 * 1e6) - e->item.bytes);
+      int worse = large;
+      if (worse > candidateWorse && candidateFound)
+        continue;
+      int rival =
+          candidateFound && worse == candidateWorse; /* (a better one takes its place only if it can be played) */
+      const Stream *both[] = { &candidate, s }, **options = both + !rival; /* (the first is scored too) */
+      if (best_pick_l(options, 1 + rival, dur, NULL, LINE_MBPS, &rate, &langs) == s && !rate.noPicture) {
         candidate = *s;
+        candidateWorse = worse;
         candidateFound = 1;
       }
     }
@@ -942,6 +955,7 @@ void downloads_pump(void) {
       begin_transfer(e, e->source);
     } else {
       e->item.state = DL_FINDING;
+      candidateWorse = 0;
       candidateFound = twins = 0;
       sb_meta(e->item.type, e->item.id, on_title, (void *)(uintptr_t)++lookup);
     }

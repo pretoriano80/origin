@@ -38,16 +38,18 @@ static int fetches;
 const char *store_data_dir(void) {
   return dir;
 }
+static int liveTab;
 const char *store_get(const char *key, const char *def) {
-  (void)key;
-  return def;
+  return liveTab && !strcmp(key, "liveTab") ? "true" : def;
 }
 void store_set(const char *key, const char *value) {
   (void)key;
   (void)value;
   storeSets++;
 }
+static int writes;
 int store_write_atomic(const char *path, const void *data, size_t len) {
+  writes++;
   if (failWrite)
     return 0;
   FILE *f = fopen(path, "wb");
@@ -161,8 +163,13 @@ int plat_random(void *buf, int n) {
     b[i] = (unsigned char)(c++ * 37);
   return 1;
 }
+static double nowIs = 100;
+static float idleIs = 5;
 double app_now(void) {
-  return 100;
+  return nowIs;
+}
+float app_idle(void) {
+  return idleIs;
 }
 
 /* ---- helpers ---- */
@@ -212,7 +219,7 @@ int main(void) {
   snprintf(path, sizeof path, "%s/iptv-lists.json", dir);
   FILE *f = fopen(path, "wb");
   fprintf(f, "[{\"id\":\"%s\",\"name\":\"Kept\",\"url\":\"http://kept.example/list.m3u?k=1\",\"at\":%ld,\"n\":9}]", LID,
-          (long)time(NULL));
+          (long)time(NULL) - 13 * 3600);
   fclose(f);
   char *kept = playlist(9, 0, 1);
   char ck[40];
@@ -233,6 +240,23 @@ int main(void) {
   CHECK(iptv_is_def(defs[0].url) && !strcmp(defs[0].url, defs[0].path) && strlen(defs[0].key) < sizeof defs[0].key);
   CHECK(!strcmp(defs[1].title, "Sport \xc2\xb7 Kept") && !strcmp(defs[2].title, "Film \xc2\xb7 Kept"));
   CHECK(fetches == 0);
+  /* a phone: the list is 13 hours old, and still nobody looked at a channel. With the first one asked for it is due */
+  liveTab = 1;
+  iptv_only_when_asked(1);
+  iptv_tick(0);
+  CHECK(fetches == 0);
+  iptv_catalog(defs[1].url, 0, 20, 1, on_items, NULL);
+  pump();
+  clear_got();
+  gotCalls = 0;
+  iptv_tick(0);
+  CHECK(fetches == 1 && !strncmp(lastFetchUrl, "http://kept.example/", 20));
+  char *same = playlist(9, 0, 1);
+  answer_fetch(200, same);
+  free(same);
+  iptv_only_when_asked(0);
+  liveTab = 0;
+  fetches = 0;
   CHECK(iptv_live_defs(defs, 40, "someaddon") == 0 && iptv_live_defs(defs, 40, "iptv:nope") == 0);
   CHECK(iptv_live_defs(defs, 40, "iptv:aaaaaaaa") == 3 && iptv_live_defs(defs, 0, "") == 0);
   CHECK(iptv_live_defs(defs, 2, "") == 2); /* never past the room */
@@ -340,9 +364,18 @@ int main(void) {
   iptv_tick(0);
   CHECK(fetches == 2 && !strncmp(lastFetchUrl, "http://kept.example/", 20)); /* (one at a time, the kept one first) */
   body = playlist(12, 1, 2);
+  int was = writes;
+  idleIs = 0.2f; /* the remote is in use: not written yet, and after a minute all the same */
   answer_fetch(200, body);
   free(body);
   iptv_tick(0);
+  CHECK(writes == was);
+  nowIs += 61;
+  iptv_tick(1);
+  CHECK(writes == was + 1);
+  idleIs = 5;
+  iptv_tick(1);
+  CHECK(writes == was + 1);
   CHECK(!strcmp(iptv_order_label(LID, -1, 1), "News"));
   CHECK(!strcmp(iptv_order_label(LID, 0, 0), "Chan 2"));
   CHECK(!strcmp(iptv_order_label(LID, 0, 1), "Chan 8"));

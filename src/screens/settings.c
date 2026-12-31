@@ -2973,20 +2973,36 @@ static void logout(void) {
   if (!saved)
     toast(T("Sign-out could not be saved. Retrying…"), 6000, NULL);
 } /* (the other account, if one is kept, carries on) */
+static void addon_rows_again(void) { /* the focus stays on its addon, or on the row that takes its place */
+  int ac = cat_of(addonS), here = ac >= 0 && S.cat == ac;
+  char at[sizeof addonS[0].k] = "";
+  if (here && S.idx >= 0 && S.idx < cats[ac].n)
+    snprintf(at, sizeof at, "%s", addonS[S.idx].k);
+  if (ac >= 0)
+    cats[ac].n = addon_opts();
+  if (here && S.idx >= cats[ac].n)
+    S.idx = cats[ac].n - 1;
+  for (int i = 0; here && *at && i < cats[ac].n; i++)
+    if (!strcmp(addonS[i].k, at)) {
+      S.idx = i;
+      break;
+    }
+  subs_provider_opts();
+  tabs_refresh();
+  rows_refresh();
+}
+void settings_addons_changed(void) {
+  if (SCR != SCR_SET)
+    return; /* (made when it opens) */
+  addon_rows_again();
+  S.dirty = 1;
+}
 static void on_sync_addons(int changed, void *ud) {
   (void)ud;
   toast(T(changed ? "Addons updated" : "Addons up to date"), 2000, NULL);
   if (changed)
     board_addons_changed();
-  int ac = cat_of(addonS);
-  if (ac >= 0) {
-    cats[ac].n = addon_opts();
-    if (S.cat == ac && S.idx >= cats[ac].n)
-      S.idx = cats[ac].n - 1;
-  }
-  subs_provider_opts();
-  tabs_refresh();
-  rows_refresh();
+  addon_rows_again();
   S.dirty = 1;
 }
 static void on_logout_asked(int yes, void *ud) {
@@ -3492,12 +3508,7 @@ static void set_val(Setting *o, const char *v, int dir) {
   if (!strncmp(o->k, "adOn_", 5)) {
     board_addons_changed();
     board_hero_changed(); /* (the catalogue chosen may be the one gone, or back) */
-    int ac = cat_of(addonS);
-    if (ac >= 0)
-      cats[ac].n = addon_opts();
-    subs_provider_opts();
-    tabs_refresh();
-    rows_refresh();
+    addon_rows_again();
     return;
   } /* an addon on/off here: rows, metadata and streams follow */
   if (!strcmp(o->k, "liveAddon"))
@@ -6003,12 +6014,12 @@ static void editor_field(int a, int b) { /* the keyboard back, when the system p
   osk_system_open(editor.draft, editor.field->kind);
 }
 static void draw_text_editor(void) {
-  int phone = form_touch();
+  int phone = form_touch(), rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
   float width = phone ? SB_W - 32 : 880;
   float x = (SB_W - width) / 2;
   float y = phone ? phone_content_top() + 16 : (SB_H - osk_height() - 180) / 2;
   gfx_rect(0, 0, SB_W, SB_H, PAGE);
-  line(T(editor.field->title), x, y, 56, phone ? 22 : 38, 700, SET_CURRENT, 0, width, ALIGN_LEFT);
+  line(T(editor.field->title), rtl ? x + width : x, y, 56, phone ? 22 : 38, 700, SET_CURRENT, 0, width, al);
   gfx_rrect(x, y + 62, width, 56, 12, WHITE_A(26));
   char dots[160];
   const char *shown = draft_shown();
@@ -6030,8 +6041,8 @@ static void draw_text_editor(void) {
       gfx_rect(x + 16 - off + tw + 1, y + 62 + 16, 2, 24, ACC | 0xff000000u);
     gfx_clip_pop();
   } else
-    line(shown[0] ? shown : T(editor.field->placeholder), x + 16, y + 62, 56, phone ? 17 : 26, 500,
-         shown[0] ? SET_CURRENT : SET_VALUE, 0, width - 32, ALIGN_LEFT);
+    line(shown[0] ? shown : T(editor.field->placeholder), rtl ? x + width - 16 : x + 16, y + 62, 56, phone ? 17 : 26,
+         500, shown[0] ? SET_CURRENT : SET_VALUE, 0, width - 32, al);
   if (phone) {
     hit_act(x, y + 62, width, 56, editor_field, 0, 0);
     line(T("Cancel"), x, y + 130, 48, 17, 600, SET_CURRENT, 0, width / 2, ALIGN_LEFT);
@@ -6177,7 +6188,7 @@ static void draw(void) {
         preview_look(clx, y, CLW, cur_val(&lookS[0]));
     }
     float vis0 = -S.optsY.v - 120, vis1 = -S.optsY.v + CLH + 20;
-    for (int i = 0; i < S.optN; i++) {
+    for (int i = 0; i < S.optN && i < c->n; i++) { /* (drawn for a card's glass before the new category is laid out) */
       if (S.optY[i] + S.optH[i] < vis0 || S.optY[i] > vis1)
         continue; /* only what can be seen */
       float ry = S.optY[i] + S.ra[i].dy.v;

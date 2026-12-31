@@ -9,7 +9,7 @@
 #include "core/stremio.h"
 
 #define TMCOL_MAX_CARDS 2 /* collection cards one search keeps (the best matches) */
-#define TMCOL_MAX_FILMS 32 /* films one collection page lists: the earliest ones when it holds more */
+#define TMCOL_MAX_FILMS 80 /* films one collection page lists: the earliest ones when it holds more */
 
 typedef void (*TmcolCb)(ItemList *list, void *ud); /* list: malloc'd (itemlist_free), or NULL; always called once */
 

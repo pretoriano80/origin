@@ -436,8 +436,10 @@ static void play_act(int i, int b) {
   tween_set(&S.k, 0);
   if (S.kind[i] != R_PLAIN) /* the last played and the best rows: chosen by the app, a failure moves on by itself */
     app_play_auto(&s, S.type, S.id, S.vid, 0);
-  else
+  else {
+    s.picked = 1;
     app_play(&s, S.type, S.id, S.vid, 0);
+  }
 }
 
 static int downloadable(int i) {

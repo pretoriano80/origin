@@ -1,4 +1,5 @@
-/* A picture that failed, or whose colours were asked for late, still arrives (see run.sh). */
+/* A picture that failed, or whose colours were asked for late, still arrives, and one is never loaded twice at once
+   (see run.sh). */
 #include <SDL2/SDL.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -24,10 +25,17 @@ const char *store_get(const char *k, const char *d) {
 static unsigned char *png;
 static int pngLen;
 static _Atomic int netStatus, asked; /* 200: the picture; anything else: that status and no body */
+static _Atomic int held, inNet, mostNet; /* held: no answer comes; how many wait for one at once */
 unsigned char *net_fetch_sync(const char *url, size_t *len, int *status, int timeoutMs) {
   (void)url;
   (void)timeoutMs;
   asked++;
+  int in = ++inNet;
+  if (in > mostNet)
+    mostNet = in;
+  while (held)
+    usleep(200);
+  inNet--;
   *status = netStatus;
   *len = 0;
   if (*status != 200)
@@ -157,6 +165,34 @@ static GLuint show(const char *url, int s) {
   }
   return t;
 }
+/* a picture on the screen is read again for its colours, and its texture is let go meanwhile (the app sent to the back,
+   or the memory guard): asked for once more, it is still one worker's */
+static void twice(const char *url, int guard) {
+  Palette p;
+  CHECK(show(url, 3) != 0);
+  for (int i = 0; i < 80 && guard; i++) { /* (over the guard's 1 MB) */
+    char u[40];
+    snprintf(u, sizeof u, "http://h/fill%d", i);
+    CHECK(show(u, 3) != 0);
+  }
+  held = 1;
+  mostNet = 0;
+  img_palette(url, 64, 64, 0, &p);
+  for (int i = 0; i < 5000 && !inNet; i++)
+    usleep(200);
+  CHECK(inNet == 1);
+  if (guard)
+    img_release_unused(1);
+  else
+    img_background();
+  CHECK(!find(url, fnv(url))->tex);
+  img_palette(url, 64, 64, 0, &p);
+  usleep(30000);
+  CHECK(mostNet == 1);
+  held = 0;
+  rest();
+  CHECK(show(url, 3) != 0); /* (and it comes back) */
+}
 int main(void) {
   unsigned char px[64 * 64 * 4];
   for (int i = 0; i < 64 * 64; i++) {
@@ -198,6 +234,9 @@ int main(void) {
     img_palette("http://h/up", 64, 64, 0, &p);
   rest();
   CHECK(asked == n);
+
+  twice("http://h/back", 0);
+  twice("http://h/guard", 1);
 
   /* the network goes for three minutes with a picture on the screen: it comes in the minute after */
   netStatus = 0;

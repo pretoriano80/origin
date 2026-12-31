@@ -40,6 +40,8 @@ unsigned iptv_phone_generation(void); /* bumps when a playlist came in from the 
    after 12 hours; Live TV on, nothing playing: busy 0). Returns a number that changes when the channels, or the
    playlists themselves, changed: the Live TV tab's rows are made again */
 unsigned iptv_tick(int busy);
+void iptv_only_when_asked(int on); /* 1 = a playlist and its guide are fetched again only once channels are asked for */
+void iptv_looked(void); /* Live TV is open: that asks for them */
 unsigned iptv_generation(void);
 unsigned iptv_clock_generation(void); /* the part of it that is only what is on: the minute moving on, a guide read */
 

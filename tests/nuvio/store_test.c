@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
+#include <utime.h>
 #include <SDL2/SDL.h>
 #include <unistd.h>
 void plat_thread_background(int nice) {
@@ -203,6 +205,27 @@ static void unreadable_state(const char *base) {
   store_init(d);
   CHECK(has(d, "state.json.corrupt", "{\"uiLang\":") && !exists(d, "state.json.unreadable"),
         "a damaged one still goes to .corrupt");
+}
+/* the start makes the folder of the profiles' files, and removes what a save cut short left behind */
+static void folder_ready(const char *base) {
+  static const char *const LEFT[] = { "state.json.7.tmp", "state.json.bak.12.tmp", "acct/A.json.3.tmp" },
+                           *const STAY[] = { "state.json.tmp", "notes.7.tmp", "acct/A.json", "state.json.x7.tmp",
+                                             "acct/B.json.4.tmp" };
+  char d[1200], p[1300];
+  struct utimbuf old = { time(NULL) - 3600, time(NULL) - 3600 };
+  fresh_dir(base, "f-tmp", d, sizeof d);
+  store_init(d);
+  CHECK(exists(d, "acct") && exists(d, "cache"), "a new start makes the profiles' folder");
+  for (int i = 0; i < 3 + 5; i++) {
+    const char *n = i < 3 ? LEFT[i] : STAY[i - 3];
+    put(d, n, "{}");
+    snprintf(p, sizeof p, "%s/%s", d, n);
+    if (i < 7)
+      utime(p, &old); /* (the last one was written just now) */
+  }
+  store_init(d);
+  for (int i = 0; i < 3 + 5; i++)
+    CHECK(exists(d, i < 3 ? LEFT[i] : STAY[i - 3]) == (i >= 3), i < 3 ? LEFT[i] : STAY[i - 3]);
 }
 /* a state taken from state.json.bak is dirty: a flush writes it back as state.json, so the next start finds it; and a
    sign-out removes the three side files, which hold the sign-in key */
@@ -580,6 +603,7 @@ int main(int argc, char **argv) {
   struct stat st;
   snprintf(p, sizeof p, "%s/acct/nv-x-p1.json", argv[1]);
   CHECK(stat(p, &st) != 0, "sign-out leaves no file behind");
+  folder_ready(argv[1]);
   unreadable_state(argv[1]);
   restored_and_forgotten(argv[1]);
   failed_print(argv[1]);

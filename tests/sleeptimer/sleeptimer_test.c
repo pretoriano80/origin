@@ -20,6 +20,8 @@ int main(void) {
   assert(s.mode == 15 && sleep_left(&s, 1000) == 15 && sleep_left(&s, 1001) == 15 && sleep_left(&s, 1060) == 14);
   assert(sleep_tick(&s, 1000 + 839) == SLEEP_NOTHING);
   assert(sleep_tick(&s, 1000 + 840) == SLEEP_WARN && sleep_tick(&s, 1000 + 841) == SLEEP_NOTHING);
+  assert(!sleep_fading(&s, 1000 + 879) && sleep_fading(&s, 1000 + 880) == 20 && sleep_fading(&s, 1000 + 899) == 1);
+  assert(!sleep_fading(&s, 1000 + 900));
   assert(sleep_tick(&s, 1000 + 900) == SLEEP_NOW && s.mode == SLEEP_OFF);
   assert(sleep_tick(&s, 1000 + 901) == SLEEP_NOTHING);
   sleep_step(&s, 0, 0);

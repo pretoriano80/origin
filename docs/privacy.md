@@ -77,6 +77,13 @@ parts say so.
 - **Previews and trailers.** With previews on, Origin can look up clips for the card you rest on and the ones next to
   it. Choosing Trailer looks one up too. Origin may ask IMDb, Cinemeta, YouTube, public Piped servers, or matching
   addons and the trailer hosts they name. "The title itself" previews ask matching addons for stream links.
+- **Another app as the player** (Android, off by default): when you choose Settings > Playback > Player > Another app,
+  each stream you play goes to a video player on the device that you pick. That app gets the stream's address, the title
+  and the place to begin, and tells Origin where it stopped. The address can hold a key of your debrid service or addon,
+  or name your playlist's provider. That app then contacts the server by itself, and its own privacy policy applies.
+- **Downloads on a phone or tablet**: when you save a film or an episode, or a whole season, Origin asks your addons for
+  the stream links of what you chose, again when a link has run out, and gets the files from the servers those links
+  name, also while the app is not in front. The files stay on your device until you delete them.
 - **Seek previews** are off by default. When enabled on Android, webOS or Windows, Origin reads the film's index from the
   current stream provider a few seconds after playback starts, and moving along the seek bar can request extra byte
   ranges from it. Origin decodes a nearby frame locally and keeps the thumbnail in memory while seeking. It sends

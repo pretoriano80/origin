@@ -368,6 +368,38 @@ static int play_target(char *vid, size_t cap) {
   }
   return 0;
 }
+/* "Watch from the beginning", as on the TV's page: there is a place to go on from, and the stream it was playing is
+   remembered (that one plays, from 0) */
+static int restart_target(char *vid, size_t cap, Stream *st) {
+  const cJSON *ls = resume_state();
+  if (!ls || js_num(ls, "timeOffset", 0) <= 60000 || !play_target(vid, cap))
+    return 0;
+  if (is_series() && strcmp(js_str(ls, "video_id", ""), vid))
+    return 0;
+  return sb_resume_stream(ID(), vid, st);
+}
+static int restart_can(void) { /* (worked out again when the library changes, not at every frame) */
+  static unsigned ver = ~0u, gen;
+  static const cJSON *meta;
+  static int can;
+  if (ver != lib_version() || gen != D.gen || meta != D.meta) {
+    char vid[80];
+    Stream st;
+    ver = lib_version();
+    gen = D.gen;
+    meta = D.meta;
+    can = restart_target(vid, sizeof vid, &st);
+  }
+  return can;
+}
+static void restart_act(int a, int b) {
+  (void)a;
+  (void)b;
+  char vid[80];
+  Stream st;
+  if (restart_target(vid, sizeof vid, &st))
+    app_play_auto(&st, D.p.it.type, ID(), vid, 1);
+}
 static void shuffle_act(int a, int b) {
   (void)a;
   (void)b;
@@ -390,9 +422,8 @@ static void list_streams_act(int a, int b) {
 static void mylist_act(int a, int b) {
   (void)a;
   (void)b;
-  int had = lib_has(ID());
-  lib_toggle(&D.it);
-  toast(T(had ? "Removed from your Library" : "Added to your Library"), 1800, NULL);
+  int had = lib_has(ID()), done = lib_toggle(&D.it);
+  toast(T(!done ? "Could not load title" : had ? "Removed from your Library" : "Added to your Library"), 1800, NULL);
 }
 static void trailer_act(int a, int b) {
   (void)a;
@@ -565,7 +596,7 @@ static float facts_draw(float y) {
     else if (cJSON_IsString(r))
       snprintf(ir, sizeof ir, "%s", r->valuestring);
   } else if (D.it.metaLine[0]) { /* the card's line until the details are in */
-    text_draw(D.it.metaLine, CL, y + 2, PH_TX_BODY, 600, PH_TXT2, 0, CW, ALIGN_LEFT);
+    text_draw(phone_meta(D.it.metaLine), CL, y + 2, PH_TX_BODY, 600, PH_TXT2, 0, CW, ALIGN_LEFT);
     return y + 30;
   }
   float x = CL, x1 = CL + CW;
@@ -888,6 +919,10 @@ static void draw_page(void) {
     phone_button(pl, "play", CL, y, CW, 48, 1, play_act, 0, 0);
     gfx_opacity_pop();
     y += 48 + 10;
+    if (resume && has && restart_can()) {
+      phone_button(T("Watch from the beginning"), "restart", CL, y, CW, 48, 0, restart_act, 0, 0);
+      y += 48 + 10;
+    }
     y = tv ? channel_actions(y) : title_actions(y);
     if (is_series() && cJSON_GetArraySize(js_arr(D.meta, "videos")) > 1) {
       action_tile("shuffle", T("Shuffle episodes"), CL, y, CW, 0, shuffle_act);

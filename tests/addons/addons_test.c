@@ -95,6 +95,63 @@ int main(void) {
     eq("long: an unknown stand-in", addon_full("https://videos.example/.long/0123456789abcdef/a.json") ? "no" : "yes",
        "yes");
   }
+  /* a channel whose id is a whole address in base64 (a bridge to another app's plugins): short in the lists, itself in
+     the address that is asked, also on a long base; the same stand-in each time */
+  {
+    static char id[3000], id2[3000], want2[3200];
+    char s1[64], s2[64], s3[64];
+    strcpy(id, "cnc:");
+    for (int i = 4; i < 2996; i++)
+      id[i] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"[(i * 7 + i / 64) % 64];
+    strcpy(id + 2996, "a==");
+    strcpy(id2, id);
+    id2[2000] = id[2000] == 'x' ? 'y' : 'x';
+    eq("long id: kept", addon_id_short(id, s1, sizeof s1) && strlen(s1) < sizeof s1 ? "yes" : "no", "yes");
+    eq("long id: begins as it did", strncmp(s1, id, 40) ? "no" : "yes", "yes");
+    addon_id_short(id2, s2, sizeof s2);
+    addon_id_short(id, s3, sizeof s3);
+    eq("long id: another id, another stand-in", strcmp(s1, s2) ? "yes" : "no", "yes");
+    eq("long id: the same each time", s3, s1);
+    addon_url(u, sizeof u, "https://bridge.example/u/1", "stream", "tv", s1, NULL);
+    char *f = addon_full(u);
+    snprintf(want2, sizeof want2, "https://bridge.example/u/1/stream/tv/cnc%%3A%.*s%%3D%%3D.json", 2993, id + 4);
+    eq("long id: whole on the way out", f ? f : "(none)", want2);
+    free(f);
+    f = addon_id_full(s2);
+    eq("long id: itself again", f ? f : "(none)", id2);
+    free(f);
+    /* an addon whose prefix is longer than what the stand-in keeps is asked for its own channels, and only those */
+    cJSON *far = cJSON_Parse("{\"manifest\":{\"types\":[\"tv\"],\"resources\":[\"stream\"]}}");
+    cJSON *pre = cJSON_AddArrayToObject(cJSON_GetObjectItem(far, "manifest"), "idPrefixes");
+    char p50[51];
+    snprintf(p50, sizeof p50, "%s", id2);
+    cJSON_AddItemToArray(pre, cJSON_CreateString(p50));
+    eq("long id: a long prefix", addon_serves(far, "stream", "tv", s2) ? "asked" : "not asked", "asked");
+    p50[49] = p50[49] == 'x' ? 'y' : 'x';
+    cJSON_ReplaceItemInArray(pre, 0, cJSON_CreateString(p50));
+    eq("long id: another long prefix", addon_serves(far, "stream", "tv", s2) ? "asked" : "not asked", "not asked");
+    cJSON_Delete(far);
+    eq("a short id is itself", addon_id_short("tt0816692", s3, sizeof s3) ? s3 : "(none)", "tt0816692");
+    eq("a short id has none behind it", addon_id_full("tt0816692") ? "no" : "yes", "yes");
+    eq("an unknown stand-in", addon_id_full("cnc:abc~~0123456789abcdef") ? "no" : "yes", "yes");
+    static char huge[9001];
+    memset(huge, 'a', 9000);
+    eq("an id too long to ask for", addon_id_short(huge, s3, sizeof s3) || s3[0] ? "kept" : "left out", "left out");
+    /* more than are kept: the last ones are there, the first are gone */
+    char last[64] = "";
+    for (int i = 0; i < 9000; i++) {
+      snprintf(id2, sizeof id2, "cnc:%070d", i);
+      addon_id_short(id2, last, sizeof last);
+    }
+    f = addon_id_full(last);
+    eq("many long ids: the last", f ? f : "(none)", id2);
+    free(f);
+    eq("many long ids: the oldest left", addon_id_full(s1) ? "still there" : "gone", "gone");
+    eq("many long ids: which is known", addon_id_lost(s1) && !addon_id_lost(last) ? "yes" : "no", "yes");
+    eq("an ordinary id is never lost",
+       addon_id_lost("tt0816692") || addon_id_lost("a~~b") || addon_id_lost("news~~0123456789abcdef") ? "yes" : "no",
+       "no");
+  }
   /* a catalog asked with a genre picked from its options: that one, whether or not it is required, and the other
      required properties as the default row has them */
   {

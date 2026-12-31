@@ -657,6 +657,10 @@ void streams_close(int instant) {
   tween_to(&S.out, 0, 0.18f, EASE_IN_OUT);
   tween_to(&S.x, 32, 0.2f, EASE_CSS_EASEOUT);
 }
+void streams_played(const char *vid) {
+  if (S.open && vid[0] && strcmp(vid, S.vid))
+    streams_close(1);
+}
 static void play(int i) {
   const Stream *s = S.items[i];
   fpill_press(&S.pill);
@@ -669,8 +673,11 @@ static void play(int i) {
   }
   if (S.kind[i] != R_PLAIN) /* the last played and the best rows: chosen by the app, a failure moves on by itself */
     app_play_auto(s, S.type, S.id, S.vid, 0);
-  else
-    app_play(s, S.type, S.id, S.vid, 0);
+  else {
+    Stream c = *s;
+    c.picked = 1;
+    app_play(&c, S.type, S.id, S.vid, 0);
+  }
 }
 /* the best pick's details: the row grows into a panel that hugs the stream's own words (every line as the addon wrote
    it, wrapped, nothing cut), on the sheets' glass; a long one scrolls with Up/Down */

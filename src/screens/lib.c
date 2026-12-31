@@ -7,6 +7,7 @@
 #include "core/videos.h"
 #include "core/isotime.h"
 #include "core/keys.h"
+#include "core/addons.h"
 #include "core/i18n.h"
 #include "core/iptv_lists.h"
 #include "core/json.h"
@@ -30,9 +31,13 @@
 #define NF 7
 #define NB (NF + 2) /* the categories, then the type, then the sort */
 #define TYB NF /* the type: All, Movies or Shows, with the filters that are not a type themselves */
-#define COLS 5
 #define LW 300.0f /* the posters */
 #define LSTEP 352.0f
+#define COLS lib_cols()
+/* five posters a row, and one more for each that fits in a window wider than a TV's picture */
+static int lib_cols(void) {
+  return SB_W > 1920 ? 5 + (int)((SB_W - 1920) / LSTEP) : 5;
+}
 #define GRID_X 62.0f
 #define GRID_TOP 300.0f
 #define ROW0_Y (GRID_TOP + 36)
@@ -256,7 +261,10 @@ static void load(void) {
       continue;
     Row *o = &L.all[L.nall];
     memset(o, 0, sizeof *o);
-    snprintf(o->id, sizeof o->id, "%s", id);
+    if (strcmp(type, "tv"))
+      snprintf(o->id, sizeof o->id, "%s", id);
+    else
+      addon_id_short(id, o->id, sizeof o->id); /* (as sb_item_id) */
     if (series)
       answer(o, x);
     else
@@ -463,7 +471,7 @@ static const LibIt *at(int i) {
   LibIt *c = &L.cards[k].it;
   Item *it = &c->it;
   const cJSON *x = lib_get(o->id), *st = js_obj(x, "state");
-  const char *type = js_str(x, "type", ""), *vid = js_str(st, "video_id", "");
+  const char *type = js_str(x, "type", ""), *vid = lib_vid(x);
   memset(c, 0, sizeof *c);
   snprintf(it->id, sizeof it->id, "%s", o->id);
   it->video = vid_kind(type, it->id, js_str(x, "posterShape", NULL));
@@ -814,6 +822,12 @@ static void render_kept(const char *id) {
     }
 }
 static void tick(float dt) {
+  static int cols; /* the window got wider or narrower: the poster in focus is in another row */
+  if (cols != COLS) {
+    cols = COLS;
+    if (L.zone == 1)
+      tween_set(&L.gridY, -(L.idx / cols) * row_h());
+  }
   int changed = L.built && L.ver != lib_ver();
   if (changed && app_now() - L.loadAt < (app_idle() < 0.6f ? 0.2 : 1.5))
     changed = 0; /* a sync writes title after title: the grid follows at its own pace, the viewer's own change soon */

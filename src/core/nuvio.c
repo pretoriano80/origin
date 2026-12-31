@@ -371,11 +371,17 @@ static void keep_tokens(const cJSON *j) {
     cJSON_AddStringToObject(keep, "email", js_str(u, "email", ""));
     store_set_node("nvUser", keep);
   }
-  store_flush();
+  store_soon(); /* (also in the middle of a film; the refresh token before this one may be good no more) */
+}
+/* The server itself said that the session is over: its answer names the error. The page of a filter, of a hotspot or of
+   the server's own front (HTTP 403 and HTML, mostly) is no answer to that question: asked again later. */
+static int is_refusal(int st, const cJSON *j) {
+  return (st == 400 || st == 401 || st == 403) &&
+         (js_str(j, "error_code", NULL) || js_str(j, "error", NULL) || js_str(j, "msg", NULL));
 }
 static void on_refresh(int st, const cJSON *j, void *ud) {
   refreshing = 0;
-  int ok = st == 200 && js_str(j, "access_token", NULL), refused = st == 400 || st == 401 || st == 403;
+  int ok = st == 200 && js_str(j, "access_token", NULL), refused = is_refusal(st, j);
   if ((int)(intptr_t)ud != sessGen) { /* signed out (or in as somebody else) since: that session is not kept again, and
                                          only its logout still goes out */
     int n = nWaiting;
@@ -943,7 +949,6 @@ static void on_owner(int st, const cJSON *j,
   const char *id = cJSON_IsString(row) ? row->valuestring : js_str(row, "get_sync_owner", NULL);
   if (st == 200 && id && *id) {
     store_set("nvOwner", id);
-    store_flush();
     rpc("sync_pull_profiles", NULL, on_profiles, x);
     return;
   }

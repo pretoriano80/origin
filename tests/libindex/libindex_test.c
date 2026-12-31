@@ -2,6 +2,7 @@
    removed and the whole library is replaced. Run under SB_ASAN=1 a stale index shows as a use after free. */
 #include "core/iptv.h"
 #include "core/net.h"
+#include "core/saved_collections.h"
 #include "core/stremio.h"
 #include <assert.h>
 #include <stdio.h>
@@ -9,18 +10,20 @@
 #include <string.h>
 #include <time.h>
 
-static cJSON *lib;
+static cJSON *lib, *mine; /* mine: the viewer's own collections */
 static unsigned serial = 1;
 cJSON *store_branch(const char *key, int create) {
   (void)create;
   return !strcmp(key, "lib") ? lib : NULL;
 }
 cJSON *store_node(const char *key) {
-  return !strcmp(key, "lib") ? lib : NULL;
+  return !strcmp(key, "lib") ? lib : !strcmp(key, "savedCollections") ? mine : NULL;
 }
 int store_set_node(const char *key, cJSON *n) {
-  (void)key;
-  (void)n;
+  if (!strcmp(key, "savedCollections")) {
+    cJSON_Delete(mine);
+    mine = n;
+  }
   serial++;
   return 1;
 }
@@ -33,6 +36,13 @@ unsigned store_serial(void) {
 }
 const char *T(const char *en) {
   return en;
+}
+int app_anime_on(void) {
+  return 0;
+}
+int anime_map_alid(const char *id) {
+  (void)id;
+  return 0;
 }
 /* what saving a title reaches: nothing is sent from here, and no channel is asked about */
 int iptv_is_id(const char *id) {
@@ -170,6 +180,32 @@ int main(void) {
   assert(lib_has("tt9000001") && !strcmp(cJSON_GetObjectItem(old, "name")->valuestring, "Back"));
   for (int i = 0; i < 4; i++)
     assert(!strcmp(cJSON_GetObjectItem(old, K[i])->valuestring, LONG));
+  /* a channel whose id is longer than a card keeps: a favourite under its real id, found from the card */
+  static const char CH[] = "cnc:VGFtaWxVbHRyYVByb3ZpZGVyOjpodHRwczovL3R2LmV4YW1wbGUubmV0L2NoYW5uZWxzL29uZQ==";
+  Item ch = { .type = "tv", .name = "One" };
+  sb_item_id(&ch, "tv", CH);
+  assert(strcmp(ch.id, CH) && !lib_has(ch.id));
+  lib_toggle(&ch);
+  assert(lib_has(ch.id) && lib_get(CH) == lib_get(ch.id));
+  assert(!strcmp(cJSON_GetObjectItem(lib_get(ch.id), "_id")->valuestring, CH) && !strcmp(lib_get(ch.id)->string, CH));
+  lib_toggle(&ch);
+  assert(!lib_has(ch.id));
+  /* the same in one of the viewer's own collections */
+  assert(saved_collection_toggle("Mine", &ch) == 1);
+  const cJSON *col = cJSON_GetArrayItem(saved_collections(), 0);
+  ItemList cl;
+  assert(saved_collection_has(col, &ch) && saved_collection_items(col, &cl) == 1 && !strcmp(cl.items[0].id, ch.id));
+  itemlist_clear(&cl);
+  assert(!strcmp(cJSON_GetObjectItem(cJSON_GetArrayItem(cJSON_GetObjectItem(col, "items"), 0), "id")->valuestring, CH));
+  assert(saved_collection_toggle("Mine", &ch) == 0 && !saved_collection_has(cJSON_GetArrayItem(mine, 0), &ch));
+  cJSON_Delete(mine);
+  mine = NULL;
+  /* a card whose id was pushed out by many others: a stand-in nobody knows any more is kept nowhere */
+  Item lost = { .id = "cnc:VGFtaWxVbHRyYVByb3ZpZGVyOjpodHRwczovL3R2~~0123456789abcdef", .type = "tv", .name = "Lost" };
+  int before = cJSON_GetArraySize(lib);
+  lib_toggle(&lost);
+  assert(cJSON_GetArraySize(lib) == before && !lib_has(lost.id));
+  assert(saved_collection_toggle("Mine", &lost) == -1 && !mine);
   /* no library at all */
   cJSON *keep = lib;
   lib = NULL;

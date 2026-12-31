@@ -167,7 +167,7 @@ typedef struct Job {
   int lq, cancelled, sent, refs;
   char imdb[24], type[16], key[200], fallbackKey[200];
   char yt[8][20];
-  int nyt;
+  int nyt, ytAt; /* ytAt: the one being tried */
   TrailerCb cb;
   void *ud;
   double deadline;
@@ -841,6 +841,10 @@ static void reply_youtube(Job *j, const char *vid, const char *url, const char *
   reply(j, o);
 }
 static void on_yt_url(Job *j, const char *vid, const char *url, const char *err) {
+  if (!*url && ++j->ytAt < j->nyt && !j->sent && !j->cancelled) { /* (taken down, or not for this country) */
+    yt_resolve(j, j->yt[j->ytAt], on_yt_url);
+    return;
+  }
   if (!*url) {
     reply(j, err_obj(*err ? err : "unavailable"));
     return;
@@ -878,6 +882,7 @@ static void decide(Job *j) {
     reply(j, err_obj("unavailable"));
     return;
   }
+  j->ytAt = 0;
   yt_resolve(j, j->yt[0], on_yt_url);
 }
 static void with_yt(Job *j) {

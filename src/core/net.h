@@ -121,10 +121,11 @@ NetRange *net_range_new(void);
 int net_range_get(NetRange *r, const char *url, long long start, long len, unsigned char **out, long *got,
                   long long *total, int *httpStatus, int timeoutMs);
 void net_range_free(NetRange *r);
-/* Redirects are followed by default. Off (a link already resolved): a 3xx returns NR_MOVED, its Location in
-   net_range_location. net_range_url: the address the last good read came from, redirects followed. net_range_why:
-   the last failure in curl's words (hosts only). net_range_conns: connections opened over the handle's reads.
-   net_range_info: once, the libcurl and receive buffer in use, to the log. */
+/* Redirects are followed by default, and the next reads of the same link go straight to where it led until that address
+   fails or serves another file. On: the link is followed at every read. Off (a link already resolved): a 3xx returns
+   NR_MOVED, its Location in net_range_location. net_range_url: the address the last good read came from, redirects
+   followed. net_range_why: the last failure in curl's words (hosts only). net_range_conns: connections opened over the
+   handle's reads. net_range_info: once, the libcurl and receive buffer in use, to the log. */
 void net_range_follow(NetRange *r, int on);
 /* Strict (off by default): a read succeeds only as a 206 whose Content-Range starts where asked and ends where asked
    (or at the file's end), with every byte of it; anything else is NR_NORANGE. For a read whose bytes are trusted as an

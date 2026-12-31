@@ -1,5 +1,6 @@
 /* A catalogue row with a copy on disk: the copy shows at once, and the addon is asked only when an answer could
    replace it (the copy is 12 h old or more, and older than the addon's own cacheMaxAge). */
+#include "core/addons.h"
 #include "core/net.h"
 #include "core/iptv.h"
 #include "core/iptv_lists.h"
@@ -11,6 +12,7 @@
 
 static long copyAge = -1, hintAge; /* -1: no copy on disk; the addon's cacheMaxAge, 0: none */
 static int asked, shown, written;
+static char slim[2000], firstId[64];
 static NetCb pendCb;
 static void *pendUd;
 cJSON *store_branch(const char *key, int create) {
@@ -74,10 +76,10 @@ int cache_file(const char *key, long maxAge, char *path, size_t cap) {
   return copyAge >= 0 && !(maxAge > 0 && copyAge > maxAge);
 }
 void cache_write(const char *key, const unsigned char *data, size_t n) {
-  (void)data;
-  (void)n;
-  if (!strncmp(key, "cat:", 4))
+  if (!strncmp(key, "cat:", 4) || !strncmp(key, "catv:", 5)) {
     written++;
+    snprintf(slim, sizeof slim, "%.*s", (int)n, (const char *)data);
+  }
 }
 cJSON *net_json(const unsigned char *body) {
   return cJSON_Parse((const char *)body);
@@ -95,8 +97,10 @@ unsigned net_get(const char *url, NetCb cb, void *ud) {
 static void on_row(ItemList *l, int cached, void *ud) {
   (void)cached;
   (void)ud;
-  if (l)
+  if (l) {
     shown++;
+    snprintf(firstId, sizeof firstId, "%s", l->n ? l->items[0].id : "");
+  }
   itemlist_free(l);
 }
 static void row(void) {
@@ -123,6 +127,45 @@ int main(void) {
   hintAge = 0; /* a day old: the copy shows, the answer replaces it */
   row();
   assert(asked == 1 && shown == 2 && written == 1);
+  { /* a channel with a whole address for its id: a stand-in on the card, the id itself in the copy on disk, and that
+       copy gives the same card */
+    static const char id[] = "cnc:VGFtaWxVbHRyYVByb3ZpZGVyOjpodHRwczovL3R2LmV4YW1wbGUubmV0L2NoYW5uZWxzL29uZQ==";
+    char b[400], was[64];
+    copyAge = -1;
+    sb_catalog_url("https://addon.test/catalog/tv/all.json", "tv", 16, on_row, NULL);
+    snprintf(b, sizeof b, "{\"metas\":[{\"id\":\"%s\",\"type\":\"tv\",\"name\":\"One\"}]}", id);
+    pendCb(200, (const unsigned char *)b, strlen(b), pendUd);
+    assert(firstId[0] && strcmp(firstId, id) && !strncmp(firstId, "cnc:", 4));
+    assert(strstr(slim, id) && !strstr(slim, firstId));
+    char *full = addon_id_full(firstId);
+    assert(full && !strcmp(full, id));
+    free(full);
+    snprintf(was, sizeof was, "%s", firstId);
+    Item it;
+    cJSON *l = cJSON_Parse(slim);
+    sb_fill_item(&it, cJSON_GetArrayItem(l, 0), "tv");
+    cJSON_Delete(l);
+    assert(!strcmp(it.id, was));
+  }
+  { /* the table is full and the row's first channel is the oldest in it: the one after it pushes its id out. The row
+       shows; its copy on disk would have the stand-in, and is not written */
+    char one[100], two[100], b[500], s[64];
+    snprintf(one, sizeof one, "cnc:one%080d", 1);
+    snprintf(two, sizeof two, "cnc:two%080d", 2);
+    for (int i = 0; i < 9000; i++) {
+      snprintf(b, sizeof b, "cnc:%080d", i);
+      addon_id_short(i == 808 ? one : b, s, sizeof s); /* (9000 - 8192: the oldest left) */
+    }
+    written = shown = 0;
+    sb_catalog_url("https://addon.test/catalog/tv/full.json", "tv", 16, on_row, NULL);
+    snprintf(b, sizeof b, "{\"metas\":[{\"id\":\"%s\",\"type\":\"tv\"},{\"id\":\"%s\",\"type\":\"tv\"}]}", one, two);
+    pendCb(200, (const unsigned char *)b, strlen(b), pendUd);
+    assert(shown == 1 && addon_id_lost(firstId) && !written);
+    /* asked again, both are known: kept */
+    sb_catalog_url("https://addon.test/catalog/tv/full.json", "tv", 16, on_row, NULL);
+    pendCb(200, (const unsigned char *)b, strlen(b), pendUd);
+    assert(written == 1 && strstr(slim, one) && strstr(slim, two));
+  }
   puts("catalogue copy passed");
   return 0;
 }

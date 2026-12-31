@@ -174,7 +174,13 @@ int main(int argc, char **argv) {
   rc = net_range_get(r, "file:///etc/hosts", 0, 16, &b, &got, &total, &st, 4000);
   verdict("file:// is refused (range)", rc != NR_OK && !got);
   free(b);
+  snprintf(u, sizeof u, "http://127.0.0.1:%d/link", port);
+  b = NULL;
+  rc = net_range_get(r, u, 0, 2, &b, &got, &total, &st, 4000);
+  verdict("a redirect's cookie reaches the file (range)", rc == NR_OK && got == 2 && b && !memcmp(b, "ok", 2));
+  free(b);
   net_range_free(r);
+  verdict("a redirect's cookie reaches the file (pipe)", net_pipe_sync(u, NULL, 0, hdr_sink, sink, NULL, 5) == 200);
   printf(fails ? "netproto: %d FAILED\n" : "netproto: all passed\n", fails);
   return fails != 0;
 }

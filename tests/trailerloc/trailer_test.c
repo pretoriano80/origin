@@ -69,7 +69,7 @@ unsigned net_post_hdr_t(const char *url, const char *b, const char *ct, const ch
   sscanf(b, "{\"videoId\":\"%11s", id);
   snprintf(out, sizeof out,
            "{\"streamingData\":{\"formats\":[{\"itag\":18,\"mimeType\":\"video/mp4\",\"url\":\"http://yt/%s\"}]}}", id);
-  return ask(cb, ud, strcmp(id, dead) ? out : "{}");
+  return ask(cb, ud, *id && strstr(dead, id) ? "{}" : out);
 }
 void net_cancel(unsigned id) {}
 int tmdb_has_key(void) {
@@ -162,6 +162,19 @@ int main(void) {
   trailer_find_loc(NULL, "tt1000007", "movie", 1, on_trailer, NULL);
   run(0.1, 0);
   check("a preview with nobody to ask does not wait", "unavailable");
+
+  /* IMDb has none: YouTube's, and when the first is gone the ones after it */
+  noImdb = 1;
+  wanted = "eng";
+#define THREE "{\"trailers\":[{\"source\":\"goneagonea1\"},{\"source\":\"gonebgoneb1\"},{\"source\":\"goodgoodgo1\"}]}"
+  dead = "goneagonea1 gonebgoneb1";
+  find(THREE, "tt1000008");
+  run(3, 1);
+  check("two trailers taken down: the third", "http://yt/goodgoodgo1");
+  dead = "goneagonea1 gonecgonec1";
+  find("{\"trailers\":[{\"source\":\"goneagonea1\"},{\"source\":\"gonecgonec1\"}]}", "tt1000009");
+  run(3, 1);
+  check("all of them: it says so", "unavailable");
   printf(fails ? "FAILED: %d\n" : "all passed\n", fails);
   return fails != 0;
 }

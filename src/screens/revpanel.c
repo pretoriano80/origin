@@ -44,7 +44,7 @@
 #define CM_LINES 3 /* shown; OK opens it whole */
 #define CM_FULL 14
 #define MAXOPT 6
-#define MAXSW 41 /* the switch: the series, then each season */
+#define MAXSW (REV_SEASONS + 1) /* the switch: the series, then each season */
 #define PG_TOP 168.0f /* in the page: the reviews' top, under the title page's buttons held at the top */
 #define RING_D 84.0f /* a source's ring */
 #define RING_ROW \
@@ -437,7 +437,7 @@ static int key(int k) {
   }
   if (R.zone == 2) {
     if (k == K_LEFT || k == K_RIGHT) {
-      int d = (k == K_RIGHT) != app_rtl() ? 1 : -1, s = R.sel + d;
+      int d = k == K_RIGHT ? 1 : -1, s = R.sel + d; /* (keys come mirrored already: Right is onwards) */
       if (s >= 0 && s <= R.ns)
         select_sel(s);
       else
@@ -466,7 +466,7 @@ static int key(int k) {
   }
   if (R.zone == 3) { /* the tabs */
     if (k == K_LEFT || k == K_RIGHT) {
-      int rtl = app_rtl(), d = (k == K_RIGHT) != rtl ? 1 : -1, t = R.tab + d;
+      int d = k == K_RIGHT ? 1 : -1, t = R.tab + d;
       if (t >= 0 && t < R.ntab)
         tab_go(t);
       else
@@ -611,7 +611,10 @@ static void layout(void) {
       snprintf(es, sizeof es, "%d", ne);
       snprintf(ys, sizeof ys, "%d", yr);
       snprintf(R.info, sizeof R.info, "%s%s%s%s%s", T1("Season {n}", "n", ns), ne ? "  \xc2\xb7  " : "",
-               ne ? T1("{n} episodes", "n", es) : "", yr ? "  \xc2\xb7  " : "", yr ? ys : "");
+               ne == 1 ? T("1 episode")
+               : ne    ? T1("{n} episodes", "n", es)
+                       : "",
+               yr ? "  \xc2\xb7  " : "", yr ? ys : "");
       if (R.rv->overview[0])
         snprintf(R.syn, sizeof R.syn, "%s", R.rv->overview);
       snprintf(R.spost, sizeof R.spost, "%s", R.rv->poster);
@@ -1143,7 +1146,7 @@ static void draw_left(float x, float top, int rtl) {
       gfx_image(t, x, y, LW, STILL_H, rad, WHITE_A((int)(255 * sa)), u0, v0, u1,
                 v1); /* (the picture fades in over the waiting look) */
     if (t)
-      gfx_rrect_v(x, y + STILL_H * 0.6f, LW, STILL_H * 0.4f, 0, BLACK_A(0), BLACK_A((int)(110 * sa)));
+      gfx_rrect_v(x, y + STILL_H * 0.6f, LW, STILL_H * 0.4f, 18, BLACK_A(0), BLACK_A((int)(110 * sa)));
   }
   /* a season: its own poster on the picture, crossfading as the season changes */
   {
@@ -1598,6 +1601,7 @@ void revpanel_seasons(const int *list, int n) {
 void revpanel_show(const Item *it, int stackSeason, float fx, float fy, float fw, float fh, float fr) {
   if (R.open)
     finish();
+  sglass_free(&R.glass); /* (the wipe below would lose its texture) */
   memset(&R, 0, sizeof R);
   R.it = *it;
   R.it_ep = *it;

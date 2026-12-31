@@ -8,6 +8,7 @@
 /* it: the title, or an episode card (ep set, videoId "tt..:s:e"); stackSeason: the season the title page shows (a
    switch between the show and that season; 0 = none); fx..fr: the box it grows out of (fw 0 = the middle) */
 void revpanel_show(const Item *it, int stackSeason, float fx, float fy, float fw, float fh, float fr);
+#define REV_SEASONS 96 /* as many as the switch holds */
 void revpanel_seasons(const int *list,
                       int n); /* before revpanel_show on a series: the seasons its switch steps through */
 void revpanel_show_page(

@@ -111,6 +111,11 @@ int main(void) {
                    mk("C", "Movie 1080p WEB-DL", 3, 0) };
   want("custom size first: sized before several unsized", pick("custom", "size", NULL, un, 3), 2);
   want("custom size first: only unsized ones keep the list order", pick("custom", "size", NULL, un, 2), 0);
+  /* however the texts count a GB, the files are compared by their bytes */
+  Stream gb[2] = { mk("A", "Movie 1080p WEB-DL 60.0 GB", 64.424509440, 0), mk("B", "Movie 1080p WEB-DL", 62.9, 0) };
+  lineMbps = 5000;
+  want("custom size first: the bigger file, though its text says 60", pick("custom", "size", NULL, gb, 2), 0);
+  lineMbps = 500;
   /* direct against P2P: a P2P stream of unknown seeds, small enough for its cap */
   Stream d[2] = { mk("A", "Movie 1080p WEB-DL", 1, 1), mk("B", "Movie 720p WEB-DL", 2, 0) };
   want("custom res first: P2P 1080p", pick("custom", "res,direct", NULL, d, 2), 0);

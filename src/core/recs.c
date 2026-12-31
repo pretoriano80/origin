@@ -1321,6 +1321,7 @@ typedef struct {
   char imdb[16];
   char tk;
   double w, age;
+  int tried;
 } GSeed;
 typedef struct {
   unsigned gen, sig;
@@ -1463,6 +1464,7 @@ static void got_seed(int i, int status, const unsigned char *b, size_t n, void *
     rs.okS[s] = 1;
     x->w = g->w;
     x->ageDays = g->age;
+    x->tried = g->tried;
     if (tt_parse(x->imdb[0] == 't' ? x->imdb : g->imdb, &num, &dig))
       id_add(ckey(g->tk, x->tmdb), num, dig);
   } /* the details carry the seed's own id */
@@ -2550,6 +2552,7 @@ static int gather_step(double now, double *startAt) {
         x->tk = series ? 't' : 'm';
         x->w = w;
         x->age = age;
+        x->tried = recs_tried(frac, marked, series);
       }
     }
     if ((++k & 7) == 0 && us_now() - t0 > SLICE_US)

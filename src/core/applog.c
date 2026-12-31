@@ -120,10 +120,12 @@ static void rotate(void) {
   if (o) {
     fwrite(b + k, 1, g - k, o);
     fclose(o);
-    rename(tmp, filePath);
   }
+  close(fileFd); /* first: Windows replaces no file that is open, and the log grew on and on */
+  fileFd = -1;
+  if (o)
+    rename(tmp, filePath);
   free(b);
-  close(fileFd);
   fileFd = open(filePath, O_WRONLY | O_CREAT | O_APPEND, 0644);
   fileSize = (long)(g - k);
 }

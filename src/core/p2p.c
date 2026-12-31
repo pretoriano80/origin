@@ -10,6 +10,7 @@
 #endif
 #include "core/i18n.h"
 #include "core/usb.h"
+#include "core/video.h"
 #include <SDL2/SDL.h>
 #include <dlfcn.h>
 #include <errno.h>
@@ -111,11 +112,16 @@ static struct {
   uint64_t size, lastBytes;
   double lastT, rate, dur, bps;
   int calm, gentle, playedOnce;
+  double cap; /* the most taken in a second while the pace is gentle, bytes */
+  int resting; /* paused for long: next to nothing is sent */
+  double ranAt;
   double startT0, stallT0, lastWatch, lastReason, reasonLogT, lastReport;
   int reasonKind;
   char reason[200];
 } A;
 
+#define REST_S 300 /* a pause this long, and the film is left alone */
+#define REST_UP_BPS (16 * 1024) /* (requests and answers go in it too: none at all would drop the peers) */
 static double now_s(void) {
   return SDL_GetTicks() / 1000.0;
 }
@@ -925,6 +931,25 @@ static void watch_room(double t) {
   }
 }
 
+static void limits_set(void) {
+  E->limits(A.gentle ? (uint64_t)A.cap : 0, A.resting ? REST_UP_BPS : upload_bps());
+}
+/* A film left paused (the app in the back too, where a pause is what leaving does) went on sending to the others with
+   the whole share a playing one gives them, for as long as it stood there. After REST_S only so much is sent as keeps
+   the peers; the first moment it plays again the share is back. (Idle is no pause: another
+   player app has the film) */
+static void rest_watch(double t, VidState st) {
+  int runs = st != VID_PAUSED && st != VID_ENDED;
+  if (runs || A.ranAt <= 0)
+    A.ranAt = t;
+  int rest = t - A.ranAt > REST_S;
+  if (rest == A.resting)
+    return;
+  A.resting = rest;
+  fprintf(stderr, "[p2p] %s\n", rest ? "paused for 5 minutes: almost nothing is sent" : "plays again: sends as before");
+  limits_set();
+}
+
 /* full speed at the start, after a seek, while the player waits and while it holds little; after 15 s of smooth play
    with 30 s in hand (until it falls under 20 s), at most twice the file's average bitrate (at least 1 MB/s) so the
    rest of the home line stays free. ahead < 0 (the player cannot say): full speed. #373: capped whatever the player
@@ -949,11 +974,12 @@ void p2p_pace(int playing, int buffering, double dur, double ahead) {
   double cap = 2.0 * (double)A.size / dur;
   if (cap < 1048576)
     cap = 1048576;
+  A.cap = cap;
   if (gentle)
     fprintf(stderr, "[p2p] pace: at most %.1f MB/s (%.0f s buffered)\n", cap / 1e6, ahead);
   else
     fprintf(stderr, "[p2p] pace: full speed (%.0f s buffered)\n", ahead);
-  E->limits(gentle ? (uint64_t)cap : 0, upload_bps());
+  limits_set();
 }
 
 /* One short line on why it is slow, only once it is: "Finding peers…", "Getting the file list…", "Slow source: 0.6
@@ -1088,8 +1114,10 @@ void p2p_pump(void) {
       }
       A.lastT = t;
     }
-    if (A.ih[0])
+    if (A.ih[0]) {
       watch_room(t);
+      rest_watch(t, video_state());
+    }
   }
   watch_usb(t);
   if (!R.on) {
@@ -1195,7 +1223,9 @@ void p2p_pump(void) {
     A.size = R.size;
     A.calm = 0;
     A.gentle = 0;
-    E->limits(0, upload_bps());
+    A.resting = 0;
+    A.ranAt = 0;
+    limits_set();
     P2pCb cb = R.cb;
     void *ud = R.ud;
     uint64_t size = R.size;

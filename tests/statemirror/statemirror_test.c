@@ -68,8 +68,17 @@ int main(int argc, char **argv) {
   cJSON_AddStringToObject(user, "email", "a@b.c");
   store_set_node("user", user);
   store_set_node("deviceKidsLock", cJSON_Parse("{\"pin\":\"0123456789abcdef\",\"kidsAge\":7}"));
+  store_set_node("spProfiles", cJSON_Parse("[{\"id\":\"2\",\"name\":\"Bea\"}]"));
+  store_set_node("savedCollections", cJSON_Parse("[{\"name\":\"Westerns\",\"items\":[{\"id\":\"tt7\"}]}]"));
+  store_set_node("cwDismissed", cJSON_Parse("{\"tt8\":1}"));
+  cJSON *many = cJSON_CreateArray(); /* over what one entry may take */
+  for (int i = 0; i < 2000; i++)
+    cJSON_AddItemToArray(many, cJSON_CreateString("tt00000"));
+  store_set_node("recsDismissedTT", many);
   CHECK(store_flush(), "flush");
   CHECK(has("\"deviceKidsLock\""), "the Kids lock is kept");
+  CHECK(has("\"Bea\"") && has("\"Westerns\"") && has("\"tt8\""), "what was made on this device is kept");
+  CHECK(!has("recsDismissedTT"), "a list that is too long is not");
   CHECK(has("\"authKey\":\"KEY123\""), "the sign-in is kept");
   CHECK(has("\"subsLang\":\"spa\""), "a short setting is kept");
   CHECK(has("\"email\":\"a@b.c\""), "the account's user is kept");
@@ -88,6 +97,8 @@ int main(int argc, char **argv) {
   CHECK(!strcmp(store_get("subsLang", ""), "eng"), "a setting comes back");
   CHECK(store_node("user") != NULL, "the user comes back");
   CHECK(store_node("deviceKidsLock") != NULL, "the Kids lock comes back");
+  CHECK(cJSON_GetArraySize(store_node("spProfiles")) == 1 && cJSON_GetArraySize(store_node("savedCollections")) == 1,
+        "the profiles and the collections come back");
   CHECK(store_node("lib") == NULL, "the library does not");
   n = saves;
   CHECK(store_flush(), "flush after the restore");

@@ -1,4 +1,5 @@
 #include "core/saved_collections.h"
+#include "core/addons.h"
 #include "core/json.h"
 #include "core/store.h"
 #include <stdlib.h>
@@ -14,14 +15,19 @@ const char *saved_collection_name(const cJSON *collection) {
 }
 
 static int saved_item_index(const cJSON *items, const Item *item) {
+  char *longId = addon_id_full(item->id); /* (kept under its real id) */
+  const char *id = longId ? longId : item->id;
   const cJSON *entry;
-  int i = 0;
+  int i = 0, at = -1;
   cJSON_ArrayForEach(entry, items) {
-    if (!strcmp(js_str(entry, "id", ""), item->id) && !strcmp(js_str(entry, "type", ""), item->type))
-      return i;
+    if (!strcmp(js_str(entry, "id", ""), id) && !strcmp(js_str(entry, "type", ""), item->type)) {
+      at = i;
+      break;
+    }
     i++;
   }
-  return -1;
+  free(longId);
+  return at;
 }
 
 int saved_collection_has(const cJSON *collection, const Item *item) {
@@ -45,11 +51,16 @@ int saved_collection_items(const cJSON *collection, ItemList *out) {
 }
 
 static int add_item(cJSON *items, const Item *item) {
+  if (addon_id_lost(item->id))
+    return 0;
   cJSON *entry = cJSON_CreateObject();
   if (!entry)
     return 0;
-  if (cJSON_AddStringToObject(entry, "id", item->id) && cJSON_AddStringToObject(entry, "type", item->type) &&
-      cJSON_AddStringToObject(entry, "name", item->name) && cJSON_AddStringToObject(entry, "poster", item->poster) &&
+  char *longId = addon_id_full(item->id);
+  const cJSON *id = cJSON_AddStringToObject(entry, "id", longId ? longId : item->id);
+  free(longId);
+  if (id && cJSON_AddStringToObject(entry, "type", item->type) && cJSON_AddStringToObject(entry, "name", item->name) &&
+      cJSON_AddStringToObject(entry, "poster", item->poster) &&
       cJSON_AddStringToObject(entry, "background", item->background) &&
       cJSON_AddStringToObject(entry, "logo", item->logo) && cJSON_AddItemToArray(items, entry))
     return 1;

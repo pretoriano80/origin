@@ -101,7 +101,14 @@ static void words(const char *in, char *out, size_t cap) {
       continue;
     }
     unsigned char c = (unsigned char)*s;
-    int n = c < 0x80 ? 1 : (c & 0xe0) == 0xc0 ? 2 : (c & 0xf0) == 0xe0 ? 3 : (c & 0xf8) == 0xf0 ? 4 : 1;
+    int n = c < 0x80 ? 1 : (c & 0xe0) == 0xc0 ? 2 : (c & 0xf0) == 0xe0 ? 3 : (c & 0xf8) == 0xf0 ? 4 : 0;
+    int have = 1;
+    while (have < n && ((unsigned char)s[have] & 0xc0) == 0x80)
+      have++;
+    if (n == 0 || have < n) { /* (a piece of a letter, as at the end of a text cut by its bytes) */
+      s += have;
+      continue;
+    }
     if (n == 1 && (isspace(c) || c < 0x20)) {
       if (!sp && o + 1 < cap)
         out[o++] = ' ';
@@ -456,7 +463,8 @@ void reviews_who(const cJSON *m, const char *id, const char *vid, int season, in
 }
 const Reviews *reviews_get(const char *type, const char *id, int season, int episode) {
   char key[sizeof((Reviews *)0)->key];
-  snprintf(key, sizeof key, "%s|%.63s|%d|%d", type, id, season, episode);
+  /* (the language too: a season's description comes in it) */
+  snprintf(key, sizeof key, "%.15s|%.63s|%d|%d|%s", type, id, season, episode, i18n_lang());
   {
     static unsigned tg, kg;
     static int seen;

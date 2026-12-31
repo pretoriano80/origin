@@ -218,11 +218,18 @@ static void nudge_rand(float *dx, float *dy) {
   *dx = (float)(rand() % 49 - 24);
   *dy = (float)(rand() % 37 - 18);
 } /* a little off its corner */
+static void dim_start(void) {
+  dimOn = 1;
+  tween_to(&dimA, 1, 1.6f, EASE_CSS_EASE);
+  fprintf(stderr, "[screensaver] dimmed\n");
+}
 static void start(void) {
   Item all[64];
   int n = board_saver_items(all, 64);
-  if (!n)
+  if (!n) { /* no titles to show (no network, no addons yet): the page left on is dimmed, as the sign-in is */
+    dim_start();
     return;
+  }
   for (int i = n - 1; i > 0; i--) {
     int j = rand() % (i + 1);
     Item t = all[i];
@@ -308,9 +315,7 @@ void saver_tick(float dt) {
     if (m <= 0 || (player_open() && !player_paused()) || app_idle() < m * 60 || dimOn)
       return;
     if (!app_splash_done || SCR == SCR_LOGIN) {
-      dimOn = 1;
-      tween_to(&dimA, 1, 1.6f, EASE_CSS_EASE);
-      fprintf(stderr, "[screensaver] dimmed\n");
+      dim_start();
       return;
     } /* everywhere but the sign-in (and over a paused film) */
     start();

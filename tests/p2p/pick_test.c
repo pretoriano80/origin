@@ -30,9 +30,10 @@ static int fake_stats(sbe_stats *out) {
   (void)out;
   return -1;
 }
+static uint64_t down, up;
 static void fake_limits(uint64_t a, uint64_t b) {
-  (void)a;
-  (void)b;
+  down = a;
+  up = b;
 }
 static void fake_remove(const char *ih) {
   (void)ih;
@@ -52,6 +53,9 @@ static const sbe_api FAKE = { .files = fake_files,
                               .window = fake_window };
 
 /* ---- the rest of the app ---- */
+VidState video_state(void) {
+  return VID_PLAYING;
+}
 const char *store_get(const char *k, const char *d) {
   (void)k;
   return d;
@@ -158,6 +162,33 @@ int main(void) {
     snprintf(name, sizeof name, "an episode of a pack of %s files", ext[i]);
     check(name, played("3"), 3);
   }
+  /* a paused film stops giving after five minutes, and gives again when it plays */
+  memset(&A, 0, sizeof A);
+  snprintf(A.ih, sizeof A.ih, "x");
+  limits_set();
+  int full = (int)up;
+  double t = 1000;
+  rest_watch(t, VID_PLAYING);
+  for (int i = 0; i < 299; i++)
+    rest_watch(++t, VID_PAUSED);
+  check("paused for a while: sends as before", (int)up, full);
+  for (int i = 0; i < 3; i++)
+    rest_watch(++t, VID_PAUSED);
+  check("paused for five minutes: almost nothing", (int)up, 16 * 1024);
+  A.size = 7200ull * 1048576;
+  for (int i = 0; i < 20; i++)
+    p2p_pace(1, 0, 7200, 60); /* (the pace changes as it starts again) */
+  check("a new pace keeps the rest", (int)up, 16 * 1024);
+  check("... and takes its own cap", (int)down, 2 * 1048576);
+  rest_watch(++t, VID_PLAYING);
+  check("plays again: sends as before", (int)up, full);
+  check("... at the pace it had", (int)down, 2 * 1048576);
+  for (int i = 0; i < 2000; i++)
+    rest_watch(++t, i % 200 ? VID_PAUSED : VID_BUFFERING);
+  check("short pauses are no rest", (int)up, full);
+  for (int i = 0; i < 2000; i++)
+    rest_watch(++t, VID_IDLE);
+  check("a film in another player app is no pause", (int)up, full);
   puts(failed ? "p2p: FAILED" : "p2p: all passed");
   return failed != 0;
 }

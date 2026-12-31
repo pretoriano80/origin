@@ -1662,6 +1662,7 @@ void bg_draw(void) {
 }
 
 /* ---- screens, keys ---- */
+static void hold_drop(void);
 static double lastNav;
 static int curKey; /* the trailer's own idleness: OK (a tap, a hold) neither counts nor stops it */
 static void idle_touch(void) {
@@ -1690,11 +1691,17 @@ static int disc_cur(void) {
   int t = board_disc_type();
   return t ? t : 1;
 }
+#if SB_WINDOWED
+static unsigned pageNo; /* one more each time a page opens (app_pointer_stale) */
+#endif
 void app_go(Scr s, const void *params, int noStack) {
   if (kids_active() && app_splash_done)
     return;
 #if SB_PRECISE_POINTER_NAV
   wheelPage++;
+#endif
+#if SB_WINDOWED
+  pageNo++;
 #endif
   idle_touch();
   static DetailParams atSimilar;
@@ -1733,6 +1740,8 @@ void app_go(Scr s, const void *params, int noStack) {
   }
   topNav.active = 0;
   Scr old = SCR;
+  if (old != s)
+    hold_drop();
   if ((s == SCR_SET || s == SCR_SEARCH) && old != SCR_SET && old != SCR_SEARCH && old != SCR_LOGIN) {
     colorFrom = old;
     colorFromSet = 1;
@@ -2079,6 +2088,10 @@ static void ok_up(void) {
     else
       app_open_item(&it);
   }
+}
+static void hold_drop(void) { /* another page while OK is held on a card: that card's menu does not open over it */
+  if (!okHold.menu)
+    memset(&okHold, 0, sizeof okHold);
 }
 static void key_core(int k, int down, int repeat);
 /* ---- the Magic Remote pointer. How it behaves (timings as measured on LG TVs):
@@ -2550,6 +2563,25 @@ void app_pointer_wheel(float dx, float dy) {
 #endif
 #endif
 }
+#if SB_WINDOWED
+/* 1: this press is the second of a double click whose first one changed the page (or opened a sheet, or a film). It was
+   meant for what was there, not for what lies in that place now */
+int app_pointer_stale(int clicks) {
+  static struct {
+    double at;
+    unsigned page;
+    Screen *overlay;
+    int player;
+  } was;
+  if (clicks > 1 && NOW - was.at < 0.6) /* (a first one that went elsewhere, or long ago, changed nothing) */
+    return was.page != pageNo || was.overlay != app_overlay || was.player != player_open();
+  was.at = NOW;
+  was.page = pageNo;
+  was.overlay = app_overlay;
+  was.player = player_open();
+  return 0;
+}
+#endif
 /* a desktop's right button: the menu of the card under it (as holding OK on it); where there is none it does nothing */
 int app_pointer_menu(float x, float y) {
   if (saver_on() || player_open())
@@ -2560,6 +2592,10 @@ int app_pointer_menu(float x, float y) {
   const Hit *d = hit_at(x, y);
   if (!d || d->shield || !d->focus || d->nav || !sc || topNav.active)
     return 0;
+#if SB_WINDOWED
+  if (d->focus == fs_none)
+    return 0; /* the window's own button, not the card that has the focus */
+#endif
   PTR.hold = 0;
   d->focus(d->a, d->b);
   ptr_keep(d);
@@ -2865,6 +2901,17 @@ static void key_dispatch(int k, int repeat) {
       return;
     }
   }
+#if !SB_WINDOWED /* (a computer's Space is this key too, and starts nothing) */
+  if ((k == K_PLAY || k == K_PLAYPAUSE) && !form_touch() && screens[SCR] && screens[SCR]->focused) {
+    const Item *fi = screens[SCR]->focused(); /* the remote's Play on a Continue Watching card: it goes on */
+    if (fi && fi->cw) {
+      Item it = *fi;
+      if (!repeat)
+        app_open_item(&it);
+      return;
+    }
+  }
+#endif
   if (screens[SCR] && screens[SCR]->key)
     screens[SCR]->key(k);
 }

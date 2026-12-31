@@ -689,6 +689,11 @@ void card_prep(CardPrep *cp, const Item *it, int wide, const char *artOverride) 
     cp->leftW = text_width(cp->left, 22, 500, 0) + 16;
   }
 }
+/* the dark fade at a card's foot, with the card's own corners: a pixel larger, inside the card's clip, so that no light
+   edge of the picture shows around it */
+static void card_foot(float x, float y, float w, float h, float fh, int dark) {
+  gfx_rrect_v(x - 1, y + h - fh, w + 2, fh + 1, CARD_R + 1, BLACK_A(0), BLACK_A(dark));
+}
 static int card_body(const Item *it, const CardPrep *cp, float x, float y, float w, float h, int wide, int label,
                      int loadArt) {
   int shown;
@@ -727,7 +732,7 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
                       28, 400, WHITE_A(230), 0, ALIGN_START, 28 * 1.3f); /* the title shows only when the art failed */
   if (label && !wide) {
     float lh = text_line_height(25), gh = 34 + lh + 13;
-    gfx_rrect_v(x, y + h - gh, w, gh, 0, BLACK_A(0), BLACK_A(235));
+    card_foot(x, y, w, h, gh, 235);
     text_draw(it->name, app_rtl() ? x + w - 15 : x + 15, y + h - 13 - lh, 25, 600, WHITE_A(255), 0, w - 30,
               ALIGN_START);
   }
@@ -767,7 +772,7 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
     /* Continue Watching as posters (Settings > Appearance): the time watched as a line at the foot, over a shade */
     if (it->progress > 0) {
       float bw = w - 28, pw = bw * (it->progress > 1 ? 1 : it->progress);
-      gfx_rrect_v(x, y + h - 56, w, 56, 0, BLACK_A(0), BLACK_A(170));
+      card_foot(x, y, w, h, 56, 170);
       gfx_rrect(x + 14, y + h - 13 - 6, bw, 6, 3, WHITE_A(61));
       if (pw >= 1)
         gfx_rrect(app_rtl() ? x + 14 + bw - pw : x + 14, y + h - 13 - 6, pw, 6, 3, WHITE_A(235));
@@ -776,7 +781,7 @@ static int card_body(const Item *it, const CardPrep *cp, float x, float y, float
   if (wide) {
     /* the name over a fade (12 15 26 padding: the inset progress line sits under it), the time left in a chip */
     float lh = text_line_height(26), gh = 12 + lh + 26, lw = cp->left[0] ? cp->leftW : 0;
-    gfx_rrect_v(x, y + h - gh, w, gh, 0, BLACK_A(0), BLACK_A(224));
+    card_foot(x, y, w, h, gh, 224);
     text_draw(cp->lbl, app_rtl() ? x + w - 15 : x + 15, y + h - 26 - lh, 26, 600, WHITE_A(255), 0, w - 30 - lw,
               ALIGN_START);
     if (lw > 0)

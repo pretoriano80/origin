@@ -116,6 +116,85 @@ static void t_unconfirmed_save(void) {
   cJSON_Delete(lib);
   cJSON_Delete(empty);
 }
+/* a channel whose id is a whole address: not sent while Nuvio does not have it (its server could refuse the whole list
+   for it) and not taken for one removed on the phone; one that Nuvio has stays in the list */
+static void t_long_id(void) {
+  char id[3001], row[3200];
+  memset(id, 'a', 3000);
+  id[3000] = 0;
+  cJSON *lib = obj_with(item("tt1", "movie", 0, NEW, OLD, 0, 0, "")), *ch = item("x", "tv", 0, OLD, OLD, 0, 0, "");
+  cJSON_ReplaceItemInObject(ch, "_id", cJSON_CreateString(id));
+  cJSON_ReplaceItemInObject(cJSON_GetObjectItem(ch, "state"), "timesWatched", cJSON_CreateNumber(1));
+  cJSON_AddItemToObject(lib, id, ch);
+  cJSON *empty = J("[]");
+  NmIn in = base(lib, empty, empty, empty);
+  NmOut o, next;
+  nm_merge(&in, &o);
+  CHECK(o.nPushLib == 1 && strstr(o.pushLib[0], "\"tt1\"") && !strstr(o.pushLib[0], id),
+        "a new long id is not sent, the rest is");
+  CHECK(!o.pushW || !strstr(o.pushW, id), "nor its watched mark");
+  in.prevIds = o.libIds;
+  in.prevLocalIds = o.libLocalIds;
+  nm_merge(&in, &next);
+  CHECK(!js_bool(cJSON_GetObjectItem(lib, id), "removed", 1), "and stays saved here");
+  nm_out_free(&next);
+  nm_out_free(&o);
+  snprintf(row, sizeof row, "[{\"content_id\":\"%s\",\"content_type\":\"tv\",\"name\":\"x\"}]", id);
+  cJSON *rl = J(row);
+  in = base(lib, rl, empty, empty);
+  nm_merge(&in, &o);
+  CHECK(o.nPushLib == 1 && strstr(o.pushLib[0], "\"tt1\"") && !o.nDelLib, "one that Nuvio has stays in the list");
+  nm_out_free(&o);
+  cJSON_Delete(rl);
+  cJSON_Delete(lib);
+  cJSON_Delete(empty);
+}
+/* a long id that is sent: unwatched on the phone, it is unwatched here and not sent again. And one that is not sent is
+   known here all the same: removed here, a list that has it does not bring it back */
+static void t_long_id_back(void) {
+  char id[241], b[600];
+  memset(id, 'a', 240);
+  id[240] = 0;
+  cJSON *ch = item("x", "tv", 0, OLD, OLD, 0, 0, ""), *empty = J("[]");
+  cJSON_ReplaceItemInObject(ch, "_id", cJSON_CreateString(id));
+  cJSON_ReplaceItemInObject(cJSON_GetObjectItem(ch, "state"), "timesWatched", cJSON_CreateNumber(1));
+  cJSON *lib = obj_with(ch);
+  NmIn in = base(lib, empty, empty, empty);
+  NmOut o;
+  snprintf(b, sizeof b, "[\"%s\"]", id);
+  in.prevW = J(b);
+  nm_merge(&in, &o);
+  CHECK(js_num(js_obj(cJSON_GetObjectItem(lib, id), "state"), "timesWatched", 9) == 0, "unwatched on the phone");
+  CHECK(!o.pushW || !strstr(o.pushW, id), "and not sent back");
+  nm_out_free(&o);
+  cJSON_Delete(in.prevW);
+  cJSON_Delete(lib);
+  char far[301];
+  memset(far, 'b', 300);
+  far[300] = 0;
+  ch = item("x", "tv", 0, OLD, OLD, 0, 0, "");
+  cJSON_ReplaceItemInObject(ch, "_id", cJSON_CreateString(far));
+  lib = obj_with(ch);
+  in = base(lib, empty, empty, empty);
+  in.libCapped = 1;
+  nm_merge(&in, &o);
+  cJSON *l = cJSON_GetObjectItem(lib, far);
+  cJSON_ReplaceItemInObject(l, "removed", cJSON_CreateTrue());
+  cJSON_ReplaceItemInObject(l, "_mtime", cJSON_CreateString(NEW));
+  snprintf(b, sizeof b, "[{\"content_id\":\"%s\",\"content_type\":\"tv\",\"name\":\"x\"}]", far);
+  cJSON *rl = J(b);
+  NmOut next;
+  in = base(lib, rl, empty, empty);
+  in.prevIds = o.libIds;
+  in.prevLocalIds = o.libLocalIds;
+  nm_merge(&in, &next);
+  CHECK(js_bool(cJSON_GetObjectItem(lib, far), "removed", 0), "removed here, it stays removed");
+  nm_out_free(&next);
+  nm_out_free(&o);
+  cJSON_Delete(rl);
+  cJSON_Delete(lib);
+  cJSON_Delete(empty);
+}
 static void t_remove_before_confirmation(void) {
   cJSON *lib = obj_with(item("tt1", "movie", 0, OLD, OLD, 0, 0, "")), *empty = J("[]");
   cJSON *remote = J("[{\"content_id\":\"tt1\",\"content_type\":\"movie\"}]");
@@ -767,6 +846,8 @@ int main(void) {
   t_pull_new_title();
   t_removed_here_stays();
   t_unconfirmed_save();
+  t_long_id();
+  t_long_id_back();
   t_remove_before_confirmation();
   t_partial_pull();
   t_removed_on_phone();

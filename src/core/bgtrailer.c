@@ -535,6 +535,7 @@ static int swap_ok(const BgtView *v, double t, const char *what) {
   waitFrom = waitLast = 0;
   return 1;
 }
+#define AWAY 300 /* seconds without a key */
 void bgt_tick(const BgtView *v) {
   double t = now_s();
   if (anim_moves != seenMoves) {
@@ -565,7 +566,11 @@ void bgt_tick(const BgtView *v) {
 #if SB_WINDOWED
   saving = plat_power_saving() == 2; /* Low Power Mode or Battery saver: nothing starts, nothing is looked up */
 #endif
-  int can = v->browsing && v->focused && !v->blocked && !v->spotlight && !v->shedding && !noBtr && !saving,
+  /* nobody has pressed anything for a while: the one playing goes to its end, and no other starts. A billboard turns by
+     itself, and where no screensaver comes (a computer, a TV with it off) it streamed one trailer after another all
+     day, each of them holding the display on */
+  int away = v->idle > AWAY;
+  int can = v->browsing && v->focused && !v->blocked && !v->spotlight && !v->shedding && !noBtr && !saving && !away,
       isClip = can && clip_for(v->focused), isQuick = can && imdb_for(v->focused);
   if (isQuick && v->idle > 0.1f &&
       strcmp(qFocus, v->focused->id)) { /* settled on a new card: its clip and the ones around it, in one request */
@@ -650,7 +655,7 @@ void bgt_tick(const BgtView *v) {
     return;
   }
   int idle = v->idle > 3 && v->browsing && v->focused && !v->blocked;
-  if (idle && !idleOn && st == S_OFF && !saving) {
+  if (idle && !idleOn && st == S_OFF && !saving && !away) {
     idleOn = 1;
     try_start(v);
   } else if (!idle && idleOn && !(isClip && v->idle > CLIP_IDLE_READY) && !(isQuick && v->idle > quick_idle())) {

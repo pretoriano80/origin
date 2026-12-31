@@ -125,9 +125,8 @@ static void info_act(int a, int b) {
 static void list_act(int a, int b) {
   (void)a;
   (void)b;
-  int had = lib_has(K.it.id);
-  lib_toggle(&K.it);
-  toast(T(had ? "Removed from your Library" : "Added to your Library"), 1800, NULL);
+  int had = lib_has(K.it.id), done = lib_toggle(&K.it);
+  toast(T(!done ? "Could not load title" : had ? "Removed from your Library" : "Added to your Library"), 1800, NULL);
 }
 
 static int key(int k) {
@@ -227,7 +226,8 @@ static void draw_page(void) {
   if (K.it.video)
     vid_meta(&K.it, 1, vm, sizeof vm);
   if (K.it.metaLine[0]) {
-    text_draw(K.it.video ? vm : K.it.metaLine, X + pad, ty, PH_TX_SMALL + 1, 600, PH_TXT2, 0, W - 2 * pad, ALIGN_LEFT);
+    text_draw(K.it.video ? vm : phone_meta(K.it.metaLine), X + pad, ty, PH_TX_SMALL + 1, 600, PH_TXT2, 0, W - 2 * pad,
+              ALIGN_LEFT);
     ty += 22;
   }
   if (dl) {

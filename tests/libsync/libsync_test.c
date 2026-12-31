@@ -14,6 +14,7 @@
 /* ---- the store: one tree ------------------------------------------------------------------------------------ */
 static cJSON *root;
 static unsigned serial = 1;
+static int flushes, saves, lazies; /* writes asked for: at once, a moment later, within a minute */
 cJSON *store_node(const char *key) {
   return cJSON_GetObjectItemCaseSensitive(root, key);
 }
@@ -22,7 +23,8 @@ int store_set_node(const char *key, cJSON *n) {
   if (cur != n) {
     cJSON_DeleteItemFromObjectCaseSensitive(root, key);
     cJSON_AddItemToObject(root, key, n);
-  }
+  } else
+    saves++;
   serial++;
   return 1;
 }
@@ -49,9 +51,12 @@ unsigned store_serial(void) {
   return serial;
 }
 void store_touch_lazy(void) {
+  lazies++;
   serial++;
 }
-void store_flush(void) {}
+void store_flush(void) {
+  flushes++;
+}
 int store_sign_out(void) {
   return 1;
 }
@@ -226,6 +231,7 @@ static void test_large(void) {
     snprintf(mt, sizeof mt, "2020-01-01T%02d:%02d:%02d.000Z", i / 3600, i / 60 % 60, i % 60);
     cJSON_AddItemToObject(account, id, item(id, mt, 0));
   }
+  flushes = saves = lazies = 0;
   sb_pull_library(on_told, NULL);
   answer(200);
   answer(200);
@@ -233,10 +239,12 @@ static void test_large(void) {
   answer_all();
   assert(cJSON_GetArraySize(store_node("lib")) == 5200 && pages == 52);
   assert(told == 1 && toldChanged == 1 && toldAt == 500);
+  /* the whole state is not written on this thread, and saved once: at the end */
+  assert(!flushes && saves == 1 && lazies == 10);
   /* nothing new: nothing asked for */
   sb_pull_library(on_told, NULL);
   answer_all();
-  assert(pages == 52 && told == 2 && !toldChanged);
+  assert(pages == 52 && told == 2 && !toldChanged && !flushes && saves == 1 && lazies == 10);
   /* a page that fails is left for the next sync, the others still come */
   for (int i = 0; i < 300; i++) {
     char id[16];

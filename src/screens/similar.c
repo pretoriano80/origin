@@ -23,6 +23,7 @@
 #include <time.h>
 
 #define COLS 6
+#define ROWH (CARD_H + 26.0f)
 static struct {
   DetailParams p;
   ItemList items;
@@ -41,6 +42,15 @@ static struct {
   Nudge nudge;
   unsigned gen;
 } G;
+/* the pages of this kind that Back can come to, the last one on show: whose each is and the title in focus. A person's
+   page leads to a title, and that to another person's (as many as app.c keeps) */
+#define VISITS 8
+static struct {
+  DetailParams p;
+  char focus[sizeof G.p.it.id];
+} visit[VISITS];
+static int nvisit;
+static char want[sizeof G.p.it.id]; /* back on a page: the title to put the focus on, once the list has it */
 static int inlineRow;
 static int sim_active(void) {
   return SCR == (inlineRow ? SCR_DETAIL : SCR_SIM);
@@ -762,7 +772,36 @@ static void start(const void *pp, const cJSON *meta) {
     sb_meta(G.p.it.type, G.p.it.id, on_meta, (void *)(uintptr_t)G.gen);
 }
 static void enter(const void *pp) {
+  want[0] = 0;
+  if (pp) {
+    if (nvisit == VISITS)
+      memmove(visit, visit + 1, --nvisit * sizeof *visit);
+    visit[nvisit].p = *(const DetailParams *)pp;
+    visit[nvisit++].focus[0] = 0;
+  } else if (nvisit) {
+    G.p = visit[nvisit - 1].p;
+    snprintf(want, sizeof want, "%s", visit[nvisit - 1].focus);
+  }
   start(pp, NULL);
+}
+/* the focus kept for Back, or put back where it was: a list that comes in parts may bring the title late */
+static void focus_keep(void) {
+  if (!nvisit || !G.items.n)
+    return;
+  if (!want[0]) {
+    snprintf(visit[nvisit - 1].focus, sizeof visit->focus, "%s",
+             G.idx > 0 && G.idx < G.items.n ? G.items.items[G.idx].id : "");
+    return;
+  }
+  for (int i = 0; i < G.items.n; i++)
+    if (!strcmp(G.items.items[i].id, want)) {
+      G.idx = i;
+      want[0] = 0;
+      tween_set(&G.gridY, i / COLS > 1 ? -(i / COLS - 1) * ROWH : 0);
+      return;
+    }
+  if (app_now() - G.loadT0 > 15)
+    want[0] = 0;
 }
 void sim_row_start(const DetailParams *p, const cJSON *meta) {
   start(p, meta);
@@ -789,6 +828,9 @@ static void open_it(const Item *it) {
   app_go(SCR_DETAIL, &p, 0);
 }
 static int key(int k) {
+  want[0] = 0; /* (the viewer has chosen where to be) */
+  if (k == K_BACK && nvisit)
+    nvisit--;
   if (!G.items.n) {
     if (k == K_UP)
       topnav_focus();
@@ -820,7 +862,6 @@ static int key(int k) {
     nudge_start(&G.nudge, k);
   return 1;
 }
-#define ROWH (CARD_H + 26.0f)
 /* the text art of the titles around the focus, for their pages (drawn there at 520x175): ready when one opens */
 static void logos_ahead(void) {
   static double at0;
@@ -852,6 +893,7 @@ void sim_row_tick(void) {
 }
 static void tick(float dt) {
   check_timeout();
+  focus_keep();
   logos_ahead();
   timer_tick(&G.ring.pop, dt);
   tween_tick(&G.gridY, dt);
@@ -895,6 +937,7 @@ static void sim_focus(int i, int b) {
   (void)b;
   int was = topNav.active;
   topnav_leave();
+  want[0] = 0;
   if (was || G.idx != i)
     G.idx = i;
 }

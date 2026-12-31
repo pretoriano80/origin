@@ -178,6 +178,15 @@ int main(int argc, char **argv) {
   for (int w = 0; w < 30 && !state_has(d, "\"p2\""); w++)
     SDL_Delay(100);
   CHECK(state_has(d, "\"p2\"") && state_has(d, "\"marker\":\"v5\""), "another change saves the lazy one with it");
+  store_set("marker", "soon"); /* (the next frame, not a second and a half later, and by the writer thread) */
+  store_soon();
+  store_pump();
+  int came = 0;
+  for (int i = 0; i < 100 && !(came = state_has(d, "\"marker\":\"soon\"")); i++)
+    SDL_Delay(10);
+  CHECK(came, "store_soon: saved without the wait");
+  store_soon(); /* (nothing to save) */
+  store_pump();
   cJSON_ReplaceItemInObjectCaseSensitive(lz, "at", cJSON_CreateString("p3"));
   store_touch_lazy();
   CHECK(store_flush() && state_has(d, "\"p3\""), "a flush saves a lazy change at once");

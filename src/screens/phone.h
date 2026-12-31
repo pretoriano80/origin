@@ -83,6 +83,9 @@ const char *phone_logo(const Item *it, char *buf, size_t cap); /* "": only a log
 const char *phone_poster_url(const Item *it, float w, float h, float r, char *buf, size_t cap);
 void phone_wide(const Item *it, float x, float y, float w,
                 float h); /* a Continue Watching card: its backdrop, name and progress */
+/* a card's line of details as text: an anime's (core/anilist.h) keeps its parts apart with a sign that is not drawn.
+   Valid until the next call */
+const char *phone_meta(const char *line);
 float phone_button_w(const char *label); /* the least width that shows its label whole, beside an icon */
 float phone_button(const char *label, const char *icon, float x, float y, float w, float h, int primary, HitFn act,
                    int a, int b); /* a pill button; its width (w 0: fits) */

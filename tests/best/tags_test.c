@@ -75,7 +75,7 @@ int main(void) {
   eq("b hdr", t.hdr, "HDR10");
   eq("b langs", t.langs, "EN");
   eq("b release", t.release, "2026 2160p AMZN WEB-DL DDP5.1 HDR H 265-CHORTLE");
-  num("b size", t.sizeMB, 12459);
+  num("b size", t.sizeMB, 12800); /* (12.5 GB, as its text says) */
   /* MediaFusion: the tags written as words, no file extension, a name with a symbol in the middle */
   Stream c = mk(
       "MediaFusion | ElfHosted \xf0\x9f\xa7\xb2 AD \xe2\x9a\xa1\xef\xb8\x8f 1080p",
@@ -86,7 +86,14 @@ int main(void) {
   eq("c source", t.source, "Blu-ray");
   eq("c langs", t.langs, "ES");
   eq("c release", t.release, "2026 [Bluray 1080p][Esp]");
-  num("c size", t.sizeMB, 9671);
+  num("c size", t.sizeMB, 9226.2); /* (9.01 GB) */
+  c.title[0] = 0; /* no size in the text: the bytes in thousands */
+  best_stream_tags(&c, &es, "Clayface", &t);
+  num("c size alone", t.sizeMB, 9902.8);
+  strcpy(c.title, "Season pack 80 GB"); /* another file's */
+  best_stream_tags(&c, &es, "Clayface", &t);
+  num("c size in a pack", t.sizeMB, 9902.8);
+  num("700 MB", best_size_mb(&c, 700e6), 700);
   /* nothing to read: the empty tags, the release from the name */
   Stream d = mk("Some stream", "", "", 0);
   best_stream_tags(&d, NULL, NULL, &t);
@@ -134,6 +141,23 @@ int main(void) {
     Stream w = mk("A\xe2\x80\x8b" "B", "one two\nthree", "f", 0);
     best_raw_text(&w, big, sizeof big);
     eq("raw joiners and lines", big, "AB  \xc2\xb7  one two  \xc2\xb7  three  \xc2\xb7  f");
+  }
+  /* the marks addons put before the seeds; the first kind before the others ("👤 5 👥 12": seeds and peers) */
+  static const struct {
+    const char *text;
+    int want;
+  } SEEDS[] = { { "\xf0\x9f\x93\xa6 2.1 GB \xf0\x9f\x91\xa5 145 \xf0\x9f\x94\x8d 1337x", 145 },
+                { "\xf0\x9f\x92\xbe 9.1 GB \xf0\x9f\x91\xa5 12 1337x", 12 },
+                { "\xf0\x9f\x8c\xb1 45", 45 },
+                { "\xe2\x87\x84 45\xe2\x9d\xa6", 45 },
+                { "\xf0\x9f\x91\xa5 12 \xf0\x9f\x91\xa4 5", 5 },
+                { "\xf0\x9f\x8c\xb1 150 \xf0\x9f\x91\xa5 2", 150 },
+                { "Seeders: 150 \xf0\x9f\x91\xa5 2", 150 },
+                { "\xf0\x9f\x8c\xb1 Bio", -1 } };
+  for (size_t i = 0; i < sizeof SEEDS / sizeof *SEEDS; i++) {
+    Stream sd = mk("A", SEEDS[i].text, "", 0);
+    best_stream_tags(&sd, NULL, "Film", &t);
+    num(SEEDS[i].text, t.seeds, SEEDS[i].want);
   }
   /* a size written out, as yt-dlp's addons name their sources; a word with an x in it is none */
   eq("size 1080", best_res_of("YT-DLP Player 1920x1080\n96 - 1920x1080"), "1080p");

@@ -22,7 +22,7 @@ static struct {
   char path[160];
   NetCb cb;
   void *ud;
-} q[64];
+} q[TMCOL_MAX_FILMS + 8];
 static int nq;
 static char lastPath[160];
 unsigned tmdb_request(const char *path, NetCb cb, void *ud) {

@@ -472,13 +472,13 @@ void video_pump(void) {
     /* a secure stream the TV's player won't open (not a format it can't play: its own TLS and certificates are the
        TV's, years old; a newer certificate chain is refused): once more through the app's own connection, the same
        moment, served on this device */
-    if (!viaApp && !timedBase[0] && !strncmp(curUrl, "https://", 8) && c != 0x2e && c != 0x2f && c != 0x24) { char u[4200];
+    if (!viaApp && !timedBase[0] && !strncmp(curUrl, "https://", 8) && c != 0x2e && c != 0x2f && c != 0x23) { char u[4200];
       if (hproxy_url(curUrl, NULL, NULL, u, sizeof u)) { viaApp = 1; double at = posSec; fprintf(stderr, "[video-tizen] error 0x%x on a secure stream: once more through the app's own connection\n", (unsigned)e); snprintf(curUrl, sizeof curUrl, "%s", u); open_url(curUrl, at > 1 ? (int)(at * 1000) : 0); return; } }
     st = VID_ERROR;
     /* in the words the player reads on webOS ("200": the sound this TV can't decode, "203": a picture or a format it can't) */
     audioUnsup = c == 0x2e;
     if (c == 0x2e) snprintf(err, sizeof err, "200 audio codec not supported (0x%x)", (unsigned)e);
-    else if (c == 0x2f || c == 0x24) snprintf(err, sizeof err, "203 video codec or format not supported (0x%x)", (unsigned)e);
+    else if (c == 0x2f || c == 0x23) snprintf(err, sizeof err, "203 video codec or format not supported (0x%x)", (unsigned)e);
     else snprintf(err, sizeof err, "the TV's player stopped (0x%x)", (unsigned)e);
     fprintf(stderr, "[video-tizen] error 0x%x: %s\n", (unsigned)e, log_player_message(err)); return; }
   if (evPrepared) { evPrepared = 0; infoWait = 1; q_put(Q_INFO, pl, (int)curGen, 0); } /* (its details read by the worker) */

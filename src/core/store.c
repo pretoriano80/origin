@@ -151,20 +151,27 @@ static int set_aside(void) {
    it changes; a start that finds no state.json takes it back. */
 #define MIRROR_MAX (96 * 1024)
 #define MIRROR_STR_MAX 4096
-#define MIRROR_USER_MAX 8192
 static char *mirrorLast;
 static int mirrorFail; /* the last copy was not kept: the next flush, or a few seconds on, sends it again */
 static unsigned mirrorFailAt;
-static int mirror_pick(const cJSON *it) {
+/* what is kept beside the short strings, with the most bytes of each: the account's name and e-mail; the Kids lock, so
+   that a folder the system empties does not end Kids mode; Home's rows and the Catalogue's, picked one by one; and what
+   the viewer made on this device alone, which no account gives back */
+static const struct {
+  const char *key;
+  size_t most;
+} MIRROR_NODES[] = { { "user", 8192 },          { "deviceKidsLock", 8192 },  { "homeRows", 8192 },
+                     { "catalogueRows", 8192 }, { "spProfiles", 8192 },      { "cwDismissed", 8192 },
+                     { "recsDismissed", 8192 }, { "recsDismissedTT", 8192 }, { "savedCollections", 32768 } };
+static size_t mirror_most(const cJSON *it) { /* 0: not kept */
   if (!it->string)
     return 0;
   if (cJSON_IsString(it))
-    return it->valuestring && strlen(it->valuestring) <= MIRROR_STR_MAX;
-  /* (the account's name and e-mail; the Kids lock, so that a folder the system empties does not end Kids mode;
-     Home's rows and the Catalogue's, picked one by one) */
-  return (!strcmp(it->string, "user") || !strcmp(it->string, "deviceKidsLock") || !strcmp(it->string, "homeRows") ||
-          !strcmp(it->string, "catalogueRows")) &&
-         cJSON_IsObject(it);
+    return it->valuestring && strlen(it->valuestring) <= MIRROR_STR_MAX ? MIRROR_MAX : 0;
+  for (size_t i = 0; i < sizeof MIRROR_NODES / sizeof *MIRROR_NODES; i++)
+    if (!strcmp(it->string, MIRROR_NODES[i].key))
+      return cJSON_IsObject(it) || cJSON_IsArray(it) ? MIRROR_NODES[i].most : 0;
+  return 0;
 }
 static void mirror_failed(void) { /* the snapshot could not be made or kept: the copy kept so far stays, the next flush tries again */
   mirrorFail = 1;
@@ -183,7 +190,8 @@ static void mirror_sync(void) {
   size_t total = 0;
   cJSON *it;
   cJSON_ArrayForEach(it, root) {
-    if (!mirror_pick(it))
+    size_t most = mirror_most(it);
+    if (!most)
       continue;
     size_t n = cJSON_IsString(it) ? strlen(it->valuestring) + strlen(it->string) + 8 : 0;
     cJSON *c = cJSON_Duplicate(it, 1);
@@ -202,7 +210,7 @@ static void mirror_sync(void) {
       }
       n = strlen(t) + strlen(it->string) + 4;
       free(t);
-      if (n > MIRROR_USER_MAX) {
+      if (n > most) {
         cJSON_Delete(c);
         continue;
       }
@@ -256,6 +264,29 @@ static cJSON *mirror_restore(void) {
   return r;
 }
 #endif
+/* what write_file() left when the app ended in the middle of a save ("state.json.7.tmp", "state.json.bak.3.tmp"): each
+   can hold a sign-in, and nobody else removes them. Not one of the last minute, which another copy of the app may be
+   writing */
+static void temps_clear(const char *folder) {
+  DIR *h = opendir(folder);
+  struct dirent *e;
+  time_t now = time(NULL);
+  while (h && (e = readdir(h))) {
+    size_t n = strlen(e->d_name), k = n > 4 ? n - 4 : 0; /* k: where ".tmp" begins, then its number */
+    char p[1400];
+    struct stat st;
+    if (!k || strcmp(e->d_name + k, ".tmp") || !strstr(e->d_name, ".json"))
+      continue;
+    while (k > 1 && e->d_name[k - 1] >= '0' && e->d_name[k - 1] <= '9')
+      k--;
+    if (k == n - 4 || e->d_name[k - 1] != '.' || snprintf(p, sizeof p, "%s/%s", folder, e->d_name) >= (int)sizeof p)
+      continue;
+    if (stat(p, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mtime < now - 60 || st.st_mtime > now + 60))
+      remove(p);
+  }
+  if (h)
+    closedir(h);
+}
 void store_init(const char *dataDir) {
   pthread_mutex_lock(&stateMu);
   cleanupPending = cleanupTries = 0;
@@ -334,6 +365,12 @@ void store_init(const char *dataDir) {
   char c[1100];
   snprintf(c, sizeof c, "%s/cache", dir);
   mkdir(c, 0755);
+  temps_clear(dir);
+  /* the profiles' own files: whoever writes one counts on the folder (an Apple TV can empty the data folder, and the
+     session comes back without it) */
+  snprintf(c, sizeof c, "%s/acct", dir);
+  mkdir(c, 0755);
+  temps_clear(c);
 }
 const char *store_data_dir(void) {
   return dir;
@@ -401,6 +438,10 @@ static void touch(void) {
   dirtyAt = SDL_GetTicks();
   ixStale = 1;
   serial++;
+}
+void store_soon(void) {
+  dirtyLazy = 0;
+  dirtyAt = SDL_GetTicks() - (Uint32)saveWait - 1;
 }
 void store_touch_lazy(void) {
   if (!dirty) { /* (a change already waiting keeps its wait; a second one here does not push the save back) */

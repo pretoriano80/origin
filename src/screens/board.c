@@ -32,6 +32,7 @@
 #include "screens/player.h"
 #include "screens/lib.h"
 #include "screens/catgrid.h"
+#include "screens/settings.h"
 #include "core/store.h"
 #include "core/colstore.h"
 #include "core/httpd.h"
@@ -2753,8 +2754,8 @@ static void cine_card_art(const Item *it, float ox, float cy, float ow, float ch
     gfx_image(lt, rtl ? ox + ow - 28 - lw : ox + 28, cy + ch - 28 - lh, lw, lh, 0, WHITE_A((int)(255 * ek)), 0, 0, 1,
               1);
   else if ((!lu[0] || img_failed(lu)) && it->name[0])
-    text_draw_wrapped(it->name, ox + 28, cy + ch - 28 - 2 * 44, ow - 56, 2, 40, 700, WHITE_A((int)(255 * ek)), -0.4f,
-                      rtl ? ALIGN_RIGHT : ALIGN_LEFT,
+    text_draw_wrapped(it->name, rtl ? ox + ow - 28 : ox + 28, cy + ch - 28 - 2 * 44, ow - 56, 2, 40, 700,
+                      WHITE_A((int)(255 * ek)), -0.4f, rtl ? ALIGN_RIGHT : ALIGN_LEFT,
                       44); /* no logo: the title in words (an anime without fanart, an Indian film metahub has no
                               logo for: the open card showed a picture and no name) */
   int bd = recs_badges(it);
@@ -2980,6 +2981,7 @@ unsigned board_col_gen(void) {
 }
 void board_col_tick(void) {
   static unsigned iptvSeen, clockSeen;
+  iptv_only_when_asked(form_touch()); /* (a phone is on somebody's mobile data: a list can be 16 MB) */
   unsigned iptvGen = iptv_tick(player_open()), /* the Live TV playlists: new ones in, due ones fetched again */
       clock = iptv_clock_generation();
   if (iptvGen != iptvSeen) { /* their channels or the playlists themselves changed: Live TV's rows are made again */
@@ -3562,6 +3564,7 @@ void board_live_seen(int row, int first, int last) {
   if (row < 0 || row >= b->n)
     return;
   if (form_touch()) { /* (a phone says it once, when the finger's list is at rest) */
+    iptv_looked();
     const Row *q = &b->rows[row];
     for (int c = first; c >= 0 && c <= last && c < q->items.n && c < first + 16; c++)
       if (!iptv_is_id(q->items.items[c].id) && !sb_meta_cached(q->items.items[c].type, q->items.items[c].id))
@@ -4031,7 +4034,8 @@ static void board_tick(float dt) {
   hero_tick(b, dt);
   logos_ahead(b, 0);
   /* the rows above the focused one scroll out of the way and fade as they go (0.14 s); only the focused row and
-     the next one are shown, a row coming into view fades in (0.28 s) */
+     the next one are shown, a row coming into view fades in (0.28 s). In a window taller than a TV's picture (half of a
+     computer's screen) so is every row after them that has room for more than its name */
   int fo = focusOn(b), vi = fo ? b->rowIdx : first_visible_row(b, 0, 1);
   if (vi < 0)
     vi = 0;
@@ -4050,8 +4054,12 @@ static void board_tick(float dt) {
     tween_tick(&b->hostY, dt);
   }
   int nx = first_visible_row(b, vi + 1, 1);
+  float below = (lay0(b) ? b->topY.v : ROWS_TOP) + (spotk(b) ? b->spotY.v : 0); /* where the next row begins */
   for (int i = 0; i < b->n; i++) {
     Row *r = &b->rows[i];
+    int room = SB_H > 1080 && i > vi && below + 160 < SB_H;
+    if (i >= vi && !r->hidden)
+      below += row_h(r);
     if (r->closing) {
       float k = (float)((app_now() - r->closeAt) / 0.45);
       if (k >= 1) {
@@ -4065,7 +4073,7 @@ static void board_tick(float dt) {
     tween_tick(&r->pos, dt);
     focus_tick(&r->pop, dt);
     nudge_tick(&r->nudge, dt);
-    int gone = i < vi, show = i == vi || i == nx;
+    int gone = i < vi, show = i == vi || i == nx || room;
     if (r->closing)
       tween_to(&r->a, 0, 0.4f, EASE_CSS_EASEOUT); /* (its last title fades out with it, not in a flash) */
     else if (gone)
@@ -5327,6 +5335,8 @@ void board_catalogue_stale(void) {
 /* the addons came or went, or one was switched on or off: every page made of their catalogues */
 void board_addons_changed(void) {
   sb_meta_addons_changed();
+  streams_invalidate_cache(); /* (the sources of the title last looked at are of the addons before) */
+  settings_addons_changed();
   boards[0].built = boards[B_CATALOGUE].built = boards[B_LIVE].built = 0;
   board_kinds_stale();
 }

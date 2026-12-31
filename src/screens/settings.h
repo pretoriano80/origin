@@ -6,6 +6,7 @@ extern Screen setScreen;
 void settings_pointer_wheel(float x, float y, float dy);
 #endif
 void settings_open_about(void);
+void settings_addons_changed(void); /* an open Settings page shows the addons as they are now */
 void settings_open_keys(void); /* Settings > Keys (the TMDB key, the Trakt id) */
 void settings_reload_language(const char *lang);
 void settings_log(void); /* the debug log: the version and the choices a log is read against */

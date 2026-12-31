@@ -25,6 +25,8 @@ int store_flush(void); /* persists the latest state, including queued saves; 0 o
 unsigned long long store_save_begin(void);
 int store_save_state(unsigned long long save);
 void store_pump(void); /* writes a little after the last change; call per frame */
+void store_soon(void); /* what is waiting to be saved goes with the next frame, off this thread: for an answer that must
+                          not be lost, and for which the picture must not stop as it does in store_flush */
 /* a node changed in place that can wait a minute to reach the disk (store_flush and any other change take it sooner) */
 void store_touch_lazy(void);
 

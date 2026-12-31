@@ -49,6 +49,40 @@ static void one(int port, const char *mode, long long start, long len, int stric
   free(b);
   net_range_free(r);
 }
+/* a link that sends the reader on: n reads of 1000 bytes, `bad` of them failing, the link asked `asks` times. follow
+   -1: as made */
+static void link_reads(int port, const char *what, int each, const char *id, int follow, int n, int bad, int asks) {
+  char url[160], cnt[160];
+  snprintf(url, sizeof url, "http://127.0.0.1:%d/go/%d/%s", port, each, id);
+  snprintf(cnt, sizeof cnt, "http://127.0.0.1:%d/count/%d/%s", port, each, id);
+  NetRange *r = net_range_new();
+  if (follow >= 0)
+    net_range_follow(r, follow);
+  int failed = 0, wrong = 0, st;
+  unsigned char *b;
+  long got;
+  long long total = -1;
+  for (int i = 0; i < n; i++) {
+    long long at = 3000 + i * 5000;
+    if (net_range_get(r, url, at, 1000, &b, &got, &total, &st, 4000) != NR_OK) {
+      failed++;
+      continue;
+    }
+    wrong += got != 1000 || total != 100000;
+    for (long k = 0; k < got; k++)
+      wrong += b[k] != (unsigned char)((at + k) % 251);
+    free(b);
+  }
+  net_range_free(r);
+  r = net_range_new();
+  net_range_get(r, cnt, 0, 1, &b, &got, &total, &st, 4000);
+  free(b);
+  net_range_free(r);
+  int ok = failed == bad && !wrong && total - 1 == asks;
+  printf("  link   %-34s %d reads, %d failed, asked %lld times: %s\n", what, n, failed, total - 1,
+         ok ? "as expected" : "WRONG");
+  fails += !ok;
+}
 int main(int argc, char **argv) {
   int port = argc > 1 ? atoi(argv[1]) : 8081;
   long long size = 100000;
@@ -68,6 +102,13 @@ int main(int argc, char **argv) {
   one(port, "whole", 4096, 1024, 1, 0); /* a 200 with the whole file */
   one(port, "junk", 4096, 1024, 0, 1); /* lax reads keep taking what came, as before */
   one(port, "short", 4096, 1024, 0, 1);
+  link_reads(port, "asked once", 99, "1g", -1, 6, 0, 1);
+  link_reads(port, "the address expires", 2, "2g", -1, 6, 0, 3); /* the link again, within the same read */
+  link_reads(port, "the address moves on", 2, "3m", -1, 6, 0, 3);
+  link_reads(port, "the address serves another file", 2, "4s", -1, 6, 0, 3);
+  link_reads(port, "the server is busy", 2, "5b", -1, 6, 2, 2); /* said to the caller, whose next try asks the link */
+  link_reads(port, "the address serves once", 1, "7g", -1, 6, 0, 6); /* no more tries of an address that is refused */
+  link_reads(port, "followed at every read", 99, "6g", 1, 6, 0, 6);
   printf(fails ? "strict range: %d FAILED\n" : "strict range: all as expected\n", fails);
   return fails != 0;
 }

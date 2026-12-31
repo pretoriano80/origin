@@ -154,7 +154,7 @@ static void someone_else(void) {
   sign_in("ann", 10);
   nv_logout();
   sign_in("bob", 3600);
-  answer("grant_type=refresh_token", 400, "{}");
+  answer("grant_type=refresh_token", 400, "{\"error\":\"invalid_grant\"}");
   CHECK(nv_signed_in() && !nv_session_lost());
   /* an answer for the first account does not reach the second */
   st = -1;
@@ -169,13 +169,36 @@ static void someone_else(void) {
   nv_rpc_raw("anything", "{}", on_rpc, NULL);
   answer("grant_type=refresh_token", 503, "");
   CHECK(st == 0 && nv_signed_in());
+  /* nor is the page of something in between: a filter, a hotspot's login, the server's own front */
+  static const int codes[] = { 400, 401, 403 };
+  static const char *const pages[] = { "<html><title>Blocked</title></html>", "", "{}", "[\"error\"]" };
+  for (int i = 0; i < 12; i++) {
+    store_set("nvExp", "1");
+    st = -1;
+    nv_rpc_raw("anything", "{}", on_rpc, NULL);
+    answer("grant_type=refresh_token", codes[i % 3], pages[i / 3]);
+    CHECK(st == 0 && nv_signed_in() && !nv_session_lost());
+  }
   store_set("nvExp", "1");
   nv_rpc_raw("anything", "{}", on_rpc, NULL);
   answer("grant_type=refresh_token", 200, AGAIN);
   answer("rpc/anything", 200, "[]");
   CHECK(st == 200 && !strcmp(store_get("nvAccess", ""), "at-new"));
+  /* the server's own no does end it, in each of the forms it has */
+  static const char *const noes[] = {
+    "{\"code\":400,\"error_code\":\"refresh_token_not_found\",\"msg\":\"Invalid Refresh Token\"}",
+    "{\"error\":\"invalid_grant\",\"error_description\":\"Invalid Refresh Token\"}",
+    "{\"code\":401,\"msg\":\"Invalid token\"}",
+  };
   nv_logout();
   answer("/logout", 204, "");
+  for (int i = 0; i < 3; i++) {
+    sign_in("ann", 10);
+    nv_rpc_raw("anything", "{}", on_rpc, NULL);
+    answer("grant_type=refresh_token", 400, noes[i]);
+    CHECK(st == 401 && nv_session_lost());
+    nv_logout(); /* (nothing to tell the server) */
+  }
 }
 /* two accounts on the device: For You's languages and Nuvio's Home settings go with their own */
 static void two_accounts(void) {

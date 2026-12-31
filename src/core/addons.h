@@ -30,6 +30,15 @@ void addon_base(const cJSON *ad, char *out,
    NULL: not a stand-in). Any thread */
 #define ADDON_URL_LONG 1900
 char *addon_full(const char *url);
+/* The same for an id that does not fit where the app keeps ids (an addon that writes a whole address in it): cut, it
+   would be another id. out: the id itself, or a stand-in that begins like it and is the same each time; addon_full puts
+   the real one in the address that is asked. 0: too long for that too (out is empty). addon_id_full: the id behind a
+   stand-in (malloc'd), NULL when it is not one. The library, the viewer's own collections and the catalogues' copies on
+   disk have the real one */
+int addon_id_short(const char *id, char *out, size_t cap);
+char *addon_id_full(const char *id);
+/* a stand-in whose id is no longer known (the oldest go when there are too many): nothing is to be kept under it */
+int addon_id_lost(const char *id);
 /* base with tail put in before its ?query, as the official core does: ".../x?a=b" + "/stream/movie/tt1.json" ->
    ".../x/stream/movie/tt1.json?a=b" */
 void addon_join(char *out, size_t cap, const char *base, const char *tail);

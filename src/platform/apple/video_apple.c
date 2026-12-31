@@ -303,7 +303,12 @@ static void *loader(void *a) {
   opt(h, "demuxer-seekable-cache", "yes");
   opt(h, "network-timeout", "30");
   opt(h, "user-agent", "StremioOrigin (" SB_APPLE_NAME "; native)");
-  opt(h, "stream-lavf-o", "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=7");
+  /* a server that is busy for a moment (429, 503: often a limit on connections, met by a jump in the film) is asked
+     again, after 0, 1, 3 and 7 s: without it the film stood still at the place of the jump. The list has commas of its
+     own, hence mpv's %length%text */
+  opt(h, "stream-lavf-o",
+      "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=7,"
+      "reconnect_on_http_error=%7%429,503");
   opt(h, "hr-seek", "no"); /* fast keyframe seeks by default; instant controls explicitly request exact positions */
   opt(h, "audio-client-name", "Origin");
   if (getenv("SB_MUTE"))

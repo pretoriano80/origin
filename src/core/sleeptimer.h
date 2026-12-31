@@ -23,6 +23,12 @@ static inline int sleep_left(const SleepTimer *s, double now) {
   double d = s->mode > 0 ? s->at - now : 0;
   return d > 0 ? (int)((d + 59.999) / 60) : 0;
 }
+/* the last seconds, when the sound goes down slowly: how many are left, 0 before them and when no clock runs */
+#define SLEEP_FADE_S 20
+static inline double sleep_fading(const SleepTimer *s, double now) {
+  double d = s->mode > 0 ? s->at - now : 0;
+  return d > 0 && d <= SLEEP_FADE_S ? d : 0;
+}
 static inline int sleep_tick(SleepTimer *s, double now) {
   if (s->mode <= 0)
     return SLEEP_NOTHING;

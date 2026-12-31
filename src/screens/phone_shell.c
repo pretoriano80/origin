@@ -464,6 +464,32 @@ void phone_update_dot(float cx, float cy) {
   gfx_circle(cx, cy, 6, RGB(18, 18, 20));
   gfx_circle(cx, cy, 4.5f, ACC | 0xff000000u);
 }
+const char *phone_meta(const char *line) {
+  static char out[320];
+  size_t n = 0;
+  out[0] = 0;
+  while (*line && n + 1 < sizeof out) {
+    size_t len = strcspn(line, "\x1f"); /* a part ends here or at three spaces (as between the year and the length) */
+    const char *gap = strstr(line, "   ");
+    if (gap && (size_t)(gap - line) < len)
+      len = (size_t)(gap - line);
+    char part[320], took[32];
+    snprintf(part, sizeof part, "%.*s", (int)len, line);
+    size_t dig = strspn(part, "0123456789");
+    if (dig && (!strcmp(part + dig, " min") || !strcmp(part + dig, "min")) && sb_runtime_min(part) > 0) {
+      sb_fmt_runtime(sb_runtime_min(part), took, sizeof took); /* "143 min" as everywhere else: "2h 23min" */
+      snprintf(part, sizeof part, "%s", took);
+    }
+    if (len) {
+      int k = snprintf(out + n, sizeof out - n, "%s%s", n ? "   " : "", part);
+      n = k < 0 ? n : n + (size_t)k < sizeof out ? n + (size_t)k : sizeof out - 1;
+    }
+    line += len;
+    while (*line == ' ' || *line == '\x1f')
+      line++;
+  }
+  return out;
+}
 float phone_button_w(const char *label) {
   return text_width(label, PH_TX_BODY, 700, 0) + 20 + 6 + 2 * 12 + 1;
 }

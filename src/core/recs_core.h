@@ -71,6 +71,8 @@ typedef struct {
 /* an anime: Animation (genre 16) and original language "ja" */
 int recs_is_anime(const RecCand *c);
 
+/* a film left within its first fifth: not one that was watched */
+int recs_tried(double fracWatched, int markedWatched, int isSeries);
 /* a seed's weight from what the library says */
 double recs_seed_weight(double ageDays, double fracWatched, int markedWatched, int isSeries, int episodesWatched);
 /* one key for a TMDB id and its kind (movie and tv ids overlap) */
@@ -157,6 +159,7 @@ typedef struct {
   int ndir; /* directors (crew job "Director"); for a series created_by */
   double w; /* recs_seed_weight, set by the caller */
   double ageDays; /* days since last watched, set by the caller (orders "most recent") */
+  int tried; /* set by the caller (recs_tried): it counts for the taste a little, but no row is named after it */
   RecCand *recs;
   int nrecs; /* recommendations.results (TMDB order), points into the caller's buffer */
   RecCand *sim;

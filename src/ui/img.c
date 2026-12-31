@@ -1650,6 +1650,16 @@ static void pump_loads(void) {
     return;
   }
 }
+/* the texture is gone. A picture can have one and be loading at the same time (its colours are asked for later, and it
+   is read again for them): then its state is the worker's, and with another one here a second worker took the same
+   picture and freed what the first was reading */
+static void tex_gone(Img *i) {
+  pthread_mutex_lock(&mu);
+  if (i->state != 0 && i->state != 1)
+    i->state = 2;
+  i->wantTex = 0; /* (asked again, it comes back from its small copy) */
+  pthread_mutex_unlock(&mu);
+}
 void img_drop_shaped(const char *url, int w, int h, float radius, int fit) {
   if (!url || !*url)
     return;
@@ -1662,8 +1672,7 @@ void img_drop_shaped(const char *url, int w, int h, float radius, int fit) {
   i->tex = 0;
   usedBytes -= i->bytes;
   i->bytes = 0;
-  i->state = 2;
-  i->wantTex = 0; /* (asked again, it comes back from its small copy) */
+  tex_gone(i);
 }
 /* the board tells which Home row is being drawn and which has the focus; pictures asked meanwhile belong to that row */
 void img_ctx_row(int row) {
@@ -1707,8 +1716,7 @@ void img_background(void) {
       usedBytes -= i->bytes;
       i->bytes = 0;
       i->lost = 2;
-      i->state = 2;
-      i->wantTex = 0;
+      tex_gone(i);
     }
   gfx_pool_clear();
   SB_DEBUG_LOG("[img] background: freed %ld MB\n", (before - usedBytes) / 1048576);
@@ -1757,8 +1765,7 @@ void img_release_unused(int keepMb) {
     phEv[vic->lost]++;
     /* loaded again (from its small copy) only when it is asked for again: queueing it at once made a loop under memory
        pressure (decode, upload, evict, decode...) that filled the queue, and a new backdrop could not get in */
-    vic->state = 2;
-    vic->wantTex = 0;
+    tex_gone(vic);
   }
 }
 /* a record is kept for every address, size and shape ever asked for, and the eviction walks them all: every 600 frames

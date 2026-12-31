@@ -13,6 +13,7 @@
 #include "screens/board.h"
 #include "screens/livelist.h"
 #include "screens/livepage.h"
+#include "core/form.h"
 #include "core/a11y.h"
 #include "core/keys.h"
 #include "core/i18n.h"
@@ -388,8 +389,8 @@ static void on_trailer(const Trailer *t, const char *err, void *ud) {
   (void)ud;
   TR.busy = 0;
   TR.tok = 0;
-  if (!player_waiting())
-    return; /* Back while it was being found */
+  if (!player_waiting_trailer(TR.id))
+    return; /* Back while it was being found; a film may have been started since */
   if (!t) {
     player_close();
     toast(T("No trailer available"), 2600, NULL);
@@ -651,8 +652,10 @@ static Item meta_item(void) {
 }
 static void set_watched_all(const Item *it, const cJSON *meta, int series, int on) {
   cJSON *l = lib_get(it->id);
-  if (!l)
-    l = lib_new_item(it);
+  if (!l && !(l = lib_new_item(it))) {
+    toast(T("Could not load title"), 2000, NULL);
+    return;
+  }
   if (series)
     lib_set_series_aired(l, js_arr(meta, "videos"), on); /* only what has aired */
   else
@@ -808,8 +811,8 @@ static void show_reviews(void) {
     return;
   }
   Item it = meta_item();
-  int sl[40], n = 0;
-  for (int i = 0; i < D.nseasons && n < 40; i++)
+  int sl[REV_SEASONS], n = 0;
+  for (int i = 0; i < D.nseasons && n < REV_SEASONS; i++)
     if (D.seasons[i].n > 0)
       sl[n++] = D.seasons[i].n;
   revpanel_seasons(sl, n); /* the whole series first, then each season */
@@ -1834,6 +1837,18 @@ static int key_in(int k) {
     play_best();
     return 1;
   }
+#if !SB_WINDOWED
+  if ((k == K_PLAY || k == K_PLAYPAUSE) && !form_touch()) { /* the remote's Play: the Play button, or this episode */
+    if (app_key_held())
+      return 1;
+    flush_season();
+    if (D.zone == 2 && D.epIdx < D.neps && unreleased(D.eps[D.epIdx]))
+      not_aired(js_str(D.eps[D.epIdx], "id", ""));
+    else
+      btn_act(B_PLAY);
+    return 1;
+  }
+#endif
   if (D.zone == 0) {
     int b0 = D.btnIdx;
     if (k == K_RIGHT)
@@ -2427,7 +2442,7 @@ static void draw_ep(int i, float x, float y, int ovMax) {
       gfx_image(bt, x, y, TW, TH, 0, WHITE_A(107), 0, 0, 1, 1);
   } /* the show's backdrop, dimmed */
   if (shade > 0.001f)
-    gfx_rrect_v(x, y + TH * 0.55f, TW, TH * 0.45f, 0, BLACK_A(0), BLACK_A((int)(128 * shade)));
+    gfx_rrect_v(x, y + TH * 0.55f, TW, TH * 0.45f, 18, BLACK_A(0), BLACK_A((int)(128 * shade)));
   if (unrel) {
     const char *tag = r->tag;
     /* the same dark glass as the episode hint: a small accent dot, then the words, readable on any still */
@@ -2471,6 +2486,10 @@ static void ep_hint(float x, float y, int rtl) {
   double t = app_now() - D.epRestAt - 1;
   if (t <= 0)
     return; /* (a second on it: Down shows its reviews) */
+  char im[32];
+  int reviews = imdb_of(im, sizeof im)[0] != 0; /* (they are asked for by that id) */
+  if (!reviews && !best_on())
+    return;
   float a = (float)(t / 0.5);
   a = a > 1 ? 1 : 1 - (1 - a) * (1 - a) * (1 - a);
   static char tx[2][96];
@@ -2486,7 +2505,9 @@ static void ep_hint(float x, float y, int rtl) {
   /* best stream on: the two ways on, in turn every 3.5 s (OK held for its streams first, then Down for its reviews),
    * crossfading */
   float m = 0;
-  if (best_on()) {
+  if (!reviews)
+    m = 1;
+  else if (best_on()) {
     float ph = (float)fmod(t, 7.0);
     m = ph < 3.15f ? 0 : ph < 3.5f ? (ph - 3.15f) / 0.35f : ph < 6.65f ? 1 : 1 - (ph - 6.65f) / 0.35f;
     m = m * m * (3 - 2 * m);

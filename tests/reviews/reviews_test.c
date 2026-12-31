@@ -34,8 +34,9 @@ unsigned trakt_request(const char *path, NetCb cb, void *ud) {
 unsigned trakt_generation(void) {
   return 0;
 }
+static const char *lang = "en";
 const char *i18n_lang(void) {
-  return "en";
+  return lang;
 }
 int sb_is_imdb(const char *id) {
   return id && id[0] == 't' && id[1] == 't';
@@ -103,6 +104,32 @@ int main(void) {
   cJSON_Delete(anime);
   cJSON_Delete(tm);
   cJSON_Delete(bad);
+
+  /* the app's language changed: a season's description is asked for in the new one */
+  cached = cJSON_Parse("{\"id\":\"tt0903747\",\"moviedb_id\":1396,\"videos\":[]}");
+  const Reviews *en = reviews_get("series", "tt0903747", 2, 0);
+  lang = "es";
+  asked[0] = 0;
+  assert(reviews_get("series", "tt0903747", 2, 0) != en && strstr(asked, "/tv/1396/season/2"));
+  lang = "en";
+  asked[0] = 0;
+  assert(reviews_get("series", "tt0903747", 2, 0) == en && !asked[0]);
+  cJSON_Delete(cached);
+
+  /* a comment that ends in a piece of a letter, or has one inside, is read to its end and no further */
+  static const char *cut[][2] = { { "Good \xf0", "Good" },
+                                  { "Good\xe2\x80", "Good" },
+                                  { "a\xc3 b", "a b" },
+                                  { "a\x80\xff"
+                                    "b",
+                                    "ab" },
+                                  { "Se\xc3\xb1or \xf0\x9f\x98\x80", "Se\xc3\xb1or \xf0\x9f\x98\x80" } };
+  for (size_t i = 0; i < sizeof cut / sizeof *cut; i++) {
+    char *in = strdup(cut[i][0]), out[64]; /* (exactly as long as it is, for AddressSanitizer) */
+    words(in, out, sizeof out);
+    assert(!strcmp(out, cut[i][1]));
+    free(in);
+  }
   puts("reviews: ok");
   return 0;
 }

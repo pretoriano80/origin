@@ -321,6 +321,22 @@ static double size_mb(const char *t) {
   }
   return 0;
 }
+/* a file's size in MB (1024 to the GB, as size_mb) from its bytes. Addons count a GB in thousands or in 1024s: when the
+   text gives this same file's size either way, its number is the one, so every place says what the addon said. Else (a
+   pack's size, or none) in thousands */
+static double file_mb(double by, const char *t) {
+  double said = size_mb(t);
+  if (!isfinite(by) || by <= 0 || by >= 1e14)
+    return said;
+  double mb = by < 1e9 ? by / 1e6 : by / 1e9 * 1024, bin = by / 1048576;
+  int same = said > 0 && ((mb > said * 0.95 && mb < said * 1.05) || (bin > said * 0.95 && bin < said * 1.05));
+  return same ? said : mb;
+}
+double best_size_mb(const Stream *s, double bytes) {
+  char t[2048];
+  best_stream_info(s, t, sizeof t);
+  return file_mb(bytes, t);
+}
 static int ci_eq(const char *p, const char *w) {
   for (; *w; p++, w++) {
     char c = *p >= 'A' && *p <= 'Z' ? *p + 32 : *p;
@@ -335,14 +351,24 @@ static int num_at(const char *p) {
     v = v * 10 + (*p++ - '0');
   return (int)v;
 }
-/* the seeds a P2P stream stream announces ("👤 484", "Seeders: 12", "12 seeds"), -1 when it does not say */
-static int seeds_of(const char *t) {
-  for (const char *p = t; (p = strstr(p, "\xf0\x9f\x91\xa4")); p++) {
-    const char *q = p + 4;
+static int marked_num(const char *t, const char *mark) { /* the number right after the mark, or -1 */
+  for (const char *p = t; (p = strstr(p, mark)); p++) {
+    const char *q = p + strlen(mark);
     while (*q == ' ')
       q++;
     if (is_dig((unsigned char)*q))
       return num_at(q);
+  }
+  return -1;
+}
+/* the seeds a P2P stream announces ("👤 484", "👥 12", "🌱 45", "⇄ 45", "Seeders: 12", "12 seeds"), -1 when it does
+   not say */
+static int seeds_of(const char *t) {
+  static const char *const MARK[] = { "\xf0\x9f\x91\xa4", "\xf0\x9f\x8c\xb1", "\xe2\x87\x84" };
+  for (size_t i = 0; i < sizeof MARK / sizeof *MARK; i++) {
+    int n = marked_num(t, MARK[i]);
+    if (n >= 0)
+      return n;
   }
   for (const char *p = t; *p; p++) {
     if (!ci_eq(p, "seed") || (p > t && wch((unsigned char)p[-1])))
@@ -372,7 +398,7 @@ static int seeds_of(const char *t) {
     if (ci_eq(q, "seed"))
       return num_at(p);
   }
-  return -1;
+  return marked_num(t, "\xf0\x9f\x91\xa5"); /* 👥 last: beside another mark it counts the peers */
 }
 static int res_n(const char *r) {
   return !strcmp(r, "4K")      ? 2160
@@ -634,22 +660,36 @@ static LangMask codes_named(const char *raw) {
   }
   return m;
 }
+/* the first two letters of every word of l, so that only the names that can be in it are searched for: there are over a
+   hundred of them, for every stream of every answer */
+static void word_starts(const char *l, uint32_t pair[26]) {
+  memset(pair, 0, 26 * sizeof *pair);
+  for (const char *p = l; *p; p++)
+    if (p[0] >= 'a' && p[0] <= 'z' && p[1] >= 'a' && p[1] <= 'z' && (p == l || !wch((unsigned char)p[-1])))
+      pair[p[0] - 'a'] |= UINT32_C(1) << (p[1] - 'a');
+}
 static LangMask langs_in(const char *raw, const char *l) {
+  const char *flags = strstr(raw, "\xf0\x9f\x87"); /* how every flag begins */
+  uint32_t starts[26];
+  word_starts(l, starts);
   int strict = curLangs != NULL, nl = strict ? NLANG : NLANG_WEB, otherIndian = 0;
   LangMask m = strict ? codes_named(raw) : 0; /* (the web app reads no codes) */
   for (int i = 0; i < nl; i++) {
     int f = (m & LBIT(i)) != 0;
-    for (int k = 0; k < 9 && LANG[i].w[k] && !f; k++)
-      if (strict ? audio_word(l, LANG[i].w[k]) : has_word(l, LANG[i].w[k]))
+    for (int k = 0; k < 9 && LANG[i].w[k] && !f; k++) {
+      const char *w = LANG[i].w[k];
+      if ((starts[w[0] - 'a'] >> (w[1] - 'a') & 1) && (strict ? audio_word(l, w) : has_word(l, w)))
         f = 1;
+    }
     if (f) {
       m |= LBIT(i);
       if (LANG[i].indian && strcmp(LANG[i].code, "hin"))
         otherIndian = 1;
     }
   }
-  for (int i = 0; i < nl; i++)
-    if (!(m & LBIT(i)) && ((LANG[i].flag && strstr(raw, LANG[i].flag)) || (LANG[i].flag2 && strstr(raw, LANG[i].flag2))) &&
+  for (int i = 0; flags && i < nl; i++)
+    if (!(m & LBIT(i)) &&
+        ((LANG[i].flag && strstr(flags, LANG[i].flag)) || (LANG[i].flag2 && strstr(flags, LANG[i].flag2))) &&
         !(strict && LANG[i].indian && otherIndian))
       m |= LBIT(i); /* a flag (India's: Hindi, unless another Indian language is named) */
   return m;
@@ -965,8 +1005,8 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
       return 0;
   }
   int sd = p2p ? seeds_of(t) : -1;
-  if (p2p && sd >= 0 && sd < 8)
-    return 0; /* a P2P stream needs a healthy swarm: a thin one stalls */
+  if (p2p && sd >= 0 && sd < 8 && !s->picked)
+    return 0; /* a P2P stream needs a healthy swarm: a thin one stalls (one picked by hand is the viewer's choice) */
   const char *rl = best_res_of(t);
   int r = res_n(rl), rr = r ? r : 720;
   char hd[32], au[32], a0[32];
@@ -1030,6 +1070,7 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
     weak = 1;
   }
   sc += lang_score(s, t, l); /* the user's languages (settings) */
+  /* by the file's bytes when they are known, so two files compare as they are, however their texts count a GB */
   double mb = isfinite(s->size) && s->size > 0 && s->size < 1e14 ? s->size / 1e6 : size_mb(t);
   if (!isfinite(mb) || mb < 0 || mb > 1e8)
     mb = 0; /* a size no file has (a label's "99999999999 GB" too): none */
@@ -1076,6 +1117,8 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   }
   if (au[0])
     snprintf(parts[np++], 48, "%s", au);
+  if (mb)
+    mb = file_mb(s->size, t); /* (as the list says it) */
   if (mb) {
     if (mb >= 1024) {
       char f[32];
@@ -1738,7 +1781,7 @@ void best_stream_tags(const Stream *s, const BestLangs *langs, const char *title
   snprintf(b, sizeof b, "%s", l);
   blank(b, "._-[]()");
   snprintf(o->codec, sizeof o->codec, "%s", codec_of(b));
-  double mb = isfinite(s->size) && s->size > 0 && s->size < 1e14 ? s->size / 1e6 : size_mb(t);
+  double mb = file_mb(s->size, t);
   o->sizeMB = isfinite(mb) && mb > 0 && mb <= 1e8 ? mb : 0;
   o->seeds = seeds_of(t);
   /* the audio languages named, the user's first (those only as subtitles are left out by langs_named) */
@@ -2395,6 +2438,9 @@ static int was_skipped(const Stream *s) {
       return 1;
   return 0;
 }
+int best_skipped(const Stream *s) {
+  return was_skipped(s);
+}
 static struct {
   unsigned tok;
   int on, done, fin, wait, said3, t12, t30, dur, durKnown, first, hasUse, tGrace, waitAll;
@@ -2714,8 +2760,9 @@ static void on_part(StreamGroup *g, int gi, void *ud) {
     } else if (g->n > 0 && g->n <= INT_MAX - F.n) {
       int need = F.n + g->n;
       if (need > F.cap) {
-        /* the streams and their places grow together: both or neither (the capacities stay equal) */
-        int cap = need <= INT_MAX / 2 ? need * 2 : need;
+        /* the streams and their places grow together: both or neither (the capacities stay equal). By what is needed: a
+           stream is 7 KB, the parts are few, and this is just when the player opens */
+        int cap = need;
         Stream *all = (size_t)cap <= SIZE_MAX / sizeof *all ? realloc(F.all, (size_t)cap * sizeof *all) : NULL;
         if (all)
           F.all = all; /* (the old block is gone; its contents are kept, so the old capacity still holds) */
