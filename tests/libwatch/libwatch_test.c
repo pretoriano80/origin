@@ -317,7 +317,6 @@ static void upcoming(void) {
   cw_series("tta", 100, now + 9 * 86400);
   assert(lib_cw_remove("tta"));
   assert(!strcmp(cw_row(LIB_CW_ALL | LIB_CW_UPCOMING), "ttb ttc "));
-  pendCb(0, NULL, 0, pendUd); /* (ttd's list, asked for again) */
   cJSON_Delete(lib);
   cJSON_Delete(dismissed);
   lib = dismissed = NULL;
@@ -351,6 +350,74 @@ static void next_kept_for(void) {
   cJSON_Delete(lib);
   cJSON_Delete(dismissed);
   lib = dismissed = NULL;
+}
+static void push_40(int from) {
+  for (int i = from; i < from + 40; i++) {
+    char id[16];
+    snprintf(id, sizeof id, "tt88%05d", i);
+    load_meta(id, "");
+  }
+  npend = 0;
+}
+static void list_comes(const char *id) { /* the oldest ask is answered with two episodes, both out */
+  assert(npend > 0 && strstr(pend[0].url, id));
+  NetCb cb = pend[0].cb;
+  void *ud = pend[0].ud;
+  memmove(pend, pend + 1, sizeof pend[0] * (size_t)--npend);
+  char b[600];
+  snprintf(b, sizeof b,
+           "{\"meta\":{\"id\":\"%s\",\"type\":\"series\",\"videos\":["
+           "{\"id\":\"%s:1:1\",\"season\":1,\"episode\":1,\"released\":\"2020-01-01T00:00:00.000Z\"},"
+           "{\"id\":\"%s:1:2\",\"season\":1,\"episode\":2,\"released\":\"2020-01-08T00:00:00.000Z\"}]}}",
+           id, id, id);
+  cb(200, (const unsigned char *)b, strlen(b), ud);
+}
+/* the Next episodes row while other titles' details push the lists out of memory and the library changes */
+static void next_row_stays(void) {
+  time_t now = time(NULL);
+  lib = cJSON_CreateObject();
+  dismissed = cJSON_CreateObject();
+  addons = cJSON_Parse("[{\"transportUrl\":\"https://a.test/manifest.json\",\"manifest\":{\"id\":\"a\","
+                       "\"types\":[\"series\"],\"resources\":[\"meta\"]}}]");
+  cw_series("tt7000001", 100, now - 86400);
+  cw_series("tt7000002", 200, now - 86400);
+  cw_series("tt7000003", 300, now - 86400);
+  push_40(0);
+  lib_invalidate();
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "") && npend == 2);
+  list_comes("tt7000001");
+  list_comes("tt7000002");
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "tt7000001 tt7000002 ") && npend == 1);
+  list_comes("tt7000003");
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "tt7000001 tt7000002 tt7000003 "));
+  push_40(100);
+  lib_invalidate(); /* (something else was saved) */
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "tt7000001 tt7000002 tt7000003 ") && !npend);
+  /* one of them changed: its list is asked for at once, though it was a moment ago */
+  cJSON_AddStringToObject(cJSON_GetObjectItem(lib, "tt7000002"), "_mtime", "2026-02-02T00:00:00.000Z");
+  lib_invalidate();
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "tt7000001 tt7000003 ") && npend == 1);
+  list_comes("tt7000002");
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "tt7000001 tt7000002 tt7000003 "));
+  /* one whose list does not come is not asked for on every build */
+  cw_series("tt7000004", 400, now - 86400);
+  push_40(200);
+  lib_invalidate();
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "tt7000001 tt7000002 tt7000003 ") && npend == 1);
+  while (npend) { /* (each addon in turn) */
+    NetCb cb = pend[0].cb;
+    void *ud = pend[0].ud;
+    npend = 0;
+    cb(0, NULL, 0, ud);
+  }
+  for (int i = 0; i < 3; i++) {
+    lib_invalidate();
+    assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "tt7000001 tt7000002 tt7000003 ") && !npend);
+  }
+  cJSON_Delete(lib);
+  cJSON_Delete(dismissed);
+  cJSON_Delete(addons);
+  lib = dismissed = addons = NULL;
 }
 /* one title under two catalogues' ids is one, once its details said so; the seasons of an anime stay apart */
 static void one_title(void) {
@@ -689,6 +756,7 @@ int main(void) {
   long_series();
   upcoming();
   next_kept_for();
+  next_row_stays();
   one_title();
   background();
   is_it_over();

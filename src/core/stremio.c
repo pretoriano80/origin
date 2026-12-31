@@ -3284,9 +3284,10 @@ int sb_video_unreleased(const cJSON *v) {
    never resolved simply does not. The first episode after it that is not watched, has a valid release time that has
    passed and is not TBA; none when the list is not there (yet), the episode is not finished, or no such episode
    exists. When none is out, the first not watched is given with the time it airs, if it has a name and a date to come.
-   The answer is kept for ten minutes per title and episode (six hours once the list has left memory, so a countdown's
-   change does not ask for it again), until the library or that title's list changes; "list not there yet" is not kept,
-   so its arrival is not ignored.
+   The answer is kept per title and episode until the title's own marks, its list or the addons change: ten minutes
+   while the list is in memory; once it has left, for as long as it takes to have the list again (asked for after six
+   hours). Another title's change does not touch it: only 40 lists are in memory, and the titles whose list was gone
+   left the row. "List not there yet" is not kept, so its arrival is not ignored.
    Reading lists (the watched mapping and the search for the episode, see upnext.h) is done in steps of counted work
    against UP_WORK per build, whatever the number of titles; a title the budget runs out on keeps its cursors (up to
    eight titles, dropped when the library or that title's list changes) and carries on in the next build, asked for by
@@ -3298,14 +3299,16 @@ int sb_video_unreleased(const cJSON *v) {
 #define UP_REFRESH_GAP 1800
 static struct {
   char id[64], cur[80], next[80];
-  unsigned lv, mrev;
+  unsigned stamp, mrev; /* stamp: next_stamp */
   time_t at, airs; /* airs: next is not out before it (0: it is) */
   int se, ep;
 } nextMemo[256];
 static struct {
   char id[64];
   time_t at;
-} upAsked[UP_ASKED]; /* the titles asked for lately, answered or not: one ask per UP_ASK_GAP each (UP_REFRESH_GAP when
+  unsigned gen;
+  int got; /* it came: it may be asked for at once when it is wanted again and has left memory */
+} upAsked[UP_ASKED]; /* the titles asked for lately: one ask per UP_ASK_GAP each without a list (UP_REFRESH_GAP when
                        only refreshing an old list, so a failing refresh is not retried on every build) */
 static unsigned upPending; /* asks in flight */
 static long upWork; /* list reading left for this build, in the units of sb_next_scan_step */
@@ -3318,12 +3321,21 @@ static void up_settle(void) {
   upGot = upMore = 0;
   app_cw_stale();
 }
+static time_t cwDue; /* when the rows built last are to be built again: a countdown of theirs changes, its episode
+                        airs, or a list that did not come may be asked for again; 0: never */
+static void cw_due(time_t at) {
+  if (at && (!cwDue || at < cwDue))
+    cwDue = at;
+}
 static void on_up_meta(cJSON *m, void *ud) {
-  (void)ud;
+  int at = (int)(intptr_t)ud;
   if (upPending)
     upPending--;
-  if (m && js_arr(m, "videos"))
+  if (m && js_arr(m, "videos")) {
     upGot = 1;
+    upAsked[at].got = 1;
+  } else
+    cw_due(time(NULL) + UP_ASK_GAP);
   if (upSync) {
     upBudget++;
     return;
@@ -3338,8 +3350,11 @@ static void up_ask(const char *id, time_t gap) {
   for (int i = 0; i < UP_ASKED; i++) {
     if (upAsked[i].id[0] && !strcmp(upAsked[i].id, id)) {
       at = i;
-      if (now - upAsked[i].at < gap)
+      if (upAsked[i].gen == metaGen && now - upAsked[i].at < gap && !(upAsked[i].got && gap == UP_ASK_GAP)) {
+        if (gap == UP_ASK_GAP)
+          cw_due(upAsked[i].at + gap);
         return;
+      }
       break;
     }
     if (upAsked[i].at < upAsked[at].at)
@@ -3351,11 +3366,18 @@ static void up_ask(const char *id, time_t gap) {
   }
   copy_str(upAsked[at].id, sizeof upAsked[at].id, id);
   upAsked[at].at = now;
+  upAsked[at].gen = metaGen;
+  upAsked[at].got = 0;
   upBudget--;
   upPending++;
   upSync = 1;
-  meta_ask("series", id, on_up_meta, NULL, 1);
+  meta_ask("series", id, on_up_meta, (void *)(intptr_t)at, 1);
   upSync = 0;
+}
+static unsigned stamp_str(unsigned h, const char *p);
+static unsigned lib_stamp(const cJSON *l);
+static unsigned next_stamp(const cJSON *l) { /* what an answer was made from, but for the list: marks, whose, addons */
+  return (lib_stamp(l) * 31 + (unsigned)acctGen) * 31 + metaGen;
 }
 static int next_episode(const cJSON *l, CwPick *pick) {
   const cJSON *s = js_obj(l, "state");
@@ -3364,14 +3386,16 @@ static int next_episode(const cJSON *l, CwPick *pick) {
   pick->se = pick->ep = 0;
   pick->airs = 0;
   const cJSON *meta = sb_meta_cached("series", id);
-  unsigned mrev = meta ? meta_rev("series", id) : 0, lv = libVer;
+  unsigned mrev = meta ? meta_rev("series", id) : 0, stamp = next_stamp(l);
   if (meta && meta_age("series", id) >= META_REFRESH_S)
     up_ask(id, UP_REFRESH_GAP);
   time_t now = time(NULL);
   int slot = 0;
   for (int i = 0; i < 256; i++) {
-    if (nextMemo[i].at && now - nextMemo[i].at < (meta ? 600 : META_REFRESH_S) && nextMemo[i].lv == lv &&
+    if (nextMemo[i].at && (!meta || now - nextMemo[i].at < 600) && nextMemo[i].stamp == stamp &&
         (!meta || nextMemo[i].mrev == mrev) && !strcmp(nextMemo[i].id, id) && !strcmp(nextMemo[i].cur, cur)) {
+      if (!meta && now - nextMemo[i].at >= META_REFRESH_S)
+        up_ask(id, UP_REFRESH_GAP);
       copy_str(pick->next, sizeof pick->next, nextMemo[i].next);
       pick->se = nextMemo[i].se;
       pick->ep = nextMemo[i].ep;
@@ -3387,7 +3411,7 @@ static int next_episode(const cJSON *l, CwPick *pick) {
     return 0;
   }
   UpNextPick found;
-  int done = sb_next_scan_step(l, js_arr(meta, "videos"), lv, mrev, &upWork, now, &found);
+  int done = sb_next_scan_step(l, js_arr(meta, "videos"), libVer, mrev, &upWork, now, &found);
   if (done <= 0) {
     if (done == 0)
       upMore = 1;
@@ -3398,7 +3422,7 @@ static int next_episode(const cJSON *l, CwPick *pick) {
   pick->se = out ? found.se : found.soonSe;
   pick->ep = out ? found.ep : found.soonEp;
   pick->airs = found.airs;
-  nextMemo[slot].lv = lv;
+  nextMemo[slot].stamp = stamp;
   nextMemo[slot].mrev = mrev;
   nextMemo[slot].at = now;
   nextMemo[slot].airs = pick->airs;
@@ -3409,7 +3433,6 @@ static int next_episode(const cJSON *l, CwPick *pick) {
   copy_str(nextMemo[slot].next, sizeof nextMemo[slot].next, pick->next);
   return pick->next[0] != 0;
 }
-static time_t cwDue; /* when a countdown of the rows built last changes, or its episode airs; 0: none shown */
 void lib_cw_tick(void) {
   if (!cwDue || time(NULL) < cwDue)
     return;
@@ -3429,6 +3452,20 @@ int lib_cw_dismissed(const cJSON *lit) {
 /* the finished episodes looked at for their next one, the most recent first: more than this and the answers kept
    (nextMemo) would push each other out and be worked out again on every build */
 #define UP_MAX 200
+/* the debug log: the Next episodes row, whenever it is another one, and the series without a next episode in it */
+static void next_log(const ItemList *row, const char *without, int nw) {
+  static unsigned told;
+  char t[1500] = "";
+  size_t k = 0;
+  for (int i = 0; i < row->n && k < sizeof t - 120; i++)
+    k += (size_t)snprintf(t + k, sizeof t - k, "%s%.60s S%dE%d", i ? ", " : "", row->items[i].name, row->items[i].upSe,
+                          row->items[i].upEp);
+  unsigned h = (stamp_str(stamp_str(2166136261u, t), without) ^ (unsigned)nw) | 1;
+  if (h == told)
+    return;
+  told = h;
+  fprintf(stderr, "[next] %d in the row: %s; %d without: %s\n", row->n, t, nw, without);
+}
 int lib_cw_items_k(ItemList *out, int kind) {
   const cJSON *lib = lib_arr(), *dismissed = store_node("cwDismissed");
   int base = kind & 7, noAnime = kind & LIB_CW_NO_ANIME, soon = 0;
@@ -3491,14 +3528,27 @@ int lib_cw_items_k(ItemList *out, int kind) {
   upBudget = 2;
   upWork = UP_WORK;
   time_t now = time(NULL);
+  char without[1200] = "";
+  size_t wl = 0;
+  int nw = 0, say = nextOnly && debug_logs_on();
   for (int i = 0; i < n; i++) {
-    if (picks[i].up && (++ups > UP_MAX || !next_episode(picks[i].item, &picks[i])))
+    int none = picks[i].up && (++ups > UP_MAX || !next_episode(picks[i].item, &picks[i]));
+    if (say && (none || picks[i].airs)) {
+      nw++;
+      if (wl < sizeof without - 100)
+        wl += (size_t)snprintf(
+            without + wl, sizeof without - wl, "%s%.60s (%s)", wl ? ", " : "", js_str(picks[i].item, "name", ""),
+            !none                                                        ? "not out yet"
+            : sb_meta_cached("series", js_str(picks[i].item, "_id", "")) ? "none left"
+                                                                         : "none known, no list in memory");
+    }
+    if (none)
       continue;
     if (picks[i].airs) { /* its next episode is not out yet */
       int days;
       time_t change = sb_airs_change(now, picks[i].airs);
-      if (upcoming && change && (!cwDue || change < cwDue))
-        cwDue = change;
+      if (upcoming)
+        cw_due(change);
       if (!upcoming || !sb_airs_in(now, picks[i].airs, &days))
         continue;
       soon++;
@@ -3530,6 +3580,8 @@ int lib_cw_items_k(ItemList *out, int kind) {
       out->items[i].upEp = picks[i].ep;
     }
   }
+  if (say)
+    next_log(out, without, nw);
   free(picks);
   return n;
 }

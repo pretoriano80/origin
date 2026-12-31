@@ -625,6 +625,28 @@ int main(void) {
   bye(&p);
   end();
 
+  /* a reader just ahead of a fast download, as the one of the film's subtitles: it waits for the download */
+  mbs = 2;
+  firstMs = 300;
+  film(KEEP_, 17, "near", (double)SIZE, u, sizeof u);
+  p = ask(u, 17, "0-");
+  take(&p, MEGA);
+  verdict("the download is on its way", ready(2 * MEGA, 6));
+  asked = reqs;
+  int right = 1;
+  for (int i = 0; i < 4; i++) {
+    dc_state(&st);
+    long long from = st.play + st.ahead + MEGA;
+    char r[80];
+    snprintf(r, sizeof r, "%lld-%lld", from, from + 19999);
+    right &= part(u, 17, r, from, 20000);
+  }
+  printf("    %d requests for 4 parts just ahead\n", reqs - asked);
+  verdict("parts the download is about to bring are not asked for", right && reqs == asked);
+  firstMs = 0;
+  bye(&p);
+  end();
+
   /* the speed is known while the one download still runs, and is the line's */
   mbs = 2;
   film(KEEP_, 15, "speed", (double)SIZE, u, sizeof u);

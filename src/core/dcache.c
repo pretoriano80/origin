@@ -697,7 +697,8 @@ static void *fetch_main(void *a) {
                  : r > 0                          ? "the server ended it"
                                                   : "the connection broke");
   }
-  if (!f->got && !f->stop && !s->stop && !f->ok && s->state != S_PASS) {
+  int left = s->state == S_READY && !f->main && !f->own; /* (who asked has gone, or got it from another download) */
+  if (!f->got && !f->stop && !s->stop && !f->ok && !left && s->state != S_PASS) {
     s->failN++;
     s->failAt = now_s();
     s->failStatus = f->status;
@@ -1006,9 +1007,19 @@ static void moved(Sess *s, Client *c) { /* c has read on */
   if (c->open ? c->sent >= PIECE && (!s->main || c->id > s->mainId) : !s->main && s->chain + c->sent >= 2 * PIECE)
     follow(s, c);
 }
+/* the reading ahead is about to come by where c waits: a request of its own would be answered after that */
+#define SOON_S 2
+static int soon_there(const Sess *s, const Client *c, const Fetch *f, double now) {
+  double far = (double)(c->pos - f->pos);
+  return f->main && !f->stop && f->got && !f->holding && far >= 0 && now - f->lastAt < 1 && on_the_way(s, c) &&
+         (f->end <= 0 || f->end > c->pos) && s->rateS > 0 && far < s->rateB / s->rateS * SOON_S;
+}
 static void want(Sess *s, Client *c, long long end) { /* what c waits for is on its way, or is asked for */
+  double now = now_s();
   for (int i = 0; i < NFETCH; i++) {
     Fetch *f = s->f[i];
+    if (f && c != s->main && soon_there(s, c, f, now))
+      return;
     if (f && f->main && c != s->main && f->pos > s->play + 2 * PIECE && !on_the_way(s, c))
       continue; /* (it stands aside for a request that waits: may_go) */
     if (f && !f->stop && (f->main || f->own) && (f->pos & ~(BLOCK - 1)) <= c->pos &&

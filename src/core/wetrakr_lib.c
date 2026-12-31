@@ -1469,9 +1469,14 @@ int lib_wetrakr_import_tick(time_t now, int busy, int *done, int *unnamed, int *
    What an account has is noted after its sync, in memory. After the sync of another one the two are held against each
    other, and each title only one of them has saved, or has played, is named with what the other knows of it */
 #define LISTS_NAMED 40
+enum { FILM_NEW, FILM_OFF, FILM_BEGUN, FILM_WATCHED }; /* as My List counts them; FILM_OFF: begun, and taken off
+                                                          Continue Watching, which is Not watched there */
+static const char *const FILM_IS[] = { "not watched", "not watched (taken off Continue Watching)", "in progress",
+                                       "watched" };
 typedef struct {
   unsigned long long id, other; /* id_hash; other: of its IMDb id, when it goes by another here (0: none) */
   unsigned char movie, saved, seen;
+  unsigned char film; /* a film: FILM_... */
   const char *why; /* not saved: why */
   int at, length;  /* its place, seconds */
   char ids[40], video[40], name[60];
@@ -1501,6 +1506,12 @@ static int list_read(List *out, const char *scope) {
     t->movie = !strcmp(type, "movie");
     t->saved = !js_bool(l, "removed", 0);
     t->seen = lib_seen(l) != 0;
+    double to = js_num(s, "timeOffset", 0), len = js_num(s, "duration", 0);
+    if (t->movie)
+      t->film = lib_movie_watched(l)                 ? FILM_WATCHED
+                : to <= 0 || (len > 0 && to > len * 0.96) ? FILM_NEW
+                : lib_cw_dismissed(l)                ? FILM_OFF
+                                                     : FILM_BEGUN;
     t->at = (int)(js_num(s, "timeOffset", 0) / 1000);
     t->length = (int)(js_num(s, "duration", 0) / 1000);
     t->why = js_bool(l, TAKEN_OUT, 0)    ? "taken out by hand"
@@ -1520,6 +1531,33 @@ static void list_index(const List *l, IdSet *saved) {
   for (int i = 0; i < l->n; i++)
     for (int k = 0; k < 2 && l->t[i].saved; k++) hash_put(saved, k ? l->t[i].other : l->t[i].id);
 }
+/* what a film counts as, whichever of its copies says the most: a set of the ids with each answer above FILM_NEW */
+static unsigned long long film_key(unsigned long long id, int is) { return id ? id * 31 + (unsigned)is : 0; }
+static void films_index(const List *l, IdSet *films) {
+  for (int i = 0; i < l->n; i++)
+    for (int k = 0; k < 2 && l->t[i].film; k++) hash_put(films, film_key(k ? l->t[i].other : l->t[i].id, l->t[i].film));
+}
+static int film_is(const IdSet *films, const ListTitle *t) {
+  for (int is = FILM_WATCHED; is > FILM_NEW; is--)
+    if (hash_has(films, film_key(t->id, is)) || hash_has(films, film_key(t->other, is))) return is;
+  return FILM_NEW;
+}
+/* the films both have saved and count differently */
+static int films_differ(const List *a, const List *b, const IdSet *inA, const IdSet *inB, const IdSet *savedB, int say,
+                        unsigned long long *sum) {
+  int n = 0;
+  for (int i = 0; i < a->n; i++) {
+    const ListTitle *t = &a->t[i];
+    if (!t->movie || !t->saved || (!hash_has(savedB, t->id) && !hash_has(savedB, t->other))) continue;
+    int x = film_is(inA, t), y = film_is(inB, t);
+    if (x == y) continue;
+    *sum = (*sum ^ t->id ^ (unsigned)(x * 8 + y)) * 1099511628211ull;
+    if (++n <= LISTS_NAMED && say)
+      fprintf(stderr, "[wetrakr-lists]   %s (%s, film): %s on %s, %s on %s\n", t->name, t->ids, FILM_IS[x], list_who(a),
+              FILM_IS[y], list_who(b));
+  }
+  return n;
+}
 /* the one saved, else any copy. seen: any copy of it was begun (saved under two ids, only one of them has the marks) */
 static const ListTitle *list_find(const List *l, const ListTitle *t, int *seen) {
   const ListTitle *any = NULL;
@@ -1538,7 +1576,7 @@ static int lists_differ(const List *a, const List *b, const IdSet *inB, int say,
   for (int i = 0; i < a->n; i++) {
     const ListTitle *t = &a->t[i], *o;
     int saved = t->saved && !hash_has(inB, t->id) && !hash_has(inB, t->other), played = 0, seen;
-    if (!saved && !(t->saved && t->seen && !t->movie)) continue; /* (films watched on one side only are in the numbers) */
+    if (!saved && !(t->saved && t->seen && !t->movie)) continue; /* (films: films_differ) */
     o = list_find(b, t, &seen);
     if (!saved) played = !seen;
     if (!saved && !played) continue;
@@ -1565,12 +1603,16 @@ int lib_wetrakr_lists_log(void) {
   listLast = now;
   if (!listOther.t || !strcmp(listOther.scope, scope)) return 0;
   IdSet here = { calloc(IDS_CAP, sizeof *here.id), 0 }, there = { calloc(IDS_CAP, sizeof *there.id), 0 };
+  IdSet filmsHere = { calloc(IDS_CAP, sizeof *here.id), 0 }, filmsThere = { calloc(IDS_CAP, sizeof *there.id), 0 };
   unsigned long long sum = 1469598103934665603ull;
   int n = 0;
-  if (here.id && there.id) {
+  if (here.id && there.id && filmsHere.id && filmsThere.id) {
     list_index(&listLast, &here);
     list_index(&listOther, &there);
-    n = lists_differ(&listLast, &listOther, &there, 0, &sum) + lists_differ(&listOther, &listLast, &here, 0, &sum);
+    films_index(&listLast, &filmsHere);
+    films_index(&listOther, &filmsThere);
+    n = lists_differ(&listLast, &listOther, &there, 0, &sum) + lists_differ(&listOther, &listLast, &here, 0, &sum) +
+        films_differ(&listLast, &listOther, &filmsHere, &filmsThere, &there, 0, &sum);
     if (sum != listsTold) { /* (once, until it is another difference) */
       listsTold = sum;
       fprintf(stderr, "[wetrakr-lists] %s: %d films and %d series saved. %s, when it was last in use: %d and %d. %d differ\n",
@@ -1578,10 +1620,13 @@ int lib_wetrakr_lists_log(void) {
               listOther.shows, n);
       lists_differ(&listLast, &listOther, &there, 1, &sum);
       lists_differ(&listOther, &listLast, &here, 1, &sum);
+      films_differ(&listLast, &listOther, &filmsHere, &filmsThere, &there, 1, &sum);
     }
   }
   free(here.id);
   free(there.id);
+  free(filmsHere.id);
+  free(filmsThere.id);
   return n;
 }
 

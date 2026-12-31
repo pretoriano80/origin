@@ -410,6 +410,15 @@ int main(void) {
   assert(lib_wetrakr_lists_log() == 2); /* A is not saved, C not begun; B is there under its other id */
   cJSON_ReplaceItemInObject(at("tt0000101"), "removed", cJSON_CreateFalse());
   assert(lib_wetrakr_lists_log() == 1);
+  /* a film saved in both, watched or begun in one of them only: under its other id it is the same film */
+  cJSON *b2 = cJSON_GetObjectItem(at("tt0000102"), "state");
+  cJSON_AddNumberToObject(b2, "timeOffset", 60000);
+  cJSON_AddNumberToObject(b2, "duration", 600000);
+  assert(lib_wetrakr_lists_log() == 2);
+  cJSON_AddNumberToObject(b2, "timesWatched", 1);
+  assert(lib_wetrakr_lists_log() == 2);
+  cJSON_DeleteItemFromObject(b2, "timesWatched");
+  cJSON_DeleteItemFromObject(b2, "timeOffset");
   /* C saved there a second time, under its other id, and begun as that one: no difference, whichever comes first */
   cJSON_AddStringToObject(aliases, "series_tmdb:103", "tt0000103");
   cJSON_AddItemToObject(
