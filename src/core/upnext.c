@@ -399,10 +399,17 @@ static int scan_run(Scan *s, long *work, time_t now) {
     return r;
   if (s->phase == PH_CUR) {
     double to = js_num(st, "timeOffset", 0), d = js_num(st, "duration", 0);
-    while (s->cur[0] && s->vn) {
+    while (s->vn) {
       if (!spend(work, 1))
         return 0;
-      if (!strcmp(js_str(s->vn, "id", ""), s->cur)) {
+      if (!s->cur[0]) { /* only marked, never played here (a Nuvio account, WeTrakr): on from the last one marked */
+        double se = js_num(s->vn, "season", -1), ep = js_num(s->vn, "episode", 0);
+        if (s->flags[s->k] && se > 0 && (se > s->cs || (se == s->cs && ep > s->ce))) {
+          s->cs = se;
+          s->ce = ep;
+          s->curDone = 1;
+        }
+      } else if (!strcmp(js_str(s->vn, "id", ""), s->cur)) {
         s->cs = js_num(s->vn, "season", -1);
         s->ce = js_num(s->vn, "episode", 0);
         s->curDone = s->flags[s->k] || (to > 0 && d > 0 && to > d * 0.96);

@@ -207,7 +207,14 @@ static int ref_next(const cJSON *l, const cJSON *videos, time_t now, UpNextPick 
   int k = 0, done = 0;
   const cJSON *v, *best = NULL;
   cJSON_ArrayForEach(v, videos) {
-    if (cur[0] && !strcmp(js_str(v, "id", ""), cur)) {
+    double se = js_num(v, "season", -1), ep = js_num(v, "episode", 0);
+    if (!cur[0]) {
+      if (flags[k] && se > 0 && (se > cs || (se == cs && ep > ce))) {
+        cs = se;
+        ce = ep;
+        done = 1;
+      }
+    } else if (!strcmp(js_str(v, "id", ""), cur)) {
       cs = js_num(v, "season", -1);
       ce = js_num(v, "episode", 0);
       done = flags[k] || (to > 0 && d > 0 && to > d * 0.96);

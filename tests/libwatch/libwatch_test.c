@@ -365,6 +365,41 @@ static void next_kept_for(void) {
   cJSON_Delete(dismissed);
   lib = dismissed = NULL;
 }
+/* a series only marked watched, never played here (a Nuvio account, WeTrakr's history): its next one is there too */
+static cJSON *marked_only(const char *id, long ago, time_t next, const char *marks) {
+  cw_series(id, ago, next);
+  cJSON *l = cJSON_GetObjectItem(lib, id), *s = cJSON_GetObjectItem(l, "state");
+  cJSON_ReplaceItemInObject(s, "video_id", cJSON_CreateString(""));
+  cJSON_DeleteItemFromObject(s, "watchedEpisodes");
+  cJSON_AddItemToObject(s, "nvEps", cJSON_Parse(marks));
+  return l;
+}
+static void next_marked_only(void) {
+  time_t now = time(NULL);
+  lib = cJSON_CreateObject();
+  dismissed = cJSON_CreateObject();
+  acctKind = "nuvio";
+  cw_series("ttm1", 100, now - 86400);
+  marked_only("ttm2", 200, now - 86400, "[\"1:1\"]");
+  marked_only("ttm3", 300, now - 86400, "[]"); /* nothing of it marked */
+  marked_only("ttm4", 400, now - 86400, "[\"1:1\",\"1:2\"]"); /* all of it */
+  marked_only("ttm5", 500, now + 3 * 86400, "[\"1:1\"]"); /* the next one is not out */
+  cJSON_AddBoolToObject(marked_only("ttm6", 600, now - 86400, "[\"1:1\"]"), "removed", 1); /* not saved */
+  cJSON_AddBoolToObject(cJSON_GetObjectItem(lib, "ttm6"), "temp", 1);
+  lib_invalidate();
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttm1 ttm2 "));
+  assert(!strcmp(cw_row(LIB_CW_ALL | LIB_CW_UPCOMING | LIB_CW_NO_NEXT), ""));
+  /* taken out of the row: back when more of it is watched */
+  assert(lib_cw_remove("ttm2") && !strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttm1 "));
+  cJSON *s = cJSON_GetObjectItem(cJSON_GetObjectItem(lib, "ttm2"), "state");
+  cJSON_ReplaceItemInObject(s, "lastWatched", cJSON_CreateString("2999-01-01T00:00:00.000Z"));
+  lib_invalidate();
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttm2 ttm1 "));
+  acctKind = NULL;
+  cJSON_Delete(lib);
+  cJSON_Delete(dismissed);
+  lib = dismissed = NULL;
+}
 static void push_40(int from) {
   for (int i = from; i < from + 40; i++) {
     char id[16];
@@ -770,6 +805,7 @@ int main(void) {
   long_series();
   upcoming();
   next_kept_for();
+  next_marked_only();
   next_row_stays();
   one_title();
   background();

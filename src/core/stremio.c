@@ -3442,8 +3442,10 @@ void lib_cw_tick(void) {
 /* taken off Continue Watching, and nothing of it played since */
 static int cw_dismissed(const cJSON *it, const cJSON *dismissed) {
   const cJSON *mark = cJSON_GetObjectItemCaseSensitive(dismissed, js_str(it, "_id", "")), *s = js_obj(it, "state");
+  /* (a series only marked has no place that could tell: the date alone does) */
+  int place = js_str(s, "video_id", "")[0] || strcmp(js_str(it, "type", ""), "series");
   return mark && (iso_time_ms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched")) <= js_num(mark, "at", 0) ||
-                  (js_num(s, "timeOffset", 0) == js_num(mark, "offset", 0) &&
+                  (place && js_num(s, "timeOffset", 0) == js_num(mark, "offset", 0) &&
                    !strcmp(js_str(s, "video_id", ""), js_str(mark, "vid", ""))));
 }
 int lib_cw_dismissed(const cJSON *lit) {
@@ -3486,7 +3488,7 @@ int lib_cw_items_k(ItemList *out, int kind) {
       continue;
     double to = js_num(s, "timeOffset", 0), d = js_num(s, "duration", 0);
     int up = to <= 0 || (d > 0 && to > d * 0.96); /* finished: a series may still have its next episode to show */
-    if (up && (strcmp(ty, "series") || !js_str(s, "video_id", "")[0]))
+    if (up && strcmp(ty, "series"))
       continue;
     if (nextOnly && !up)
       continue;
@@ -3494,6 +3496,10 @@ int lib_cw_items_k(ItemList *out, int kind) {
       continue;
     double watched = iso_time_ms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched"));
     if (up && !(watched > 0 && watched > upFrom))
+      continue;
+    /* Marked watched and never played here, as Nuvio's own app and WeTrakr's history leave it: one that is saved goes
+       on from its last mark */
+    if (up && !js_str(s, "video_id", "")[0] && (js_bool(it, "removed", 0) || !lib_seen(it)))
       continue;
     if (cw_dismissed(it, dismissed))
       continue;
@@ -3544,6 +3550,8 @@ int lib_cw_items_k(ItemList *out, int kind) {
     }
     if (none)
       continue;
+    if (picks[i].airs && !js_str(js_obj(picks[i].item, "state"), "video_id", "")[0])
+      continue; /* (no episode played to open while it waits) */
     if (picks[i].airs) { /* its next episode is not out yet */
       int days;
       time_t change = sb_airs_change(now, picks[i].airs);
