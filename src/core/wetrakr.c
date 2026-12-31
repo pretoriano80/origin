@@ -2081,6 +2081,12 @@ void wetrakr_progress_changed(void) {
 /* The history is laid over the library whole once a week, else only what changed at WeTrakr: not marks lost here, or
  * titles whose copy from the account had none. "Sync WeTrakr now" and a new sign-in do it whole. */
 static int historyAgain;
+static double historyStartedAt; /* the history that is read or applied now: when that began (ms) */
+#define WETRAKR_ARRIVED_S 60 /* (the device it was watched on may be telling WeTrakr itself) */
+void wetrakr_marks_arrived(void) {
+  if (!initialized || !wetrakr_connected() || historySyncRequestedAt) return;
+  historySyncRequestedAt = time(NULL) + WETRAKR_ARRIVED_S;
+}
 void wetrakr_sync_request(void) {
   tracking_status_cache_invalidate();
   planningSyncFullRequested = 1;
@@ -2208,6 +2214,7 @@ static void history_apply_finish(time_t now, int acknowledged) {
         acknowledged ? historyApply.queueCount : (size_t)0,
         historyApply.waitLibrary ? " (the library could not be read or matched: tried again)" : "");
   int again = historyApply.waitLibrary;
+  if (!again) lib_wetrakr_tell_ready(historyStartedAt);
   if (acknowledged && historyApply.full)
     history_full_next(historyApply.scope, now + (historyApply.noMeta ? WETRAKR_FULL_SOON_S : WETRAKR_FULL_S));
   history_apply_reset();
@@ -2629,10 +2636,12 @@ static void wetrakr_history_worker_tick(time_t now) {
     historySyncNextAt = now + 60;
     return;
   }
+  double startsAt = (double)now * 1000;
   int started = wetrakr_history_worker_start(clientId, accessToken,
       sb_account_generation(), tokenGeneration, originKind, originId, store_data_dir());
   if (started == 1) {
     historyWorkerRunning = 1;
+    historyStartedAt = startsAt;
     historySyncRequestedAt = 0;
     historySyncNextAt = now + 300;
     SB_DEBUG_LOG("[wetrakr-history] background watched-history bootstrap started origin=%s\n", originKind);
@@ -3365,7 +3374,10 @@ static void lists_tick(time_t now, int busy) {
   }
   if (lib_wetrakr_import_automatic()) return;
   listsDue = 0;
-  if (debug_logs_on()) lib_wetrakr_lists_log();
+  if (debug_logs_on()) {
+    lib_wetrakr_lists_log();
+    lib_wetrakr_untold_log();
+  }
 }
 void wetrakr_import_auto_changed(void) { listsDue = 1; }
 void wetrakr_tick(void) {
@@ -3425,6 +3437,7 @@ void wetrakr_tick(void) {
   int busy = historyApply.active || planningSync.active || app_away() || (player_open() && !player_paused());
   STALL_STEP("WeTrakr: names looked up", lib_history_names_tick(now, busy));
   STALL_STEP("WeTrakr: dropped titles", drops_tick(now, busy));
+  STALL_STEP("WeTrakr: marks from the account", lib_wetrakr_tell_tick(now, busy || historyWorkerRunning));
   refusal_tick(now);
   STALL_STEP("WeTrakr: titles imported", import_tick(now, busy || historyWorkerRunning));
   STALL_STEP("WeTrakr: the accounts' lists", lists_tick(now, busy || historyWorkerRunning));

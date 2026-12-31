@@ -1543,7 +1543,7 @@ enum { LIB_PAGES = 12, WAT_PAGES = 12, PULLS_MAX = LIB_PAGES + 1 + WAT_PAGES }; 
 typedef struct Job {
   void (*cb)(int, void *);
   void *ud;
-  int phase, stage, off, page, gen, profile, libCapped, watCapped, changed, restarts, at, orphan;
+  int phase, stage, off, page, gen, profile, libCapped, watCapped, changed, restarts, at, orphan, tell;
   int unread; /* a pulled page could not be parsed: nothing merged, nothing pushed */
   char *bodies[PULLS_MAX];
   int kind[PULLS_MAX], nb;
@@ -1673,6 +1673,7 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
     }
     j->last = atof(store_get("nvLastSync", "0"));
     j->snap = cJSON_CreateObject();
+    j->tell = libHooks && libHooks->arriving();
     j->walk = lib_all()->child;
     j->libV = lib_version();
     j->phase = J_SNAP;
@@ -1741,6 +1742,7 @@ static void *merge_thread(void *a) {
   in->now = j->startMs;
   in->profile = j->profile;
   in->client = j->client;
+  in->tell = j->tell;
   in->libCapped = j->libCapped;
   in->watCapped = j->watCapped;
   nm_merge(in, &j->out);
@@ -1989,6 +1991,8 @@ static void job_tick(Job *j) {
   }
   if (j->changed)
     lib_commit();
+  if (o->nTold && libHooks)
+    libHooks->arrived();
   fill_names();
   job_end(j, 1);
 }

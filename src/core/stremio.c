@@ -4778,9 +4778,9 @@ static void on_pull_get(int st, const unsigned char *b, size_t n, void *ud) {
                        iso_time_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"))) ||
           !(in = cJSON_Duplicate(it, 1)))
         continue;
+      if (libHooks)
+        libHooks->pulled(live, in);
       if (live) {
-        if (libHooks)
-          libHooks->pulled(live, in);
         in->string = strdup(live->string);
         cJSON_ReplaceItemViaPointer(lib, live, in);
       } else {

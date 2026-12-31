@@ -63,6 +63,48 @@ static cJSON *obj_with(cJSON *a) {
   return o;
 }
 
+/* watched on another device since the last sync: noted for WeTrakr on the title, with the day; a first sync notes
+   nothing, nor does what was here */
+static void t_told(void) {
+  cJSON *
+      a = item("tt1", "movie", 0, OLD, OLD, 0, 0, ""),
+     *lib = obj_with(a), *rl = J("[]"), *rp = J("[]"),
+     *rw = J(
+         "[{\"content_id\":\"tt1\",\"content_type\":\"movie\",\"watched_at\":1790000005000},"
+         "{\"content_id\":\"tt2\",\"content_type\":\"series\",\"season\":1,\"episode\":2,\"watched_at\":1790000006000},"
+         "{\"content_id\":\"tt2\",\"content_type\":\"series\",\"season\":1,\"episode\":3,\"watched_at\":9990000006000}]");
+  NmIn in = base(lib, rl, rp, rw);
+  NmOut o;
+  cJSON *first = cJSON_Duplicate(lib, 1);
+  nm_merge(&in, &o);
+  CHECK(!o.nTold && !cJSON_GetObjectItem(cJSON_GetObjectItem(lib, "tt1"), "_wetrakrTell"), "without WeTrakr no note");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  in.lib = lib = first;
+  first = cJSON_Duplicate(lib, 1);
+  in.tell = 1;
+  in.last = 0;
+  nm_merge(&in, &o);
+  CHECK(!o.nTold, "a first sync brings what is old");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  in.lib = lib = first;
+  in.last = LAST;
+  nm_merge(&in, &o);
+  cJSON *t1 = cJSON_GetObjectItem(cJSON_GetObjectItem(lib, "tt1"), "_wetrakrTell"),
+        *t2 = cJSON_GetObjectItem(cJSON_GetObjectItem(cJSON_GetObjectItem(lib, "tt2"), "_wetrakrTell"), "eps");
+  CHECK(o.nTold == 3 && js_num(t1, "film", 0) == 1790000005000.0 && js_num(t1, "at", 0) == NOW, "a film is noted");
+  CHECK(js_num(t2, "1:2", 0) == 1790000006000.0 && js_num(t2, "1:3", 0) == NOW,
+        "and episodes, none of them ahead of now");
+  nm_out_free(&o);
+  nm_merge(&in, &o);
+  CHECK(!o.nTold, "once");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(rl);
+  cJSON_Delete(rp);
+  cJSON_Delete(rw);
+}
 static void t_pull_new_title(void) {
   cJSON *
       lib = cJSON_CreateObject(),
@@ -843,6 +885,7 @@ static void t_pages(void) {
     cJSON_Delete(rows[k]);
 }
 int main(void) {
+  t_told();
   t_pull_new_title();
   t_removed_here_stays();
   t_unconfirmed_save();

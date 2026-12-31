@@ -299,16 +299,19 @@ char *sb_watched_bits(const cJSON *videos, const int *flags) {
     b64enc(comp, cn, out + snprintf(out, cap, "%s:%d:", anchor, last + 1));
   return out;
 }
-int sb_watched_bits_any(const char *str) {
+int sb_watched_bits_count(const char *str) {
   const char *b64 = str ? strrchr(str, ':') : NULL;
   if (!b64)
     return 0;
   unsigned char bytes[BITS_MAX];
-  int bn = bits_read(b64 + 1, bytes);
+  int bn = bits_read(b64 + 1, bytes), n = 0;
   for (int i = 0; i < bn; i++)
-    if (bytes[i])
-      return 1;
-  return 0;
+    for (unsigned char v = bytes[i]; v; v &= (unsigned char)(v - 1))
+      n++;
+  return n;
+}
+int sb_watched_bits_any(const char *str) {
+  return sb_watched_bits_count(str) > 0;
 }
 /* 1: the flags are complete; 0: out of budget; -1: no memory */
 static int map_run(Scan *s, const cJSON *st, long *work) {

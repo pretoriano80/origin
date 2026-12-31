@@ -4,7 +4,8 @@
    its state's "wetrakrOwnership" (which plays came from WeTrakr and which were made here, so neither is counted
    twice). And for the import at the end of this file: "_wetrakrImported" (it put the title in My List),
    "_wetrakrTakenOut" (the viewer removed it: no import brings it back) and "_wetrakrUndone" (an import was taken back:
-   it is to leave Nuvio's list too). Main thread only */
+   it is to leave Nuvio's list too). "_wetrakrTell": watched on another device, see "marks from the account". Main
+   thread only */
 #include "core/stremio.h"
 #include "core/app.h"
 #include "core/debuglog.h"
@@ -71,6 +72,16 @@ static cJSON *history_ownership_root(cJSON *state) {
   return cJSON_IsObject(old) ? cJSON_Duplicate(old, 1) : cJSON_CreateObject();
 }
 
+/* "gone", on a film's or an episode's entry: it is not watched any more, and until when it was played before that. A
+   copy of the old mark that an account still brings is known by it (tell_*) */
+static int history_gone_note(cJSON *root, const char *key, const cJSON *before, int was, int is, const char *last) {
+  cJSON *entry = cJSON_GetObjectItemCaseSensitive(root, key);
+  if (!entry || is) return 1;
+  int64_t ms = 0;
+  double gone = js_num(cJSON_GetObjectItemCaseSensitive(before, key), "gone", 0);
+  if (was) gone = wetrakr_sync_iso8601_to_ms(last, &ms) && ms > 0 ? (double)ms : 1;
+  return gone <= 0 || cJSON_AddNumberToObject(entry, "gone", gone) != NULL;
+}
 /* the plays made here, noted under a film's or an episode's key: once WeTrakr knows the title, or can come to */
 static void ownership_note(cJSON *state, const char *key, int count, int episode) {
   cJSON *root = history_ownership_root(state);
@@ -85,6 +96,8 @@ static void ownership_note(cJSON *state, const char *key, int count, int episode
   cJSON *entry = episode ? wetrakr_history_ownership_episode_local(from, count)
                          : wetrakr_history_ownership_movie_local(from, count);
   int ok = root && entry && history_ownership_set(root, key, entry);
+  if (ok)
+    history_gone_note(root, key, NULL, 1, count > 0, js_str(state, "lastWatched", ""));
   cJSON_Delete(none);
   if (ok) {
     cJSON_DeleteItemFromObjectCaseSensitive(state, "wetrakrOwnership");
@@ -177,6 +190,7 @@ static cJSON *history_wetrakr_ids(const char *type, const char *id) {
 /* ---- what changes here ---- */
 #define IMPORTED "_wetrakrImported" /* in My List by the import alone */
 #define TAKEN_OUT "_wetrakrTakenOut" /* removed by the viewer: an import leaves it out, whatever is played since */
+#define TELL "_wetrakrTell" /* watched on another device since: to be told to WeTrakr, when it does not have it */
 #define UNDONE "_wetrakrUndone" /* an import of it was taken back (nuvio_merge.c: many at once are meant) */
 static void mark_set(cJSON *l, const char *key, int on) {
   cJSON_DeleteItemFromObjectCaseSensitive(l, key);
@@ -289,13 +303,16 @@ static void on_episodes(cJSON *l, const cJSON *videos, const int *before, const 
   }
   cJSON_Delete(changed);
 }
+static void tell_arrived(const cJSON *was, cJSON *now);
 static void on_sending(cJSON *copy) { /* what goes to the account */
+  cJSON_DeleteItemFromObjectCaseSensitive(copy, TELL);
   pending_set(copy, 0);
   mark_set(copy, IMPORTED, 0);
   mark_set(copy, TAKEN_OUT, 0);
   mark_set(copy, UNDONE, 0);
 }
 static void on_pulled(const cJSON *was, cJSON *now) { /* a newer copy of a title from the account */
+  tell_arrived(was, now);
   if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(was, PENDING)))
     pending_set(now, 1);
   int out = js_bool(now, "removed", 0);
@@ -305,7 +322,7 @@ static void on_pulled(const cJSON *was, cJSON *now) { /* a newer copy of a title
     mark_set(now, TAKEN_OUT, 1);
 }
 static const LibHooks HOOKS = { on_added,   on_removed, on_movie, on_episodes, wetrakr_progress_changed,
-                                on_sending, on_pulled,  wetrakr_sync_request };
+                                on_sending, on_pulled,  wetrakr_sync_request, wetrakr_connected, wetrakr_marks_arrived };
 void wetrakr_lib_init(void) {
   if (wetrakr_configured())
     libHooks = &HOOKS;
@@ -757,6 +774,8 @@ int lib_history_apply_batch(const cJSON *updates) {
       if (!entry || !history_ownership_set(prepared[i].ownership_root, "movie", entry)) {
         ok = 0; break;
       }
+      if (!history_gone_note(prepared[i].ownership_root, "movie", cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"),
+                             local_count > 0, merged_count > 0, local_last_watched)) { ok = 0; break; }
       prepared[i].movie_count = merged_count;
     } else {
       const cJSON *videos = cJSON_GetObjectItemCaseSensitive(u, "videos");
@@ -809,6 +828,9 @@ int lib_history_apply_batch(const cJSON *updates) {
             if (!entry || !history_ownership_set(prepared[i].ownership_root, ownership_key, entry)) {
               ok = 0; break;
             }
+            if (!history_gone_note(prepared[i].ownership_root, ownership_key,
+                    cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"), prepared[i].flags[k], merged_watched,
+                    local_last_watched)) { ok = 0; break; }
             prepared[i].flags[k] = merged_watched;
             if (acct_is_nuvio() && !history_dates_note(&prepared[i].dates, prepared[i].ownership_root,
                     cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"), ownership_key,
@@ -1756,4 +1778,308 @@ int lib_wetrakr_drops_apply(int whole) {
     lib_history_push_flush();
   }
   return n;
+}
+
+/* ---- marks from the account ----
+   What is watched in Stremio's or Nuvio's own app comes here with the account, and WeTrakr is told of it from here: it
+   is what the other account learns it from. The title keeps a note until then (TELL):
+     at     when it came
+     film   when the film was watched, had: how many plays of it WeTrakr had, gone: see history_gone_note
+     eps    Nuvio: {"season:episode": when it was watched}
+     bits   Stremio: the marks before, when: when an episode of it was last watched
+   Another device may have told WeTrakr already, so WeTrakr's history is read again first (lib_wetrakr_tell_ready), and
+   only what is still not in it goes. What was watched before this device knew the account is in the debug log alone. */
+#define TELL_SINCE "wetrakrTellSince"
+#define TELL_GROUPS 8 /* days of episodes sent in one step */
+#define TELL_META_S 45
+static double tell_now(void) { return (double)time(NULL) * 1000; }
+static double iso_ms(const cJSON *state) {
+  int64_t ms = 0;
+  return wetrakr_sync_iso8601_to_ms(js_str(state, "lastWatched", ""), &ms) && ms > 0 ? (double)ms : 0;
+}
+static void ms_iso(double ms, char *out, size_t cap) {
+  time_t t = (time_t)(ms / 1000);
+  struct tm tm;
+  char day[32];
+  gmtime_r(&t, &tm);
+  strftime(day, sizeof day, "%Y-%m-%dT%H:%M:%S", &tm);
+  snprintf(out, cap, "%s.%03dZ", day, (int)(ms - (double)t * 1000));
+}
+static void num_set(cJSON *o, const char *k, double v) {
+  cJSON_DeleteItemFromObjectCaseSensitive(o, k);
+  cJSON_AddNumberToObject(o, k, v);
+}
+static const cJSON *own_of(const cJSON *l, const char *key) {
+  return cJSON_GetObjectItemCaseSensitive(
+      cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(l, "state"), "wetrakrOwnership"), key);
+}
+static int plays_there(const cJSON *l, const char *key) { /* the plays WeTrakr has of a film ("movie") or an episode */
+  const cJSON *e = own_of(l, key);
+  return cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(e, "play_ids")) + (int)js_num(e, "unmapped", 0);
+}
+static double tell_since(void) { /* since when this account is looked at; 0: not yet */
+  char scope[320];
+  return wetrakr_origin_scope(scope, sizeof scope) ? js_num(store_node(TELL_SINCE), scope, 0) : 0;
+}
+/* A newer copy from a Stremio account. An app that does not know whose plays they are leaves that out of it */
+static void tell_arrived(const cJSON *was, cJSON *now) {
+  const char *type = js_str(now, "type", "");
+  cJSON *s = cJSON_GetObjectItemCaseSensitive(now, "state");
+  const cJSON *old = cJSON_GetObjectItemCaseSensitive(was, "state");
+  int movie = !strcmp(type, "movie");
+  if (!cJSON_IsObject(s) || (!movie && strcmp(type, "series"))) return;
+  int plays = (int)js_num(s, "timesWatched", 0), before = (int)js_num(old, "timesWatched", 0);
+  double had = plays_there(was, "movie"), gone = js_num(own_of(was, "movie"), "gone", 0);
+  const cJSON *own = cJSON_GetObjectItemCaseSensitive(old, "wetrakrOwnership"),
+              *note = cJSON_GetObjectItemCaseSensitive(was, TELL);
+  if (cJSON_IsObject(own) && !cJSON_GetObjectItemCaseSensitive(s, "wetrakrOwnership") && !(movie && plays < before))
+    cJSON_AddItemToObject(s, "wetrakrOwnership", cJSON_Duplicate(own, 1));
+  cJSON_DeleteItemFromObjectCaseSensitive(now, TELL);
+  if (note) cJSON_AddItemToObject(now, TELL, cJSON_Duplicate(note, 1));
+  const char *bits = js_str(old, "watched", "");
+  if (movie ? plays <= before : !strcmp(js_str(s, "watched", ""), bits) || !sb_watched_bits_any(js_str(s, "watched", "")))
+    return;
+  if (movie && own_of(now, "movie")) ownership_note(s, "movie", plays, 0); /* (or its count would be put back) */
+  double t = tell_now(), when = iso_ms(s), since = was ? 0 : tell_since();
+  if (when <= 0 || when > t) when = t;
+  if (!wetrakr_connected() || (!was && (since <= 0 || when < since))) return;
+  cJSON *n = cJSON_GetObjectItemCaseSensitive(now, TELL);
+  if (!n && !(n = cJSON_AddObjectToObject(now, TELL))) return;
+  num_set(n, "at", t);
+  if (movie) {
+    num_set(n, "film", when);
+    if (!cJSON_GetObjectItemCaseSensitive(n, "had")) num_set(n, "had", had);
+    num_set(n, "gone", gone);
+  } else {
+    if (!cJSON_GetObjectItemCaseSensitive(n, "bits")) cJSON_AddStringToObject(n, "bits", bits);
+    num_set(n, "when", when);
+  }
+  wetrakr_marks_arrived();
+}
+
+static struct {
+  unsigned gen;
+  int on, at, sent;
+  double ready; /* the notes made before this can be looked at */
+  char warm[128]; /* the series whose episodes are waited for */
+  time_t warmAt, waited; /* waited: looked at in this second already, and not ready */
+} tell;
+void lib_wetrakr_tell_ready(double started) {
+  char scope[320];
+  if (tell.on && tell.gen == sb_account_generation() && tell.at) tell.at = 0;
+  tell.on = 1;
+  tell.gen = sb_account_generation();
+  tell.ready = started;
+  if (tell_since() > 0 || !wetrakr_origin_scope(scope, sizeof scope)) return;
+  cJSON *kept = store_node(TELL_SINCE), *next = kept ? cJSON_Duplicate(kept, 1) : cJSON_CreateObject();
+  if (!next) return;
+  num_set(next, scope, started);
+  store_set_node(TELL_SINCE, next);
+}
+/* the title WeTrakr's history of this one is kept on (one saved under two ids has one); NULL: not known yet */
+static cJSON *tell_target(cJSON *l, const cJSON *ids) {
+  char id[128] = "";
+  int r = lib_history_resolve_id(strcmp(js_str(l, "type", ""), "movie") ? "show" : "movie", ids, id, sizeof id);
+  cJSON *t = r == WETRAKR_RESOLVE_FOUND ? lib_get(id) : NULL;
+  return r == WETRAKR_RESOLVE_PENDING ? NULL : t ? t : l;
+}
+static int tell_film(cJSON *l, const cJSON *target, const cJSON *ids, const cJSON *n) {
+  cJSON *s = cJSON_GetObjectItemCaseSensitive(l, "state");
+  double when = js_num(n, "film", 0);
+  char iso[48];
+  const char *why = !lib_movie_watched(l)                                 ? "not watched any more"
+                    : plays_there(target, "movie") > js_num(n, "had", 0) ? "WeTrakr has it"
+                    : when <= js_num(n, "gone", 0)                       ? "its play was taken back before"
+                                                                         : NULL;
+  ms_iso(when, iso, sizeof iso);
+  if (!why && !wetrakr_local_watch_movie(ids, 1, iso)) return 0;
+  SB_DEBUG_LOG("[wetrakr-tell] %.60s (%s), watched on another device %s: %s\n", js_str(l, "name", "-"),
+               js_str(l, "_id", ""), iso, why ? why : "sent");
+  if (!why) {
+    ownership_note(s, "movie", (int)js_num(s, "timesWatched", 0), 0);
+    pending_set(l, 0);
+    tell.sent++;
+  }
+  return 1;
+}
+/* one episode of a note: 1 to be sent, 0 not */
+static int tell_wanted(const cJSON *target, int se, int ep, double when, int fromBits) {
+  char key[48];
+  snprintf(key, sizeof key, "episode:%d:%d", se, ep);
+  if (se < 0 || ep < 1 || plays_there(target, key) > 0) return 0;
+  double gone = js_num(own_of(target, key), "gone", 0);
+  return gone <= 0 || (!fromBits && when > gone); /* (Stremio has one day for all of a series: an old mark is not told
+                                                     from a new one, and is not brought back) */
+}
+/* Stremio's note, as Nuvio's: the episodes marked since, each with the series' day. 0: its episodes are not known yet */
+static int tell_bits(cJSON *l, cJSON *n, time_t now) {
+  const char *id = js_str(l, "_id", ""), *bits = js_str(n, "bits", NULL);
+  if (!bits) return 1;
+  const cJSON *videos = js_arr(sb_meta_cached("series", id), "videos"), *v;
+  int nv = cJSON_GetArraySize(videos), k = 0;
+  if (!nv) {
+    if (strcmp(tell.warm, id)) {
+      snprintf(tell.warm, sizeof tell.warm, "%s", id);
+      tell.warmAt = now;
+      sb_meta_warm("series", id);
+    }
+    return now - tell.warmAt >= TELL_META_S || now < tell.warmAt ? -1 : 0;
+  }
+  cJSON *before = cJSON_CreateObject(), *bs = cJSON_AddObjectToObject(before, "state"),
+        *eps = cJSON_GetObjectItemCaseSensitive(n, "eps");
+  int *was = calloc((size_t)nv * 2, sizeof *was), *is = was ? was + nv : NULL;
+  if (!eps) eps = cJSON_AddObjectToObject(n, "eps");
+  if (!bs || !was || !eps) {
+    free(was);
+    cJSON_Delete(before);
+    return -1;
+  }
+  cJSON_AddStringToObject(before, "_id", id);
+  cJSON_AddStringToObject(bs, "watched", bits);
+  lib_ep_watched_map(before, videos, was);
+  lib_ep_watched_map(l, videos, is);
+  cJSON_ArrayForEach(v, videos) {
+    if (is[k] && !was[k]) {
+      char key[32];
+      snprintf(key, sizeof key, "%d:%d", (int)js_num(v, "season", -1),
+               (int)js_num(v, "episode", js_num(v, "number", 0)));
+      num_set(eps, key, js_num(n, "when", 0));
+    }
+    k++;
+  }
+  free(was);
+  cJSON_Delete(before);
+  cJSON_DeleteItemFromObjectCaseSensitive(n, "bits");
+  cJSON_AddBoolToObject(n, "fromBits", 1);
+  return 1;
+}
+/* 1: all of the note is done with; 0: more of it next time; -1: it stays for another day */
+static int tell_series(cJSON *l, const cJSON *target, const cJSON *ids, cJSON *n, time_t now) {
+  cJSON *s = cJSON_GetObjectItemCaseSensitive(l, "state"), *e, *next, *eps;
+  int ready = tell_bits(l, n, now);
+  if (ready < 1) return ready;
+  eps = cJSON_GetObjectItemCaseSensitive(n, "eps");
+  for (int g = 0; g < TELL_GROUPS && eps && eps->child; g++) {
+    double when = eps->child->valuedouble;
+    cJSON *list = cJSON_CreateArray();
+    int most = 0, count = 0;
+    if (!list) return -1;
+    for (e = eps->child; e && most < 1024; e = e->next, most++) {
+      int se = -1, ep = 0, still = 0;
+      if (e->valuedouble != when || sscanf(e->string, "%d:%d", &se, &ep) != 2) continue;
+      const cJSON *mark, *marks = js_arr(s, "nvEps");
+      cJSON_ArrayForEach(mark, marks) still |= cJSON_IsString(mark) && !strcmp(mark->valuestring, e->string);
+      if ((marks && !still) || !tell_wanted(target, se, ep, when, js_bool(n, "fromBits", 0))) continue;
+      cJSON *o = cJSON_CreateObject();
+      cJSON_AddNumberToObject(o, "season", se);
+      cJSON_AddNumberToObject(o, "episode", ep);
+      cJSON_AddItemToArray(list, o);
+      count++;
+    }
+    char iso[48];
+    ms_iso(when, iso, sizeof iso);
+    if (count && !wetrakr_local_watch_episodes(ids, list, 1, iso)) {
+      cJSON_Delete(list);
+      return -1;
+    }
+    cJSON_ArrayForEach(e, list) {
+      char key[48];
+      snprintf(key, sizeof key, "episode:%d:%d", (int)js_num(e, "season", 0), (int)js_num(e, "episode", 0));
+      ownership_note(s, key, 1, 1);
+    }
+    cJSON_Delete(list);
+    int seen = 0;
+    for (e = eps->child; e && most-- > 0; e = next) {
+      next = e->next;
+      if (e->valuedouble != when) continue;
+      seen++;
+      cJSON_Delete(cJSON_DetachItemViaPointer(eps, e));
+    }
+    if (count) pending_set(l, 0);
+    tell.sent += count;
+    SB_DEBUG_LOG("[wetrakr-tell] %.60s (%s), watched on another device %s: %d episode(s), %d sent, the others WeTrakr "
+                 "has or were taken back\n", js_str(l, "name", "-"), js_str(l, "_id", ""), iso, seen, count);
+  }
+  return !eps || !eps->child;
+}
+void lib_wetrakr_tell_tick(time_t now, int busy) {
+  if (!tell.on || busy) return;
+  if (tell.gen != sb_account_generation()) {
+    tell.on = tell.at = 0;
+    return;
+  }
+  if (tell.waited == now) return;
+  cJSON *l;
+  int i = 0;
+  cJSON_ArrayForEach(l, lib_all()) {
+    if (i++ < tell.at) continue;
+    if (i > tell.at + 400) { /* (the rest at the next frame) */
+      tell.at = i - 1;
+      return;
+    }
+    cJSON *n = cJSON_GetObjectItemCaseSensitive(l, TELL);
+    if (!n || js_num(n, "at", 0) >= tell.ready) continue;
+    const char *type = js_str(l, "type", "");
+    cJSON *ids = history_wetrakr_ids(type, js_str(l, "_id", "")), *target = ids ? tell_target(l, ids) : l;
+    tell.at = i - 1;
+    int done = !target ? 0 : !ids ? -1 : 1;
+    if (done > 0 && cJSON_GetObjectItemCaseSensitive(n, "film")) done = tell_film(l, target, ids, n) ? 1 : -1;
+    else if (done > 0) done = tell_series(l, target, ids, n, now);
+    cJSON_Delete(ids);
+    if (done > 0) cJSON_DeleteItemFromObjectCaseSensitive(l, TELL);
+    if (!done) tell.waited = now;
+    else {
+      tell.at = i;
+      tell.warm[0] = 0;
+      store_touch_lazy();
+    }
+    return;
+  }
+  if (tell.sent) SB_DEBUG_LOG("[wetrakr-tell] sent to WeTrakr: %d film(s) and episode(s)\n", tell.sent);
+  tell.on = tell.at = tell.sent = 0;
+}
+/* The debug log: what is watched here and not at WeTrakr, from before its marks were passed on. Nothing is sent */
+#define UNTOLD_MAX 60
+int lib_wetrakr_untold_log(void) {
+  static unsigned long long told;
+  unsigned long long sum = 1469598103934665603ull;
+  int films = 0, series = 0;
+  if (tell_since() <= 0) return 0;
+  for (int say = 0; say < 2; say++) {
+    cJSON *l;
+    films = series = 0;
+    cJSON_ArrayForEach(l, lib_all()) {
+      const char *type = js_str(l, "type", ""), *id = js_str(l, "_id", "");
+      const cJSON *s = cJSON_GetObjectItemCaseSensitive(l, "state"), *e;
+      int movie = !strcmp(type, "movie"), here = 0, there = 0;
+      if ((!movie && strcmp(type, "series")) || cJSON_GetObjectItemCaseSensitive(l, TELL)) continue;
+      if (movie) here = lib_movie_watched(l), there = plays_there(l, "movie");
+      else {
+        const cJSON *nv = acct_is_nuvio() ? js_arr(s, "nvEps") : NULL;
+        here = nv ? cJSON_GetArraySize(nv) : sb_watched_bits_count(js_str(s, "watched", ""));
+        cJSON_ArrayForEach(e, cJSON_GetObjectItemCaseSensitive(s, "wetrakrOwnership"))
+          there += cJSON_IsObject(e) && !strncmp(e->string, "episode:", 8) && (!nv || strncmp(e->string, "episode:0:", 10)) &&
+                   (cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(e, "play_ids")) > 0 || js_num(e, "unmapped", 0) > 0);
+      }
+      if (here <= there) continue;
+      if (movie ? there > 0 : 0) continue;
+      cJSON *ids = there ? NULL : history_wetrakr_ids(type, id);
+      cJSON *target = ids ? tell_target(l, ids) : NULL;
+      cJSON_Delete(ids);
+      if (target && target != l && plays_at_wetrakr(cJSON_GetObjectItemCaseSensitive(target, "state"))) continue;
+      if (movie) films++;
+      else series++;
+      if (!say) sum = (sum ^ id_hash(type, id) ^ (unsigned)(here - there)) * 1099511628211ull;
+      else if (films + series <= UNTOLD_MAX && movie)
+        fprintf(stderr, "[wetrakr-untold]   %.80s (%s, film), watched %.10s\n", js_str(l, "name", "-"), id,
+                js_str(s, "lastWatched", "-"));
+      else if (films + series <= UNTOLD_MAX)
+        fprintf(stderr, "[wetrakr-untold]   %.80s (%s, series): %d episode(s) here, %d there\n", js_str(l, "name", "-"), id,
+                here, there);
+    }
+    if (say || sum == told) break; /* (once, until it is another list) */
+    told = sum;
+    fprintf(stderr, "[wetrakr-untold] watched here and not at WeTrakr when it was last read: %d film(s), %d series\n", films, series);
+  }
+  return films + series;
 }

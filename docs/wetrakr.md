@@ -20,14 +20,24 @@ Origin holds one WeTrakr account at a time, for the whole device. Every account 
 | | From Origin to WeTrakr | From WeTrakr to Origin |
 |---|---|---|
 | **Playing now** | Start, pause, seeking and stop. The start is told after a minute, and 90% counts as watched | |
-| **Watched** | Films and episodes, when you mark or unmark them too | The whole history, then what changes |
+| **Watched** | Films and episodes, when you mark or unmark them too, and what you watch in Stremio's or Nuvio's own app | The whole history, then what changes |
 | **Your place** | Where you stopped | Where you stopped elsewhere. The newer place wins |
 | **Planning** | Saved titles you have not begun | Added to My List |
 | **Dropped** | From a title's menu | The title leaves My List |
 
 What changes here goes out shortly after. Origin asks WeTrakr for news every 15 minutes, and for the lists every 30. **Settings > Keys > Sync WeTrakr now** does it at once, and lays the whole watched history over the library again (else once a week). What could not be sent is kept on the device and sent later. What WeTrakr refuses for good, mostly episodes it does not have, stays marked here only, and a message says so.
 
+### Watched in another app
+What you watch on your phone or computer, in Stremio's or Nuvio's own app, comes to Origin with the account in use. Origin then reads WeTrakr's history again and, about a minute later, sends what WeTrakr still does not have, with the day it was watched. Your other account gets it from WeTrakr the next time you use it in Origin.
+
+- Only the account in use is read. What you watch on the other one goes out once you switch to it.
+- A play you took back at WeTrakr is not sent again because an account still has the old mark. Watching the film again after that is. For an episode of a Stremio account Origin cannot tell the two apart, as Stremio keeps one day for the whole series, so it is not sent.
+- Taking a mark back in another app does not take it back at WeTrakr. Do that in Origin or at WeTrakr.
+- What an account had as watched before Origin first synced it with WeTrakr is not sent. With **Debug logs** on, `[wetrakr-untold]` lists it, and `[wetrakr-tell]` says what was sent and what was not.
+
 ### Planning
+Only what you save in Origin goes to Planning. A title saved in Stremio's or Nuvio's own app does not.
+
 WeTrakr keeps each title in one list only. A series you already began is therefore never sent to Planning, as that would take it out of Watching or Waiting. If you take back every watched mark of a series that is still saved, it is planned again.
 
 ### Dropped

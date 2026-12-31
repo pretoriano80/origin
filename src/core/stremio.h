@@ -223,8 +223,13 @@ typedef struct {
   void (*episodes)(cJSON *l, const cJSON *videos, const int *before, const int *after, int on);
   void (*progress)(void); /* the place in a title was saved for good (a pause, the close, the end) */
   void (*sending)(cJSON *copy); /* the copy that goes to the account */
-  void (*pulled)(const cJSON *was, cJSON *now); /* the account's newer copy takes the place of this one */
+  void (*pulled)(const cJSON *was, cJSON *now); /* the account's newer copy takes the place of this one; was NULL: it
+                                                   was not here */
   void (*moved)(void); /* another account or profile is in use */
+  /* watched marks that come from a Nuvio account are to be noted on their titles (core/nuvio_merge.c), and: some were
+   */
+  int (*arriving)(void);
+  void (*arrived)(void);
 } LibHooks;
 extern const LibHooks *libHooks;
 /* a film (videos NULL) or these episodes were marked watched here, or not: never told by a sync. flags: each video's

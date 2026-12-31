@@ -53,6 +53,12 @@ int lib_wetrakr_import_tick(time_t now, int busy, int *done, int *unnamed, int *
 void lib_wetrakr_import_auto(void);
 int lib_wetrakr_import_automatic(void); /* one is going on */
 void wetrakr_import_auto_changed(void); /* the option was changed: turned on, it begins without waiting for a sync */
+/* what was watched on another device and came with the account goes to WeTrakr, when it still does not have it: looked at
+   once its history was read again, by a sync that started then (ms) */
+void wetrakr_marks_arrived(void); /* some came: that sync is made soon */
+void lib_wetrakr_tell_ready(double started);
+void lib_wetrakr_tell_tick(time_t now, int busy);
+int lib_wetrakr_untold_log(void); /* debug log: watched here before that, and not at WeTrakr; how many titles */
 int lib_wetrakr_lists_log(void); /* debug log: titles this account has and the one used before does not; how many */
 /* titles newly dropped at WeTrakr go out of My List, their history kept: how many. Those dropped before and saved here
    again since stay. Once wetrakr_tracking_list() was read. whole: the account's own list was too; without, a drop whose

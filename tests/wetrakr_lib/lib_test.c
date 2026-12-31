@@ -8,6 +8,11 @@
 
 static int connected, configured, added, places, syncs, planningOut, showsOut;
 static char watched[256]; /* the last change queued, as text */
+static char day[48]; /* and the date it went with */
+static int queued, refuse, arrivals;
+void wetrakr_marks_arrived(void) {
+  arrivals++;
+}
 int wetrakr_configured(void) {
   return configured;
 }
@@ -41,10 +46,18 @@ int wetrakr_local_remove_dropped_show(const cJSON *ids) {
   return ++droppedOut;
 }
 int wetrakr_local_watch_movie(const cJSON *ids, int on, const char *at) {
+  if (refuse)
+    return 0;
+  queued++;
+  snprintf(day, sizeof day, "%s", at ? at : "");
   snprintf(watched, sizeof watched, "%s %d %d", cJSON_GetObjectItem(ids, "imdb")->valuestring, on, at && *at);
   return 1;
 }
 int wetrakr_local_watch_episodes(const cJSON *ids, const cJSON *eps, int on, const char *at) {
+  if (refuse)
+    return 0;
+  queued++;
+  snprintf(day, sizeof day, "%s", at ? at : "");
   char *t = cJSON_PrintUnformatted(eps);
   snprintf(watched, sizeof watched, "%s %d %d %s", cJSON_GetObjectItem(ids, "imdb")->valuestring, on, at && *at, t);
   free(t);
@@ -130,6 +143,174 @@ static int episode_from(const cJSON *videos, const char *on, const char *plays) 
   cJSON_Delete(u);
   lib_ep_watched_map(at("tt0000002"), videos, f);
   return f[0] | f[1] << 1;
+}
+/* a copy of the title comes from the account, as its own app wrote it: without the marks WeTrakr's side keeps */
+static void account_copy(const char *id, int plays, const char *bits, const char *last) {
+  cJSON *was = at(id), *in;
+  char b[400];
+  snprintf(b, sizeof b,
+           "{\"_id\":\"%s\",\"type\":\"%s\",\"name\":\"T\",\"removed\":false,\"temp\":false,\"state\":{"
+           "\"timesWatched\":%d,\"lastWatched\":\"%s\"}}",
+           id, bits ? "series" : "movie", plays, last);
+  in = cJSON_Parse(b);
+  if (bits)
+    cJSON_AddStringToObject(cJSON_GetObjectItem(in, "state"), "watched", bits);
+  libHooks->pulled(was, in);
+  if (was)
+    cJSON_ReplaceItemInObject(lib, id, in);
+  else
+    cJSON_AddItemToObject(lib, id, in);
+  lib_invalidate();
+}
+static int noted(const char *id) {
+  return cJSON_GetObjectItem(at(id), "_wetrakrTell") != NULL;
+}
+/* WeTrakr's history was read again by a sync that began then: what went; -1: something is still waited for */
+static int tell_run(double started) {
+  static time_t clock = 2200000000;
+  int before = queued;
+  lib_wetrakr_tell_ready(started);
+  for (int i = 0; i < 90; i++, clock++) {
+    lib_wetrakr_tell_tick(clock, 0);
+    lib_history_resolver_tick();
+  }
+  return queued - before;
+}
+static void tell_test(void) {
+  const double later = ((double)time(NULL) + 100) * 1000;
+  cJSON *rest = lib;
+  lib = cJSON_CreateObject();
+  sb_account_moved();
+  syncs--;
+  scopeNow = "stremio|tell";
+  connected = 1;
+  queued = arrivals = 0;
+  /* an account seen for the first time: what was watched before that is not sent */
+  account_copy("tt0000201", 1, NULL, "2026-01-05T10:00:00.000Z");
+  assert(!noted("tt0000201") && !arrivals && !tellSince);
+  assert(!lib_wetrakr_untold_log());
+  assert(tell_run(1767700000000.0) == 0 && cJSON_GetArraySize(tellSince) == 1); /* 2026-01-06 */
+  assert(lib_wetrakr_untold_log() == 1); /* (told in the log) */
+  /* since then: a film never here, one watched again; with the day it was watched, and once */
+  account_copy("tt0000202", 1, NULL, "2026-01-07T10:20:30.500Z");
+  assert(noted("tt0000202") && arrivals == 1);
+  assert(tell_run(1000) == 0 && noted("tt0000202")); /* WeTrakr's history is from before it came */
+  refuse = 1;
+  assert(tell_run(later) == 0 && noted("tt0000202"));
+  refuse = 0;
+  assert(tell_run(later) == 1 && !strcmp(watched, "tt0000202 1 1") && !strcmp(day, "2026-01-07T10:20:30.500Z"));
+  assert(!noted("tt0000202") && own("tt0000202", "movie") && tell_run(later) == 0);
+  const char *f2 = "[{\"_id\":\"tt0000202\",\"type\":\"movie\",\"timesWatched\":1,\"play_ids\":[\"a\"],"
+                   "\"unmappedPlays\":0,\"lastWatched\":\"2026-01-07T10:20:30.500Z\"}]";
+  assert(apply(f2) == 1 && st("tt0000202", "timesWatched") == 1); /* its own play come back is not a second one */
+  account_copy("tt0000202", 1, NULL, "2026-01-07T10:20:30.500Z"); /* only another place, say */
+  assert(!noted("tt0000202") && cJSON_GetArraySize(cJSON_GetObjectItem(own("tt0000202", "movie"), "play_ids")) == 1);
+  account_copy("tt0000202", 2, NULL, "2026-01-08T00:00:00.000Z");
+  assert(noted("tt0000202") && tell_run(later) == 1 && !strcmp(day, "2026-01-08T00:00:00.000Z"));
+  assert(st("tt0000202", "timesWatched") == 2);
+  /* the other device told WeTrakr itself: nothing is sent twice */
+  account_copy("tt0000203", 0, NULL, "");
+  account_copy("tt0000203", 1, NULL, "2026-01-09T00:00:00.000Z");
+  assert(noted("tt0000203"));
+  assert(apply("[{\"_id\":\"tt0000203\",\"type\":\"movie\",\"timesWatched\":1,\"play_ids\":[\"b\"],\"unmappedPlays\":0,"
+               "\"lastWatched\":\"2026-01-09T00:00:00.000Z\"}]") == 1);
+  assert(st("tt0000203", "timesWatched") == 1 && tell_run(later) == 0 && !noted("tt0000203"));
+  /* its play is taken back at WeTrakr: the old mark an account still has does not bring it back there. Watched after
+     that, it goes */
+  account_copy("tt0000205", 0, NULL, "");
+  assert(apply("[{\"_id\":\"tt0000205\",\"type\":\"movie\",\"timesWatched\":1,\"play_ids\":[\"d\"],\"unmappedPlays\":0,"
+               "\"lastWatched\":\"2026-01-09T00:00:00.000Z\"}]") == 1 &&
+         st("tt0000205", "timesWatched") == 1);
+  assert(apply("[{\"_id\":\"tt0000205\",\"type\":\"movie\",\"timesWatched\":0,\"play_ids\":[],\"unmappedPlays\":0,"
+               "\"lastWatched\":\"\"}]") == 1);
+  assert(cJSON_GetObjectItem(own("tt0000205", "movie"), "gone"));
+  assert(!st("tt0000205", "timesWatched"));
+  account_copy("tt0000205", 1, NULL, "2026-01-09T00:00:00.000Z");
+  assert(tell_run(later) == 0 && !noted("tt0000205"));
+  lib_set_movie_watched(at("tt0000205"), 0); /* the same for one marked not watched here */
+  queued = 0;
+  account_copy("tt0000205", 1, NULL, "2026-01-08T00:00:00.000Z");
+  assert(noted("tt0000205"));
+  assert(tell_run(later) == 0);
+  lib_set_movie_watched(at("tt0000205"), 0);
+  queued = 0;
+  account_copy("tt0000205", 1, NULL, "2098-01-08T00:00:00.000Z"); /* (a clock ahead: now) */
+  assert(tell_run(later) == 1 && strncmp(day, "2098", 4) < 0);
+  /* not connected: nothing is noted */
+  connected = 0;
+  account_copy("tt0000204", 1, NULL, "2026-01-09T00:00:00.000Z");
+  assert(!noted("tt0000204"));
+  connected = 1;
+  /* what goes to the account has no note */
+  cJSON *copy = cJSON_Parse("{\"_wetrakrTell\":{}}");
+  libHooks->sending(copy);
+  assert(!cJSON_GetArraySize(copy));
+  cJSON_Delete(copy);
+
+  /* a series: only the episodes marked since, but for the one WeTrakr has and the one taken back there */
+  const char *vtext = "[{\"id\":\"tt0000210:1:1\",\"season\":1,\"episode\":1},{\"id\":\"tt0000210:1:2\",\"season\":1,"
+                      "\"episode\":2},{\"id\":\"tt0000210:1:3\",\"season\":1,\"episode\":3},{\"id\":\"tt0000210:1:4\","
+                      "\"season\":1,\"episode\":4},{\"id\":\"tt0000210:1:5\",\"season\":1,\"episode\":5}]";
+  cJSON *videos = cJSON_Parse(vtext);
+  int f1[5] = { 1 }, all[5] = { 1, 1, 1, 1, 1 };
+  char *one = sb_watched_bits(videos, f1), *five = sb_watched_bits(videos, all);
+  assert(sb_watched_bits_count(one) == 1 && sb_watched_bits_count(five) == 5 && !sb_watched_bits_count("") &&
+         sb_watched_bits_any(one));
+  cJSON_AddItemToObject(
+      lib, "tt0000210",
+      cJSON_Parse(
+          "{\"_id\":\"tt0000210\",\"type\":\"series\",\"name\":\"S\","
+          "\"removed\":false,\"temp\":false,\"state\":{\"lastWatched\":\"2026-01-01T00:00:00.000Z\",\"wetrakrOwnership\":{"
+          "\"episode:1:3\":{\"play_ids\":[],\"unmapped\":0,\"local_base\":0,\"known\":true,\"episode\":true,"
+          "\"local_watched\":false,\"suppress_remote\":false,\"gone\":5}}}}"));
+  cJSON_AddStringToObject(cJSON_GetObjectItem(at("tt0000210"), "state"), "watched", one);
+  lib_invalidate();
+  account_copy("tt0000210", 1, one, "2026-01-10T00:00:00.000Z");
+  assert(!noted("tt0000210"));
+  account_copy("tt0000210", 1, five, "2026-01-10T00:00:00.000Z");
+  assert(noted("tt0000210") && own("tt0000210", "episode:1:3")); /* (whose plays they are is not lost) */
+  cJSON *e2 = cJSON_Parse(
+      "[{\"_id\":\"tt0000210\",\"type\":\"series\",\"lastWatched\":\"2026-01-10T00:00:00.000Z\","
+      "\"episodes\":[{\"season\":1,\"episode\":2,\"watched\":true,\"play_ids\":[\"c\"],\"unmappedPlays\":0}]}]");
+  cJSON_AddItemToObject(e2->child, "videos", cJSON_Duplicate(videos, 1));
+  assert(lib_history_apply_batch(e2) == 1);
+  cJSON_Delete(e2);
+  queued = 0;
+  pendCb = NULL;
+  assert(tell_run(later) == 0 && noted("tt0000210")); /* its episodes could not be had: another day */
+  assert(pendCb);
+  char body[900];
+  snprintf(body, sizeof body, "{\"meta\":{\"id\":\"tt0000210\",\"type\":\"series\",\"name\":\"S\",\"videos\":%s}}",
+           vtext);
+  NetCb cb = pendCb;
+  pendCb = NULL;
+  cb(200, (const unsigned char *)body, strlen(body), pendUd);
+  assert(sb_meta_cached("series", "tt0000210"));
+  assert(tell_run(later) == 1 && !noted("tt0000210"));
+  assert(!strcmp(watched, "tt0000210 1 1 [{\"season\":1,\"episode\":4},{\"season\":1,\"episode\":5}]") &&
+         !strcmp(day, "2026-01-10T00:00:00.000Z"));
+  free(one);
+  free(five);
+  cJSON_Delete(videos);
+
+  /* Nuvio's note (nuvio_merge.c): each episode with its own day; one unmarked since is left out */
+  acctKind = "nuvio";
+  cJSON_AddItemToObject(
+      lib, "tt0000211",
+      cJSON_Parse(
+          "{\"_id\":\"tt0000211\",\"type\":\"series\",\"name\":\"S\","
+          "\"removed\":false,\"temp\":false,\"_wetrakrTell\":{\"at\":5,\"eps\":{\"1:1\":1700000000000,\"1:2\":1700000100000,"
+          "\"1:3\":1700000000000,\"1:4\":1700000000000}},\"state\":{\"nvEps\":[\"1:1\",\"1:2\",\"1:3\"]}}"));
+  lib_invalidate();
+  queued = 0;
+  assert(tell_run(later) == 2 && !noted("tt0000211") && !strcmp(day, "2023-11-14T22:15:00.000Z"));
+  assert(own("tt0000211", "episode:1:1") && own("tt0000211", "episode:1:3") && !own("tt0000211", "episode:1:4"));
+  acctKind = NULL;
+  cJSON_Delete(lib);
+  lib = rest;
+  scopeNow = "stremio|u1";
+  sb_account_moved();
+  syncs--;
 }
 int main(void) {
   Item film = { .id = "tt0000001", .type = "movie", .name = "Film" };
@@ -565,6 +746,7 @@ int main(void) {
   tracking = NULL;
   sb_account_moved();
   assert(syncs == 1);
+  tell_test();
   puts("wetrakr_lib ok");
   return 0;
 }

@@ -742,6 +742,31 @@ static double *sync_stamps(const cJSON *rows, int *count) {
   *count = k;
   return v;
 }
+/* a mark made on another device: WeTrakr may not have it (core/wetrakr_lib.c looks, and has the note's fields) */
+static void tell_note(Cx *c, cJSON *l, const cJSON *s, int isEp, int se, int ep, double at) {
+  if (!c->in->tell || c->in->last <= 0) /* (a first sync brings what is old) */
+    return;
+  cJSON *t = cJSON_GetObjectItemCaseSensitive(l, "_wetrakrTell"), *eps;
+  if (!t)
+    t = cJSON_AddObjectToObject(l, "_wetrakrTell");
+  if (at <= 0 || at > c->in->now)
+    at = c->in->now;
+  set_n(t, "at", c->in->now);
+  if (isEp) {
+    char k[32];
+    snprintf(k, sizeof k, "%d:%d", se, ep);
+    eps = cJSON_GetObjectItemCaseSensitive(t, "eps");
+    if (!eps)
+      eps = cJSON_AddObjectToObject(t, "eps");
+    set_n(eps, k, at);
+  } else {
+    const cJSON *own = fld(fld(s, "wetrakrOwnership"), "movie");
+    set_n(t, "film", at);
+    set_n(t, "had", cJSON_GetArraySize(fld(own, "play_ids")) + js_num(own, "unmapped", 0));
+    set_n(t, "gone", js_num(own, "gone", 0));
+  }
+  c->out->nTold++;
+}
 static void merge_watched(Cx *c, Map *prevW) {
   const NmIn *in = c->in;
   NmOut *o = c->out;
@@ -788,6 +813,7 @@ static void merge_watched(Cx *c, Map *prevW) {
         eps_set(s, sn, en, 1);
       else
         set_n(s, "timesWatched", 1);
+      tell_note(c, l, s, isEp, sn, en, t_of(row, "watched_at"));
       mark(c, l);
     }
     w_keep(o->wKeys, &seen, key);

@@ -14,6 +14,8 @@ typedef struct {
   double last, now; /* epoch ms: the last finished sync (0 when never), this one */
   int profile; /* p_profile_id */
   const char *client; /* p_origin_client_id */
+  int tell; /* a watched mark that came since the last sync is noted on its title ("_wetrakrTell", core/wetrakr_lib.c)
+             */
   int libCapped, watCapped; /* the list was longer than we fetch: nothing is pushed or inferred from it */
 } NmIn;
 
@@ -25,6 +27,7 @@ typedef struct {
                                removed here, NM_LIB_BATCH a body */
   int nPushLib, nDelLib; /* how many bodies */
   int nLib, nLibDel, nProg, nW; /* the rows in those pushes (the log) */
+  int nTold; /* marks noted (NmIn.tell) */
   int nDated; /* of nW: rows already there that get the date they were watched */
   cJSON *libIds, *wKeys; /* to keep for next time (prevIds, prevW); owned here */
   cJSON *libLocalIds; /* titles saved here after this merge, and those whose removal here is on its way; owned here */
