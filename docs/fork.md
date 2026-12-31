@@ -16,7 +16,7 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
 - **The TV is in your account's list of devices**, also while Stremio is the account in use.
 - **The library syncs change by change.** The whole list is no longer replaced at each push. A removal that failed is sent again instead of bringing the title back, and a push that failed is tried again after 1, 2, 4 and 8 minutes, then every 15.
 - **Unwatched stays unwatched.** Only the places you stopped at on this TV are sent. Another device's old ones are no longer sent back, which made Nuvio mark a finished title as watched again.
-- **What you watch in Stremio's or Nuvio's own app reaches WeTrakr too**, through the account in use, with the day it was watched, and from there your other account. A play you took back at WeTrakr is not sent again.
+- **What you watch in Stremio's or Nuvio's own app reaches WeTrakr too**, through the account in use, with the day it was watched, and from there your other account. A play you took back at WeTrakr is not sent again. A title you save there goes to Planning.
 - **Watched episodes keep their day.** They are sent with the day WeTrakr has them watched, or the day they first aired where WeTrakr only says "unknown date", or else the day you last watched the series, instead of the time of the sync. Episodes sent before with that time are put right once. A day you add in WeTrakr later replaces the day it aired.
 - **Signing out ends the TV's session only.** Your phone and the web stay signed in.
 - **A saved title keeps more**: its description, genres, rating, year and the addon it was found in.

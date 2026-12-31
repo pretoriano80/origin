@@ -5,6 +5,7 @@
 #undef main
 #include "core/wetrakr.h"
 #include "core/wetrakr_history_resolver.h"
+#include "core/json.h"
 
 static int connected, configured, added, places, syncs, planningOut, showsOut;
 static char watched[256]; /* the last change queued, as text */
@@ -75,6 +76,16 @@ float app_idle(void) {
 static cJSON *tracking;
 const cJSON *wetrakr_tracking_list(void) {
   return tracking;
+}
+const char *wetrakr_tracking_status(const char *type, const cJSON *ids) {
+  const cJSON *e;
+  if (!tracking)
+    return NULL;
+  cJSON_ArrayForEach(e, tracking)
+    if (!strcmp(js_str(e, "type", ""), strcmp(type, "movie") ? "show" : "movie") &&
+        !strcmp(js_str(cJSON_GetObjectItem(e, "ids"), "imdb", "-"), js_str(ids, "imdb", "")))
+      return js_str(e, "status", "");
+  return "none";
 }
 static const char *scopeNow = "stremio|u1";
 int wetrakr_origin_scope(char *out, size_t cap) {
@@ -176,6 +187,67 @@ static int tell_run(double started) {
   }
   return queued - before;
 }
+/* saved in the account's own app */
+static void account_save(const char *id, const char *type, int removed, const char *made) {
+  cJSON *was = at(id), *in;
+  char b[300];
+  snprintf(
+      b, sizeof b,
+      "{\"_id\":\"%s\",\"type\":\"%s\",\"name\":\"T\",\"removed\":%s,\"temp\":false,\"_ctime\":\"%s\",\"state\":{}}",
+      id, type, removed ? "true" : "false", made);
+  in = cJSON_Parse(b);
+  libHooks->pulled(was, in);
+  if (was)
+    cJSON_ReplaceItemInObject(lib, id, in);
+  else
+    cJSON_AddItemToObject(lib, id, in);
+  lib_invalidate();
+}
+static void saved_test(double later) { /* (from tell_test: the account is known since 2026-01-06) */
+  const char *old = "2026-01-01T00:00:00.000Z", *new = "2026-02-01T00:00:00.000Z";
+  account_save("tt0000301", "movie", 0, old);
+  assert(!noted("tt0000301")); /* from before: only listed */
+  account_save("tt0000302", "movie", 0, new);
+  account_save("tt0000303", "series", 0, new);
+  assert(noted("tt0000302") && noted("tt0000303"));
+  int asked = added;
+  queued = 0;
+  assert(!tell_run(later) && added == asked + 2 && !noted("tt0000302"));
+  assert(lib_wetrakr_planning_wanted(at("tt0000302")) && lib_wetrakr_planning_wanted(at("tt0000303")));
+  /* it went; taken out of Planning at WeTrakr after that, a copy that is only still saved does not bring it back */
+  cJSON_DeleteItemFromObject(at("tt0000302"), "_wetrakrPlanningPending");
+  account_save("tt0000302", "movie", 0, new);
+  assert(!noted("tt0000302") && !tell_run(later) && !lib_wetrakr_planning_wanted(at("tt0000302")));
+  /* removed there, and saved again: it does. (An old title too) */
+  account_save("tt0000301", "movie", 1, old);
+  assert(!noted("tt0000301"));
+  account_save("tt0000301", "movie", 0, old);
+  assert(noted("tt0000301"));
+  account_save("tt0000301", "movie", 1, old); /* changed their mind before it went */
+  assert(!tell_run(later) && !lib_wetrakr_planning_wanted(at("tt0000301")));
+  /* seen at WeTrakr, which this device learns before it tells: not planned */
+  account_save("tt0000304", "movie", 0, new);
+  assert(apply("[{\"_id\":\"tt0000304\",\"type\":\"movie\",\"timesWatched\":1,\"play_ids\":[\"z\"],\"unmappedPlays\":0,"
+               "\"lastWatched\":\"2026-01-09T00:00:00.000Z\"}]") == 1);
+  assert(!tell_run(later) && !noted("tt0000304") && !lib_wetrakr_planning_wanted(at("tt0000304")));
+  /* in Planning already; dropped there and not dealt with here yet */
+  tracking = cJSON_Parse("[{\"type\":\"movie\",\"status\":\"planning\",\"ids\":{\"imdb\":\"tt0000305\"}},"
+                         "{\"type\":\"movie\",\"status\":\"dropped\",\"ids\":{\"imdb\":\"tt0000306\"}}]");
+  account_save("tt0000305", "movie", 0, new);
+  account_save("tt0000306", "movie", 0, new);
+  assert(!tell_run(later) && !lib_wetrakr_planning_wanted(at("tt0000305")) &&
+         !lib_wetrakr_planning_wanted(at("tt0000306")));
+  cJSON_Delete(tracking);
+  tracking = NULL;
+  /* saved and watched there: the play goes, Planning does not */
+  account_save("tt0000307", "movie", 0, new);
+  account_copy("tt0000307", 1, NULL, "2026-02-02T00:00:00.000Z");
+  assert(tell_run(later) == 1 && !lib_wetrakr_planning_wanted(at("tt0000307")) && !noted("tt0000307"));
+  connected = 0;
+  account_save("tt0000308", "movie", 0, new);
+  assert(!noted("tt0000308"));
+  connected = 1;
+}
 static void tell_test(void) {
   const double later = ((double)time(NULL) + 100) * 1000;
   cJSON *rest = lib;
@@ -241,6 +313,7 @@ static void tell_test(void) {
   account_copy("tt0000204", 1, NULL, "2026-01-09T00:00:00.000Z");
   assert(!noted("tt0000204"));
   connected = 1;
+  saved_test(later);
   /* what goes to the account has no note */
   cJSON *copy = cJSON_Parse("{\"_wetrakrTell\":{}}");
   libHooks->sending(copy);

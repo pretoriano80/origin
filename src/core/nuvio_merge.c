@@ -408,6 +408,14 @@ static void merge_lib(Cx *c, Map *remote, Map *prevIds, Map *prevLocalIds) {
     if (!l)
       l = ensure_item(c, id, js_str(row, "content_type", "movie"), js_str(row, "name", ""));
     if (js_bool(l, "removed", 1) || js_bool(l, "temp", 1)) {
+      if (in->tell && !first && !map_get(prevIds, id)) { /* saved there since: for WeTrakr's Planning, as tell_note */
+        cJSON *t = cJSON_GetObjectItemCaseSensitive(l, "_wetrakrTell");
+        if (!t)
+          t = cJSON_AddObjectToObject(l, "_wetrakrTell");
+        set_n(t, "at", in->now);
+        set_n(t, "saved", in->now);
+        o->nTold++;
+      }
       set_b(l, "removed", 0);
       set_b(l, "temp", 0);
       cJSON_DeleteItemFromObjectCaseSensitive(l, "_wetrakrUndone");

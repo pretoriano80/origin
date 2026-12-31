@@ -1249,6 +1249,7 @@ static void planning_export_add_meta(const cJSON *entry, const cJSON *meta) {
   }
   const char *type = js_str(entry, "type", "movie");
   const char *imdb = js_str(meta, "imdb_id", "");
+  if (!sb_is_imdb(imdb)) imdb = js_str(entry, "id", ""); /* (details without it: the title's own id may be one) */
   long tmdb = planning_meta_id(meta, "tmdb_id"), tvdb = planning_meta_id(meta, "tvdb_id");
   cJSON *ids = cJSON_CreateObject();
   if (!ids) { planningSync.exportSkipped++; return; }

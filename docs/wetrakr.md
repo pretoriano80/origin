@@ -22,7 +22,7 @@ Origin holds one WeTrakr account at a time, for the whole device. Every account 
 | **Playing now** | Start, pause, seeking and stop. The start is told after a minute, and 90% counts as watched | |
 | **Watched** | Films and episodes, when you mark or unmark them too, and what you watch in Stremio's or Nuvio's own app | The whole history, then what changes |
 | **Your place** | Where you stopped | Where you stopped elsewhere. The newer place wins |
-| **Planning** | Saved titles you have not begun | Added to My List |
+| **Planning** | Saved titles you have not begun, saved in Stremio's or Nuvio's own app too | Added to My List |
 | **Dropped** | From a title's menu | The title leaves My List |
 
 What changes here goes out shortly after. Origin asks WeTrakr for news every 15 minutes, and for the lists every 30. **Settings > Keys > Sync WeTrakr now** does it at once, and lays the whole watched history over the library again (else once a week). What could not be sent is kept on the device and sent later. What WeTrakr refuses for good, mostly episodes it does not have, stays marked here only, and a message says so.
@@ -36,7 +36,11 @@ What you watch on your phone or computer, in Stremio's or Nuvio's own app, comes
 - What an account had as watched before Origin first synced it with WeTrakr is not sent. With **Debug logs** on, `[wetrakr-untold]` lists it, and `[wetrakr-tell]` says what was sent and what was not.
 
 ### Planning
-Only what you save in Origin goes to Planning. A title saved in Stremio's or Nuvio's own app does not.
+A title you save in Origin goes to Planning. So does one you save in Stremio's or Nuvio's own app, a minute or two after it comes to Origin with the account in use. A title that is only still saved is not sent again, so what you take out of Planning at WeTrakr stays out.
+
+To take a title out of both, remove it in Origin. One you remove in another app comes back to My List while it is still in Planning.
+
+With **Debug logs** on, `[wetrakr-untold]` also lists what is saved here, not begun, and not in Planning, such as titles from before Origin first synced the account. To send one, remove it from My List and save it again.
 
 WeTrakr keeps each title in one list only. A series you already began is therefore never sent to Planning, as that would take it out of Watching or Waiting. If you take back every watched mark of a series that is still saved, it is planned again.
 

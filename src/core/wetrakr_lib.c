@@ -4,7 +4,7 @@
    its state's "wetrakrOwnership" (which plays came from WeTrakr and which were made here, so neither is counted
    twice). And for the import at the end of this file: "_wetrakrImported" (it put the title in My List),
    "_wetrakrTakenOut" (the viewer removed it: no import brings it back) and "_wetrakrUndone" (an import was taken back:
-   it is to leave Nuvio's list too). "_wetrakrTell": watched on another device, see "marks from the account". Main
+   it is to leave Nuvio's list too). "_wetrakrTell": watched or saved on another device, see "marks from the account". Main
    thread only */
 #include "core/stremio.h"
 #include "core/app.h"
@@ -190,7 +190,7 @@ static cJSON *history_wetrakr_ids(const char *type, const char *id) {
 /* ---- what changes here ---- */
 #define IMPORTED "_wetrakrImported" /* in My List by the import alone */
 #define TAKEN_OUT "_wetrakrTakenOut" /* removed by the viewer: an import leaves it out, whatever is played since */
-#define TELL "_wetrakrTell" /* watched on another device since: to be told to WeTrakr, when it does not have it */
+#define TELL "_wetrakrTell" /* watched or saved on another device since: to be told to WeTrakr, when it does not have it */
 #define UNDONE "_wetrakrUndone" /* an import of it was taken back (nuvio_merge.c: many at once are meant) */
 static void mark_set(cJSON *l, const char *key, int on) {
   cJSON_DeleteItemFromObjectCaseSensitive(l, key);
@@ -304,6 +304,7 @@ static void on_episodes(cJSON *l, const cJSON *videos, const int *before, const 
   cJSON_Delete(changed);
 }
 static void tell_arrived(const cJSON *was, cJSON *now);
+static void tell_saved_arrived(const cJSON *was, cJSON *now);
 static void on_sending(cJSON *copy) { /* what goes to the account */
   cJSON_DeleteItemFromObjectCaseSensitive(copy, TELL);
   pending_set(copy, 0);
@@ -313,6 +314,7 @@ static void on_sending(cJSON *copy) { /* what goes to the account */
 }
 static void on_pulled(const cJSON *was, cJSON *now) { /* a newer copy of a title from the account */
   tell_arrived(was, now);
+  tell_saved_arrived(was, now);
   if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(was, PENDING)))
     pending_set(now, 1);
   int out = js_bool(now, "removed", 0);
@@ -1787,6 +1789,7 @@ int lib_wetrakr_drops_apply(int whole) {
      film   when the film was watched, had: how many plays of it WeTrakr had, gone: see history_gone_note
      eps    Nuvio: {"season:episode": when it was watched}
      bits   Stremio: the marks before, when: when an episode of it was last watched
+     saved  it was put in My List there: it goes to Planning, when it is not begun
    Another device may have told WeTrakr already, so WeTrakr's history is read again first (lib_wetrakr_tell_ready), and
    only what is still not in it goes. What was watched before this device knew the account is in the debug log alone. */
 #define TELL_SINCE "wetrakrTellSince"
@@ -1854,6 +1857,21 @@ static void tell_arrived(const cJSON *was, cJSON *now) {
     if (!cJSON_GetObjectItemCaseSensitive(n, "bits")) cJSON_AddStringToObject(n, "bits", bits);
     num_set(n, "when", when);
   }
+  wetrakr_marks_arrived();
+}
+/* Saved in Stremio's own app: it was not in My List here, and is. What only stays saved is not told: it may have been
+   taken out of Planning at WeTrakr. (_ctime: a title not here before, from before this account was looked at) */
+static void tell_saved_arrived(const cJSON *was, cJSON *now) {
+  const char *type = js_str(now, "type", "");
+  double since = tell_since();
+  int64_t made = 0;
+  if (strcmp(type, "movie") && strcmp(type, "series")) return;
+  if (js_bool(now, "removed", 0) || (was && !js_bool(was, "removed", 0)) || !wetrakr_connected() || since <= 0) return;
+  if (!was && (!wetrakr_sync_iso8601_to_ms(js_str(now, "_ctime", ""), &made) || (double)made < since)) return;
+  cJSON *n = cJSON_GetObjectItemCaseSensitive(now, TELL);
+  if (!n && !(n = cJSON_AddObjectToObject(now, TELL))) return;
+  num_set(n, "at", tell_now());
+  num_set(n, "saved", tell_now());
   wetrakr_marks_arrived();
 }
 
@@ -2002,6 +2020,28 @@ static int tell_series(cJSON *l, const cJSON *target, const cJSON *ids, cJSON *n
   }
   return !eps || !eps->child;
 }
+/* One saved there: marked as one saved here is, and the next pass over the lists sends it. (That pass reads them first,
+   and leaves out what was dropped since) */
+static void tell_saved(cJSON *l, const cJSON *target, const cJSON *ids) {
+  const char *type = js_str(l, "type", ""), *id = js_str(l, "_id", ""), *why = NULL;
+  const char *at = ids ? wetrakr_tracking_status(type, ids) : NULL;
+  int movie = !strcmp(type, "movie");
+  int begun = plays_at_wetrakr(cJSON_GetObjectItemCaseSensitive(target, "state")) ||
+              (movie ? lib_movie_watched(l) : series_begun(l));
+  if (js_bool(l, "removed", 0)) why = "not saved any more";
+  else if (lib_wetrakr_drop_waiting(type, id)) why = "dropped at WeTrakr";
+  else if (at && !strcmp(at, "planning")) why = "WeTrakr has it in Planning";
+  else if (begun && at && !strcmp(at, "dropped")) {
+    if (movie) wetrakr_local_remove_dropped_movie(ids);
+    else wetrakr_local_remove_dropped_show(ids);
+    why = "begun already: taken out of Dropped";
+  } else if (begun) why = "begun or watched already";
+  SB_DEBUG_LOG("[wetrakr-tell] %.60s (%s), saved on another device: %s\n", js_str(l, "name", "-"), id,
+               why ? why : "to Planning");
+  if (why) return;
+  pending_set(l, 1);
+  wetrakr_library_changed();
+}
 void lib_wetrakr_tell_tick(time_t now, int busy) {
   if (!tell.on || busy) return;
   if (tell.gen != sb_account_generation()) {
@@ -2022,9 +2062,13 @@ void lib_wetrakr_tell_tick(time_t now, int busy) {
     const char *type = js_str(l, "type", "");
     cJSON *ids = history_wetrakr_ids(type, js_str(l, "_id", "")), *target = ids ? tell_target(l, ids) : l;
     tell.at = i - 1;
-    int done = !target ? 0 : !ids ? -1 : 1;
-    if (done > 0 && cJSON_GetObjectItemCaseSensitive(n, "film")) done = tell_film(l, target, ids, n) ? 1 : -1;
-    else if (done > 0) done = tell_series(l, target, ids, n, now);
+    int saved = cJSON_GetObjectItemCaseSensitive(n, "saved") != NULL;
+    int film = cJSON_GetObjectItemCaseSensitive(n, "film") != NULL;
+    int marks = film || cJSON_GetObjectItemCaseSensitive(n, "eps") || cJSON_GetObjectItemCaseSensitive(n, "bits");
+    int done = !target ? 0 : !ids && marks ? -1 : 1;
+    if (done > 0 && film) done = tell_film(l, target, ids, n) ? 1 : -1;
+    else if (done > 0 && marks) done = tell_series(l, target, ids, n, now);
+    if (done > 0 && saved) tell_saved(l, target, ids);
     cJSON_Delete(ids);
     if (done > 0) cJSON_DeleteItemFromObjectCaseSensitive(l, TELL);
     if (!done) tell.waited = now;
@@ -2038,13 +2082,44 @@ void lib_wetrakr_tell_tick(time_t now, int busy) {
   if (tell.sent) SB_DEBUG_LOG("[wetrakr-tell] sent to WeTrakr: %d film(s) and episode(s)\n", tell.sent);
   tell.on = tell.at = tell.sent = 0;
 }
-/* The debug log: what is watched here and not at WeTrakr, from before its marks were passed on. Nothing is sent */
 #define UNTOLD_MAX 60
+/* The same for My List: saved here, not begun, and not in Planning (from before, or taken out of it there) */
+static void unplanned_log(void) {
+  static unsigned long long told;
+  unsigned long long sum = 1469598103934665603ull;
+  if (!wetrakr_tracking_list()) return;
+  for (int say = 0; say < 2; say++) {
+    cJSON *l;
+    int n = 0;
+    cJSON_ArrayForEach(l, lib_all()) {
+      const char *type = js_str(l, "type", ""), *id = js_str(l, "_id", "");
+      const cJSON *s = cJSON_GetObjectItemCaseSensitive(l, "state");
+      int movie = !strcmp(type, "movie");
+      if ((!movie && strcmp(type, "series")) || js_bool(l, "removed", 1) || js_num(s, "timeOffset", 0) > 0 ||
+          cJSON_GetObjectItemCaseSensitive(l, TELL) || lib_wetrakr_planning_wanted(l) || plays_at_wetrakr(s) ||
+          (movie ? lib_movie_watched(l) : series_begun(l))) continue;
+      cJSON *ids = history_wetrakr_ids(type, id);
+      const char *at = ids ? wetrakr_tracking_status(type, ids) : NULL;
+      cJSON_Delete(ids);
+      if (!at || strcmp(at, "none")) continue;
+      n++;
+      if (!say) sum = (sum ^ id_hash(type, id)) * 1099511628211ull;
+      else if (n <= UNTOLD_MAX)
+        fprintf(stderr, "[wetrakr-untold]   %.80s (%s, %s), saved %.10s\n", js_str(l, "name", "-"), id,
+                movie ? "film" : "series", js_str(l, "_ctime", "-"));
+    }
+    if (say || sum == told) break;
+    told = sum;
+    fprintf(stderr, "[wetrakr-untold] saved here, not begun, and not in Planning when it was last read: %d title(s)\n", n);
+  }
+}
+/* The debug log: what is watched here and not at WeTrakr, from before its marks were passed on. Nothing is sent */
 int lib_wetrakr_untold_log(void) {
   static unsigned long long told;
   unsigned long long sum = 1469598103934665603ull;
   int films = 0, series = 0;
   if (tell_since() <= 0) return 0;
+  unplanned_log();
   for (int say = 0; say < 2; say++) {
     cJSON *l;
     films = series = 0;

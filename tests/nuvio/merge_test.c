@@ -105,6 +105,35 @@ static void t_told(void) {
   cJSON_Delete(rp);
   cJSON_Delete(rw);
 }
+/* saved in Nuvio's own app since the last sync: noted for WeTrakr's Planning */
+static void t_told_saved(void) {
+  cJSON *lib = obj_with(item("tt1", "movie", 0, OLD, OLD, 0, 0, "")), *rp = J("[]"), *rw = J("[]"),
+        *rl = J("[{\"content_id\":\"tt1\",\"content_type\":\"movie\",\"name\":\"A\",\"added_at\":1700000000000},"
+                "{\"content_id\":\"tt2\",\"content_type\":\"movie\",\"name\":\"B\",\"added_at\":1790000005000}]"),
+        *ids = J("[\"tt1\"]");
+  for (int k = 0; k < 4; k++) { /* 0: noted; 1: no WeTrakr; 2: a first sync; 3: it was there at the last sync */
+    cJSON *l = cJSON_Duplicate(lib, 1), *both = J("[\"tt1\",\"tt2\"]");
+    NmIn in = base(l, rl, rp, rw);
+    NmOut o;
+    in.tell = k != 1;
+    in.last = k == 2 ? 0 : LAST;
+    in.prevIds = k == 3 ? both : ids;
+    nm_merge(&in, &o);
+    cJSON *t2 = cJSON_GetObjectItem(l, "tt2");
+    CHECK(!js_bool(t2, "removed", 1), "it is in My List");
+    CHECK((k == 0) == (js_num(cJSON_GetObjectItem(t2, "_wetrakrTell"), "saved", 0) == NOW) && o.nTold == (k == 0),
+          "only one saved since is noted");
+    CHECK(!cJSON_GetObjectItem(cJSON_GetObjectItem(l, "tt1"), "_wetrakrTell"), "one that was here is not");
+    nm_out_free(&o);
+    cJSON_Delete(l);
+    cJSON_Delete(both);
+  }
+  cJSON_Delete(lib);
+  cJSON_Delete(rl);
+  cJSON_Delete(rp);
+  cJSON_Delete(rw);
+  cJSON_Delete(ids);
+}
 static void t_pull_new_title(void) {
   cJSON *
       lib = cJSON_CreateObject(),
@@ -886,6 +915,7 @@ static void t_pages(void) {
 }
 int main(void) {
   t_told();
+  t_told_saved();
   t_pull_new_title();
   t_removed_here_stays();
   t_unconfirmed_save();
