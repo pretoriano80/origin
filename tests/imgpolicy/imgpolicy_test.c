@@ -129,7 +129,10 @@ int main(int argc, char **argv) {
   CHECK(img_far_score(40, -1, 7) == img_far_score(2, -1, 7)); /* no row in focus: the age alone */
   CHECK(img_far_score(6, 5, 0xffffffffu) < img_far_score(7, 5, 0)); /* (an age never reaches into the rows) */
   CHECK(img_wait_cap(30L * 1024 * 1024) == 10L * 1024 * 1024);
-  CHECK(img_wait_cap(384L * 1024 * 1024) == 32L * 1024 * 1024);
+  CHECK(img_wait_cap(96L * 1024 * 1024) == 32L * 1024 * 1024);
+  CHECK(img_wait_cap(128L * 1024 * 1024) == 96L * 1024 * 1024 && img_wait_cap(384L * 1024 * 1024) == 96L * 1024 * 1024);
+  CHECK(img_ahead_cap(96L * 1024 * 1024) == 16L * 1024 * 1024); /* half of it on a small one, */
+  CHECK(img_ahead_cap(128L * 1024 * 1024) == 96L * 1024 * 1024); /* all of it where there is room */
   CHECK(img_rows_kept(40L * 1024 * 1024) == 2 && img_rows_kept(96L * 1024 * 1024) == 3);
 
   /* URL kind */

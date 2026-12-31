@@ -25,7 +25,12 @@ unsigned img_far_score(int row, int focusRow, unsigned age) {
   return (d << 20) | (age < 0xfffffu ? age : 0xfffffu); /* (32 bits: 64 broke the ARM compiler) */
 }
 long img_wait_cap(long budget) {
+  if (budget >= IMG_WAIT_ROOMY)
+    return 96L * 1024 * 1024;
   return budget / 3 < 32L * 1024 * 1024 ? budget / 3 : 32L * 1024 * 1024;
+}
+long img_ahead_cap(long budget) {
+  return budget >= IMG_WAIT_ROOMY ? img_wait_cap(budget) : img_wait_cap(budget) / 2;
 }
 int img_rows_kept(long budget) {
   return budget < 64L * 1024 * 1024 ? 2 : 3;

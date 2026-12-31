@@ -288,7 +288,7 @@ static int passed_by(const Img *im) { /* asked for, then nobody asked again for 
 /* enough waits to go up: a look-ahead stays in the queue until there is room (loaded now, it would be let go again).
    Not one that is only asked for its colours: its pixels do not wait */
 static int q_room(const Img *im) {
-  return dnBytes < img_wait_cap(budgetBytes) / 2 || on_screen(im) || im->pin || !im->wantTex || passed_by(im);
+  return dnBytes < img_ahead_cap(budgetBytes) || on_screen(im) || im->pin || !im->wantTex || passed_by(im);
 }
 static int qHeld; /* a worker found only pictures that have to stay in the queue (q_wake) */
 static int q_before(const Img *a, int ca, const Img *b) {

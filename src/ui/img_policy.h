@@ -17,8 +17,12 @@ int img_pixels_ok(long long w, long long h);
 unsigned img_far_score(int row, int focusRow, unsigned age);
 
 /* How many bytes of decoded pictures may wait for their turn to go up before those not on screen are let go: a third of
-   the picture memory, 32 MB at most */
+   the picture memory, 32 MB at most; 96 MB where the picture memory is IMG_WAIT_ROOMY or more */
+#define IMG_WAIT_ROOMY (128L * 1024 * 1024)
 long img_wait_cap(long budget);
+/* How many may wait before a look-ahead stays in the queue: half of that, all of it where there is room. (With 16 MB,
+   the rows below came on screen grey: a poster not seen before waits as plain pixels, and 40 of them were enough) */
+long img_ahead_cap(long budget);
 
 /* How many Home rows each way of the focused one keep their pictures however full the memory is: 3 (about 60 MB of
    posters), 2 where there is less than that. Not 1: a press of Down brings the second one on screen */
