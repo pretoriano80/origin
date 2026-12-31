@@ -87,7 +87,8 @@ unsigned tmdb_title_videos(TmdbTitleRef title, const char *lang, const char *reg
       cb, ud,
       !strcmp(lang, "pt") && !strcmp(region, "BR")
           ? "{\"results\":[{\"site\":\"YouTube\",\"type\":\"Trailer\",\"iso_639_1\":\"pt\",\"iso_3166_1\":\"BR\","
-            "\"key\":\"tmdbtmdbtm1\"}]}"
+            "\"key\":\"tmdbtmdbtm1\"},{\"site\":\"YouTube\",\"type\":\"Teaser\",\"iso_639_1\":\"pt\",\"key\":"
+            "\"tmdbtmdbtm2\"},{\"site\":\"YouTube\",\"type\":\"Trailer\",\"iso_639_1\":\"pt\",\"key\":\"tmdbtmdbtm3\"}]}"
           : "{\"results\":[]}");
 }
 
@@ -163,6 +164,54 @@ int main(void) {
   run(0.1, 0);
   check("a preview with nobody to ask does not wait", "unavailable");
 
+  /* the language's first trailer is gone: its others, before the English one */
+  tmdbKey = 1;
+  now += 8000; /* (an address is kept for two hours) */
+  dead = "tmdbtmdbtm1 tmdbtmdbtm3";
+  find("{\"type\":\"movie\"}", "tt1000010");
+  run(3, 1);
+  check("TMDB's first two are gone: the teaser in the language", "http://yt/tmdbtmdbtm2");
+  now += 8000;
+  dead = "tmdbtmdbtm1 tmdbtmdbtm2 tmdbtmdbtm3";
+  find("{\"type\":\"movie\"}", "tt1000012");
+  run(3, 1);
+  check("all of them are gone: IMDb's", "http://imdb/en");
+  fresh();
+  now += 300; /* (one that failed is left alone for three minutes) */
+  dead = "tmdbtmdbtm1";
+  trailer_find_loc(NULL, "tt1000013", "movie", 1, on_trailer, NULL);
+  run(1, 1);
+  check("a preview tries the next one too", "http://yt/tmdbtmdbtm3");
+  dead = "";
+
+  /* the addon's own video addresses */
+#define DIRECT(rest) "{\"type\":\"movie\",\"trailerStreams\":[{\"url\":\"http://a/en.mp4\",\"lang\":\"en\"}" rest "]}"
+  find(DIRECT(",{\"url\":\"http://a/br.mp4\",\"lang\":\"pt-BR\"}"), "tt1000015");
+  run(1, 1);
+  check("an address in the language, though not the first", "http://a/br.mp4");
+  now += 8000;
+  find(DIRECT(""), "tt1000016");
+  run(1, 1);
+  check("only an English address: TMDB's in the language", "http://yt/tmdbtmdbtm1");
+  find(DIRECT(""), "kitsu:1");
+  run(1, 1);
+  check("nothing to look up: the English address", "http://a/en.mp4");
+  find("{\"trailerStreams\":[{\"url\":\"http://a/some.mp4\"}]}", "tt1000017");
+  run(1, 1);
+  check("an address that does not say: as it is", "http://a/some.mp4");
+  cJSON *m = cJSON_Parse(
+      DIRECT(",{\"url\":\"http://a/br.m3u8\",\"lang\":\"pt\"},{\"url\":\"http://a/br.mp4\",\"lang\":\"pt\"}"));
+  fresh();
+  trailer_find_loc(m, "tt1000018", "movie", 1, on_trailer, NULL);
+  run(1, 1);
+  check("a preview takes the address in the language, an MP4", "http://a/br.mp4");
+  cJSON_Delete(m);
+  tmdbKey = 0;
+  wanted = "eng";
+  find(DIRECT(",{\"url\":\"http://a/br.mp4\",\"lang\":\"pt-BR\"}"), "tt1000019");
+  run(1, 1);
+  check("English wanted: the English address", "http://a/en.mp4");
+
   /* IMDb has none: YouTube's, and when the first is gone the ones after it */
   noImdb = 1;
   wanted = "eng";
@@ -175,6 +224,18 @@ int main(void) {
   find("{\"trailers\":[{\"source\":\"goneagonea1\"},{\"source\":\"gonecgonec1\"}]}", "tt1000009");
   run(3, 1);
   check("all of them: it says so", "unavailable");
+  wanted = "pob";
+  find(DIRECT(""), "tt1000020");
+  run(3, 1);
+  check("nothing found anywhere: the addon's English address", "http://a/en.mp4");
+  dead = "goneagonea1";
+  for (int i = 0; i < 2; i++) { /* (the second time it is known at once that the other one is gone) */
+    find(
+        "{\"trailers\":[{\"source\":\"goneagonea1\"}],\"trailerStreams\":[{\"url\":\"http://a/en.mp4\",\"lang\":\"en\"}]}",
+        "kitsu:2");
+    run(3, 1);
+    check("YouTube's is gone: the addon's English address", "http://a/en.mp4");
+  }
   printf(fails ? "FAILED: %d\n" : "all passed\n", fails);
   return fails != 0;
 }

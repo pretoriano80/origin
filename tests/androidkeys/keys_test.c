@@ -6,6 +6,7 @@
 #include <string.h>
 
 SDL_bool SDL_IsTextInputActive(void) { return SDL_FALSE; }
+int android_typed;
 #include "android_map_key.inc"
 
 int main(void) {
@@ -32,6 +33,11 @@ int main(void) {
   key.keysym.scancode = SDL_SCANCODE_UNKNOWN; /* (only the key code read) */
   key.keysym.sym = SDLK_AUDIONEXT;
   assert(plat_map_key(&key) == K_NEXT_EP);
+  /* a remote's Backspace goes back; once a real keyboard has typed, it deletes */
+  key.keysym.sym = SDLK_BACKSPACE;
+  assert(plat_map_key(&key) == K_BACK);
+  android_typed = 1;
+  assert(plat_map_key(&key) == K_ERASE);
   puts("androidkeys: ok");
   return 0;
 }

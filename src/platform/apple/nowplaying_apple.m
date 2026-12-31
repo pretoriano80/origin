@@ -13,6 +13,8 @@
 #include "screens/player.h"
 #include <SDL2/SDL.h>
 #include <math.h>
+#include <stdatomic.h>
+#include <stdio.h>
 #include <string.h>
 
 static int started;
@@ -42,6 +44,47 @@ static void audio_session(int on) {
 #endif
 }
 
+#if TARGET_OS_IPHONE
+static atomic_int filmOn; /* a film has the session (read on the system's threads) */
+/* worn or carried: the ones whose going away means that nobody is listening. A TV's cable that is switched is not */
+static int worn(AVAudioSessionRouteDescription *r) {
+  for (AVAudioSessionPortDescription *p in r.outputs)
+    if ([@[ AVAudioSessionPortHeadphones, AVAudioSessionPortBluetoothA2DP, AVAudioSessionPortBluetoothLE,
+            AVAudioSessionPortBluetoothHFP, AVAudioSessionPortUSBAudio, AVAudioSessionPortCarAudio ]
+            containsObject:p.portType])
+      return 1;
+  return 0;
+}
+static void cuts_watch(void) {
+  NSNotificationCenter *c = [NSNotificationCenter defaultCenter];
+  [c addObserverForName:AVAudioSessionRouteChangeNotification
+                 object:nil
+                  queue:nil
+             usingBlock:^(NSNotification *n) {
+               if ([n.userInfo[AVAudioSessionRouteChangeReasonKey] unsignedIntegerValue] ==
+                       AVAudioSessionRouteChangeReasonOldDeviceUnavailable &&
+                   worn(n.userInfo[AVAudioSessionRouteChangePreviousRouteKey]))
+                 npq_cut(NPQ_CUT_ROUTE);
+             }];
+  [c addObserverForName:AVAudioSessionInterruptionNotification
+                 object:nil
+                  queue:nil
+             usingBlock:^(NSNotification *n) {
+               if ([n.userInfo[AVAudioSessionInterruptionTypeKey] unsignedIntegerValue] ==
+                   AVAudioSessionInterruptionTypeBegan) {
+                 npq_cut(NPQ_CUT_BEGAN);
+                 return;
+               }
+               if (atomic_load(&filmOn)) /* (the system took it: no sound until it is asked for again) */
+                 [[AVAudioSession sharedInstance] setActive:YES error:nil];
+               npq_cut([n.userInfo[AVAudioSessionInterruptionOptionKey] unsignedIntegerValue] &
+                               AVAudioSessionInterruptionOptionShouldResume
+                           ? NPQ_CUT_RESUME
+                           : NPQ_CUT_ENDED);
+             }];
+}
+#endif
+
 void nowplaying_init(void) {
   if (started)
     return;
@@ -50,6 +93,7 @@ void nowplaying_init(void) {
   AVAudioSession *s = [AVAudioSession sharedInstance];
   /* (not active yet: music goes on until a film plays) */
   [s setCategory:AVAudioSessionCategoryPlayback mode:AVAudioSessionModeMoviePlayback options:0 error:nil];
+  cuts_watch();
 #endif
   MPRemoteCommandCenter *c = [MPRemoteCommandCenter sharedCommandCenter];
   [c.playCommand addTargetWithHandler:^MPRemoteCommandHandlerStatus(MPRemoteCommandEvent *e) {
@@ -103,14 +147,18 @@ static void seek_commands_enable(int on) {
 
 static void cast_command(int cmd, double pos) { player_cast(cmd, pos); }
 
-#if TARGET_OS_OSX
 /* the poster beside the title: fetched once per address by the system's own loader, on its thread; the tick takes it
    when it is in (artUrl names the one wanted: an answer for an earlier film is dropped) */
+#if TARGET_OS_OSX
+typedef NSImage ArtImage;
+#else
+typedef UIImage ArtImage;
+#endif
 static char artUrl[512];
-static NSImage *artIn;
+static ArtImage *artIn;
 static MPMediaItemArtwork *art;
 static int art_take(void) { /* 1: a new picture is in */
-  NSImage *img = nil;
+  ArtImage *img = nil;
   @synchronized([MPNowPlayingInfoCenter class]) {
     img = artIn;
     artIn = nil;
@@ -118,7 +166,7 @@ static int art_take(void) { /* 1: a new picture is in */
   if (!img)
     return 0;
   art = [[MPMediaItemArtwork alloc] initWithBoundsSize:img.size
-                                        requestHandler:^NSImage *(CGSize size) {
+                                        requestHandler:^ArtImage *(CGSize size) {
                                           return img;
                                         }];
   return 1;
@@ -138,7 +186,7 @@ static void art_want(const char *url) {
   [[[NSURLSession sharedSession]
         dataTaskWithURL:u
       completionHandler:^(NSData *data, NSURLResponse *resp, NSError *err) {
-        NSImage *img = data && !err ? [[NSImage alloc] initWithData:data] : nil;
+        ArtImage *img = data && !err ? [[ArtImage alloc] initWithData:data] : nil;
         if (!img)
           return;
         @synchronized([MPNowPlayingInfoCenter class]) {
@@ -147,12 +195,11 @@ static void art_want(const char *url) {
         }
       }] resume];
 }
-#endif
 
 void nowplaying_tick(int away) {
   if (!started)
     return;
-  static int lastState = -1, active, commandsOn, seekCmdsOn, stepsOn;
+  static int lastState = -1, active, shown, commandsOn, seekCmdsOn, stepsOn;
   static char lastTitle[160], lastSub[240];
   static double shownPos, shownDur, shownRate;
   static Uint32 shownAt;
@@ -188,18 +235,25 @@ void nowplaying_tick(int away) {
     state = player_cast_state(&pos, &dur, title, sizeof title);
     on = state >= 1 && state <= 3;
   }
+#if TARGET_OS_IPHONE
+  atomic_store(&filmOn, on);
+  int cut = npq_cut_take(allow, state);
+  if (cut) {
+    fprintf(stderr, "[player] the system's sound: %s\n", cut == 1 ? "taken away, paused" : "back, playing on");
+    cast_command(cut, 0);
+    state = player_cast_state(&pos, &dur, title, sizeof title);
+    on = state >= 1 && state <= 3;
+  }
+#endif
   Uint32 now = SDL_GetTicks();
   char sub[240], poster[512];
   player_media_info(sub, sizeof sub, poster, sizeof poster);
-  int newArt = 0;
-#if TARGET_OS_OSX
   if (on)
     art_want(poster);
-  newArt = art_take();
-#endif
+  int newArt = art_take();
   if (!on) {
     if (active) {
-      active = 0;
+      active = shown = 0;
       [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo = nil;
       [MPNowPlayingInfoCenter defaultCenter].playbackState = MPNowPlayingPlaybackStateStopped;
       audio_session(0);
@@ -207,11 +261,19 @@ void nowplaying_tick(int away) {
     lastState = state;
     return;
   }
+  if (away) { /* paused by leaving, and its commands are off: no card that cannot play it on; it is back with the app */
+    if (shown) {
+      shown = 0;
+      [MPNowPlayingInfoCenter defaultCenter].nowPlayingInfo = nil;
+      [MPNowPlayingInfoCenter defaultCenter].playbackState = MPNowPlayingPlaybackStateStopped;
+    }
+    return;
+  }
   /* a change is told at once; a film that plays only drifts from what the system extrapolates, so it is told again when
      a seek moved it, or now and then */
   double rate = state == 2 ? player_cast_rate() : 0; /* what the film plays at, a boost included */
   double expected = shownPos + (state == 2 && lastState == 2 ? (now - shownAt) / 1000.0 * shownRate : 0);
-  int changed = !active || state != lastState || strcmp(title, lastTitle) || strcmp(sub, lastSub) || newArt ||
+  int changed = !shown || state != lastState || strcmp(title, lastTitle) || strcmp(sub, lastSub) || newArt ||
                 fabs(dur - shownDur) > 1 || fabs(pos - expected) > 1.5 || fabs(rate - shownRate) > 0.01 ||
                 now - shownAt > 30000;
   lastState = state;
@@ -221,6 +283,7 @@ void nowplaying_tick(int away) {
     active = 1;
     audio_session(1);
   }
+  shown = 1;
   snprintf(lastTitle, sizeof lastTitle, "%s", title);
   snprintf(lastSub, sizeof lastSub, "%s", sub);
   shownPos = pos;
@@ -231,10 +294,8 @@ void nowplaying_tick(int away) {
   d[MPMediaItemPropertyTitle] = [NSString stringWithUTF8String:title[0] ? title : "Origin"] ?: @"Origin";
   if (sub[0])
     d[MPMediaItemPropertyArtist] = [NSString stringWithUTF8String:sub];
-#if TARGET_OS_OSX
   if (art)
     d[MPMediaItemPropertyArtwork] = art;
-#endif
   d[MPNowPlayingInfoPropertyMediaType] = @(MPNowPlayingInfoMediaTypeVideo);
   d[MPNowPlayingInfoPropertyElapsedPlaybackTime] = @(pos);
   d[MPNowPlayingInfoPropertyPlaybackRate] = @(rate);

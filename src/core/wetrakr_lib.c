@@ -944,7 +944,10 @@ int lib_history_apply_batch(const cJSON *updates) {
   for (int i = 0; i < n; i++) {
     HistoryApplyPrepared *p = &prepared[i];
     if (p->same) {
-      dated += history_dates_keep(p->state, p->dates); /* (no change to the title: its _mtime stays) */
+      if (history_dates_keep(p->state, p->dates)) { /* (no change to the title: its _mtime stays) */
+        lib_note_change(p->item);
+        dated++;
+      }
       free(p->flags);
       free(p->before);
       free(p->codes);
@@ -967,6 +970,8 @@ int lib_history_apply_batch(const cJSON *updates) {
       p->ownership_root = NULL;
     }
     if (!p->is_series) {
+      if ((js_num(p->state, "timesWatched", 0) > 0) != (p->movie_count > 0))
+        lib_note_mark(p->state, "film", p->movie_count > 0);
       cJSON_DeleteItemFromObjectCaseSensitive(p->state, "timesWatched");
       cJSON_AddNumberToObject(p->state, "timesWatched", p->movie_count);
       cJSON_DeleteItemFromObjectCaseSensitive(p->state, "watchedEpisodes");
@@ -988,13 +993,17 @@ int lib_history_apply_batch(const cJSON *updates) {
           code = s * 10000 + e;
           for (int k = 0; k < vn; k++)
             if (p->codes[k] == code) { has[k] = 1; if (on != 1) on = p->flags[k]; }
-          if (on == 0 && s > 0) cJSON_Delete(cJSON_DetachItemViaPointer(nv, mark));
+          if (on == 0 && s > 0) {
+            lib_note_mark(p->state, mark->valuestring, 0);
+            cJSON_Delete(cJSON_DetachItemViaPointer(nv, mark));
+          }
         }
         for (int k = 0; has && k < vn; k++) {
           if (!p->flags[k] || has[k] || p->codes[k] < 10000) continue; /* (specials have no mark there) */
           char key[24];
           snprintf(key, sizeof key, "%d:%d", p->codes[k] / 10000, p->codes[k] % 10000);
           cJSON_AddItemToArray(nv, cJSON_CreateString(key));
+          lib_note_mark(p->state, key, 1);
           for (int m = k + 1; m < vn; m++)
             if (p->codes[m] == p->codes[k]) has[m] = 1;
         }
@@ -1009,6 +1018,7 @@ int lib_history_apply_batch(const cJSON *updates) {
     char iso[40]; now_iso(iso, sizeof iso);
     cJSON_DeleteItemFromObjectCaseSensitive(p->item, "_mtime");
     cJSON_AddStringToObject(p->item, "_mtime", iso);
+    lib_note_change(p->item);
     history_push_note(p->item->string);
     free(p->flags);
     free(p->before);
@@ -1083,8 +1093,9 @@ int lib_history_apply_progress_batch(const cJSON *updates) {
     if (!newer) {
       /* the very place WeTrakr has, taken over by a build that did not send it on to Nuvio */
       if (nuvio && local_last[0] && !strcmp(last, local_last) && js_num(state, "timeOffset", 0) > 0 &&
-          !cJSON_GetObjectItemCaseSensitive(state, "nvPlaceAt") &&
-          cJSON_AddNumberToObject(state, "nvPlaceAt", ((double)time(NULL) + 1) * 1000)) {
+          !cJSON_GetObjectItemCaseSensitive(state, "nvPlayed") &&
+          cJSON_AddNumberToObject(state, "nvPlayed", lib_change_ms())) {
+        lib_note_change(item);
         store_touch_lazy();
         nv_push_soon();
       }
@@ -1116,10 +1127,10 @@ int lib_history_apply_progress_batch(const cJSON *updates) {
         !cJSON_AddNumberToObject(p->new_state, "duration", dur) ||
         !cJSON_AddStringToObject(p->new_state, "video_id", video_id) ||
         !cJSON_AddStringToObject(p->new_state, "lastWatched", last)) { ok = 0; break; }
-    if (nuvio) { /* it goes to Nuvio with the next sync, however old it is (nuvio_merge.c); up to
-                   the next second, or one applied in the second a sync began would count as sent */
-      cJSON_DeleteItemFromObjectCaseSensitive(p->new_state, "nvPlaceAt");
-      if (!cJSON_AddNumberToObject(p->new_state, "nvPlaceAt", ((double)time(NULL) + 1) * 1000)) { ok = 0; break; }
+    if (nuvio) { /* it goes to Nuvio with the next sync, however old it is (nuvio_merge.c) */
+      cJSON_DeleteItemFromObjectCaseSensitive(p->new_state, "nvPlaceAt"); /* (an older version's name for it) */
+      cJSON_DeleteItemFromObjectCaseSensitive(p->new_state, "nvPlayed");
+      if (!cJSON_AddNumberToObject(p->new_state, "nvPlayed", lib_change_ms())) { ok = 0; break; }
     }
     char iso[40]; now_iso(iso, sizeof iso);
     if (!cJSON_SetValuestring(p->new_mtime, iso)) { ok = 0; break; }
@@ -1190,6 +1201,7 @@ int lib_history_apply_progress_batch(const cJSON *updates) {
     }
     free(prepared); cJSON_Delete(changed); return -1;
   }
+  for (int i = 0; i < count; i++) lib_note_change(prepared[i].item);
   lib_state_changed();
   /* Mark dirty without blocking on eMMC: store_pump() writes asynchronously
    * after a short delay, on its writer thread. On failure, roll back the in-memory state so the remote row
@@ -1235,6 +1247,7 @@ int lib_history_set_tracking_status(const char *origin_id, const char *status) {
   const char *was = history_ownership_get_tracking_status(s);
   if (!strcmp(was ? was : "", status ? status : "")) return 1; /* (nothing to save or send) */
   history_ownership_set_tracking_status(s, status);
+  lib_note_change(lit); /* (or a sync under way would put back the copy it took) */
   lib_state_changed();
   if (!store_set_node("lib", store_node("lib"))) { /* (the writer thread saves it) */
     lib_state_changed();
@@ -1257,8 +1270,8 @@ const char *lib_history_get_tracking_status(const char *origin_id) {
 
 
 /* the time of a change made here: now, but after the title's last one. The account keeps the newest, so one dated ahead
-   of this clock would come back as it was (stremio.c, next_mtime; Nuvio's sync goes by this clock) */
-static void changed_now(cJSON *l) {
+   of this clock would come back as it was (stremio.c, next_mtime; Nuvio's sync goes by lib_note_saved's) */
+static void changed_now(cJSON *l, int saved) { /* saved: put in My List, or taken out of it */
   char now[WETRAKR_SYNC_STAMP_CAP];
   const cJSON *had = cJSON_GetObjectItemCaseSensitive(l, "_mtime");
   int64_t was = cJSON_IsNumber(had) ? (int64_t)had->valuedouble : 0;
@@ -1270,6 +1283,7 @@ static void changed_now(cJSON *l) {
   strftime(now, sizeof now, "%Y-%m-%dT%H:%M:%S.000Z", &tm);
   cJSON_DeleteItemFromObjectCaseSensitive(l, "_mtime");
   cJSON_AddStringToObject(l, "_mtime", now);
+  lib_note_saved(l, saved);
 }
 
 /* ---- Import from WeTrakr ----
@@ -1402,7 +1416,7 @@ static int walk_step(ImportWalk *w, int most, int save) {
     if (!wetrakr_sync_iso8601_to_ms(at, &ms) || ms < 31536000000ll) snprintf(at, sizeof at, "2000-01-01T00:00:00.000Z");
     cJSON_DeleteItemFromObjectCaseSensitive(l, "_ctime");
     cJSON_AddStringToObject(l, "_ctime", at);
-    changed_now(l);
+    changed_now(l, 1);
     mark_set(l, "removed", 0);
     cJSON_AddBoolToObject(l, "removed", 0);
     mark_set(l, "temp", 0);
@@ -1423,7 +1437,7 @@ static int undo_step(ImportWalk *w, int most) {
     if (!js_bool(l, IMPORTED, 0)) continue;
     mark_set(l, IMPORTED, 0);
     if (js_bool(l, "removed", 0)) continue;
-    changed_now(l);
+    changed_now(l, 0);
     mark_set(l, "removed", 1);
     mark_set(l, "temp", 1);
     mark_set(l, UNDONE, 1);
@@ -1781,7 +1795,7 @@ static int drop_apply(const IdSet *fresh, IdSet *found) {
         lib_cw_remove(id);
       continue;
     }
-    changed_now(l);
+    changed_now(l, 0);
     mark_set(l, "removed", 1);
     pending_set(l, 0);
     mark_set(l, IMPORTED, 0);
@@ -2394,7 +2408,7 @@ int lib_wetrakr_removed_apply(void) {
       SB_DEBUG_LOG("[wetrakr-tell] %.60s (%s), taken out of My List on the other account: %s\n", js_str(l, "name", "-"), id,
                    begun ? "begun here, stays" : "here too");
       if (begun) continue;
-      changed_now(l);
+      changed_now(l, 0);
       mark_set(l, "removed", 1);
       pending_set(l, 0);
       mark_set(l, IMPORTED, 0);

@@ -1,4 +1,5 @@
 /* Nuvio's Watch Together (party.h). */
+#include "core/utf8fit.h"
 #include "core/party.h"
 #include "core/realtime.h"
 #include "cJSON.h"
@@ -28,6 +29,7 @@
 #define HINT_RETRY_MS 5000
 #define USER_SEEK_MS 300
 #define STALLED_MS 3000
+#define HOST_AWAY_MS 5000
 #define MAX_IGNORED 8
 #define MAX_ANNOUNCE 4
 
@@ -100,6 +102,8 @@ struct Party {
   long long lastSeq;
   char lastSeqMember[PARTY_ID];
   long long lastSeek, lastCorrection, bufferingSince, mismatchSince, seekLead;
+  long long hostGoneAt; /* since when the host of a host-only room is not on the channel (0: it is) */
+  int alone, awayTold; /* this device goes on by itself while the host is away; the viewer was told it can */
   long long userSeekAt, userSeek; /* a seek made by hand here, told to the others at userSeekAt (0: none) */
   long long reportedBehind;
   int reportedStatus;
@@ -169,7 +173,7 @@ static void emit_simple(Party *p, int ev, const char *name) {
   memset(&e, 0, sizeof e);
   e.ev = ev;
   if (name)
-    snprintf(e.name, sizeof e.name, "%s", name);
+    utf8_fit(e.name, sizeof e.name, name);
   emit(p, &e);
 }
 static const PartyMember *member_of(const Party *p, const char *id) {
@@ -626,7 +630,7 @@ static void notice(Party *p, const PartyPlayback *prev, const PartyPlayback *nex
   PartyEvent e;
   memset(&e, 0, sizeof e);
   e.ev = PE_NOTICE;
-  snprintf(e.name, sizeof e.name, "%s", m->name);
+  utf8_fit(e.name, sizeof e.name, m->name);
   e.action = action;
   e.positionMs = next->positionMs;
   e.rate = next->rate;
@@ -653,6 +657,11 @@ static void accept(Party *p, const PartyPlayback *c) {
   p->hasPb = 1;
   if (!strcmp(c->memberId, p->self))
     return;
+  if (p->hostOnly) { /* (it is the host's: there after all) */
+    p->hostGoneAt = 0;
+    if (p->alone)
+      p->alone = p->haveSeq = 0;
+  }
   if (hadPrev)
     notice(p, &prev, c);
 }
@@ -777,6 +786,7 @@ static void start_session(Party *p, const PartySnapshot *s, long long sentAt) {
   p->waitStartedAt = p->resumedAt = 0;
   p->behind = p->wasBehind = p->wasRendered = p->publishedInitial = p->measureSeekLead = p->nudging = 0;
   p->haveSeq = 0;
+  p->hostGoneAt = p->alone = p->awayTold = 0;
   p->lastSeek = p->lastCorrection = p->bufferingSince = p->mismatchSince = p->seekLead = p->userSeekAt = 0;
   p->haveReported = 0;
   p->prevKey[0] = 0;
@@ -1021,6 +1031,8 @@ int party_user_seek(Party *p, double targetMs) {
   p->env.local(p->env.ud, &L);
   if (!L.open || strcmp(L.key, p->mediaKey))
     return PS_GO; /* (not the party's film) */
+  if (p->alone)
+    return PS_GO;
   long long target = (long long)targetMs, now = mono(p);
   if (can_control(p)) {
     p->userSeek = target;
@@ -1036,6 +1048,22 @@ int party_user_seek(Party *p, double targetMs) {
   p->lastSeek = now;
   return PS_GO;
 }
+/* In a host-only room only the host can resume the film, so when its device is lost while the film is paused, or waits,
+   the others would sit before it for as long as the party lasts. Then Play goes on here alone: the party's state stays
+   the host's, nobody else is moved, and it counts again as soon as the host is back. Nothing a guest does or sends
+   makes this true: the channel itself says who is on it, and with this device off the channel it says nothing */
+static int host_here(Party *p) {
+  return can_control(p) || (p->connected && presence_of(p, p->host));
+}
+static int host_away(Party *p, long long now) {
+  if (!p->connected || host_here(p) || p->nPresence == PARTY_MAX_MEMBERS /* (it may not have fitted in) */) {
+    p->hostGoneAt = 0;
+    return 0;
+  }
+  if (!p->hostGoneAt)
+    p->hostGoneAt = now;
+  return now - p->hostGoneAt >= HOST_AWAY_MS;
+}
 static void sync_tick(Party *p, long long now) {
   PartyLocal L;
   memset(&L, 0, sizeof L);
@@ -1043,13 +1071,14 @@ static void sync_tick(Party *p, long long now) {
   if (p->env.local)
     p->env.local(p->env.ud, &L);
   const char *key = L.open ? L.key : "";
-  int host = is_host(p), control = can_control(p);
+  int host = is_host(p), control = can_control(p), away = host_away(p, now);
 
   if (strcmp(key, p->prevKey)) {
     char prev[PARTY_KEY];
     snprintf(prev, sizeof prev, "%s", p->prevKey);
     snprintf(p->prevKey, sizeof p->prevKey, "%s", key);
     set_behind(p, 0);
+    p->alone = 0;
     if (prev[0] && key[0] && !strcmp(p->mediaKey, prev))
       party_media_changed(p); /* the host moved on (the next episode, another source): the others follow */
   }
@@ -1102,6 +1131,25 @@ static void sync_tick(Party *p, long long now) {
   p->publishedInitial = 1;
   if (!L.rendered)
     return;
+  if (p->alone) {
+    if (!host_here(p)) { /* (also with no network here: it plays on) */
+      clear_nudge(p);
+      return;
+    }
+    p->alone = 0;
+    if (host) /* the server made this device the host meanwhile: the party goes on from here */
+      publish(p, !L.playing, posMs, L.speed, 0);
+    else {
+      p->haveSeq = 0;
+      emit_simple(p, PE_CAUGHT_UP, NULL);
+    }
+  }
+  if (!away)
+    p->awayTold = 0;
+  else if (p->hasPb && p->pb.paused && !L.playing && !p->behind && !p->awayTold) {
+    p->awayTold = 1;
+    emit_simple(p, PE_HOST_AWAY, NULL);
+  }
   if (p->behind && control)
     set_behind(p, 0);
   if (p->behind) {
@@ -1159,6 +1207,8 @@ static void sync_tick(Party *p, long long now) {
       p->mismatchSince = 0;
       if (control)
         publish(p, !L.playing, posMs, pb->rate, 0);
+      else if (L.playing && away)
+        p->alone = 1;
       else if (L.playing)
         p->env.set_paused(p->env.ud, pb->paused);
       else

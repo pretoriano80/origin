@@ -324,7 +324,7 @@ static void iptv_page(Buf *b) {
       "\"><p></p><input id=\"x\" dir=\"ltr\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" placeholder=\"");
   hx(b, pt("Username"));
   b_s(b,
-      "\"><p></p><input id=\"w\" dir=\"ltr\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" placeholder=\"");
+      "\"><p></p><input id=\"pw\" dir=\"ltr\" autocomplete=\"off\" autocapitalize=\"off\" spellcheck=\"false\" placeholder=\"");
   hx(b, pt("Password"));
   b_s(b, "\"><button id=\"c\">");
   hx(b, pt("Add the login"));
@@ -342,7 +342,7 @@ static void iptv_page(Buf *b) {
   b_s(b,
       ";};x.send(t);}"
       "document.getElementById(\"b\").onclick=function(){send(\"m3u\\n\"+v(\"n\")+\"\\n\"+v(\"u\"));};"
-      "document.getElementById(\"c\").onclick=function(){send(\"xtream\\n\"+v(\"n\")+\"\\n\"+v(\"h\")+\"\\n\"+v(\"x\")+\"\\n\"+document.getElementById(\"w\").value);};"
+      "document.getElementById(\"c\").onclick=function(){send(\"xtream\\n\"+v(\"n\")+\"\\n\"+v(\"h\")+\"\\n\"+v(\"x\")+\"\\n\"+document.getElementById(\"pw\").value);};"
       "</script></body></html>");
 }
 static void trakt_page(Buf *b) {

@@ -63,6 +63,25 @@ static void synthetic(void) {
   CHECK(recs_seed_weight(1, 0.1, 0, 1, 4) > fresh, "a series 4 episodes in counts more than a film");
   CHECK(recs_tried(0.1, 0, 0) && !recs_tried(0.3, 0, 0) && !recs_tried(0, 1, 0) && !recs_tried(0.1, 0, 1),
         "a film left early was only tried; one marked watched, or a series, was not");
+  { /* a library of 1000 with the newest last: the strongest are kept, wherever they are */
+    double w[RECS_MAX_SEEDS], sum = 0, want = 0;
+    int n = 0;
+    for (int i = 0; i < 1000; i++) {
+      double nw = recs_seed_weight(1000 - i, 1, 0, 0, 0);
+      int at = recs_seed_slot(w, n, nw);
+      if (at < 0)
+        continue;
+      if (at == n)
+        n++;
+      w[at] = nw;
+    }
+    for (int i = 0; i < n; i++)
+      sum += w[i];
+    for (int i = 1; i <= RECS_MAX_SEEDS; i++)
+      want += recs_seed_weight(i, 1, 0, 0, 0);
+    CHECK(n == RECS_MAX_SEEDS && sum > want - 1e-9 && sum < want + 1e-9, "the newest of a big library are the seeds");
+    CHECK(recs_seed_slot(w, n, 0.0001) == -1, "a weaker one takes nobody's place");
+  }
   CHECK(recs_key(5, 'm') != recs_key(5, 't'), "movie and tv ids kept apart");
   CHECK(recs_days("1970-01-02") == 1 && recs_days("2026-11-08") > 20000, "date to days");
 
@@ -2070,6 +2089,30 @@ static void t_picks(void) {
   }
 }
 
+static void t_pauses(void) {
+  cJSON *l = cJSON_CreateArray();
+  CHECK(!recs_pause_note(l, 0, "2026-12-01T10:00:00.000Z") && !recs_pause_in(l, "2026-12-01T10:00:00.000Z"),
+        "pause: never on, nothing left out");
+  CHECK(recs_pause_note(l, 1, "2026-12-01T10:00:00.000Z") && !recs_pause_note(l, 1, "2026-12-01T11:00:00.000Z"),
+        "pause: noted once");
+  CHECK(!recs_pause_in(l, "2026-12-01T09:59:59.000Z") && recs_pause_in(l, "2026-12-01T10:00:00.000Z") &&
+            recs_pause_in(l, "2026-12-09T10:00:00Z"),
+        "pause: what is watched from then on is left out");
+  CHECK(recs_pause_note(l, 0, "2026-12-02T10:00:00.000Z") && !recs_pause_note(l, 0, "2026-12-02T11:00:00.000Z"),
+        "pause: its end noted once");
+  CHECK(recs_pause_in(l, "2026-12-01T20:00:00.000Z") && !recs_pause_in(l, "2026-12-02T10:00:01.000Z") &&
+            !recs_pause_in(l, "2026-12-01") && !recs_pause_in(l, "") &&
+            !recs_pause_in(NULL, "2026-12-01T20:00:00.000Z"),
+        "pause: its titles stay out, later ones count again");
+  for (int i = 0; i < RECS_PAUSES + 5; i++) {
+    recs_pause_note(l, 1, "2026-12-03T10:00:00.000Z");
+    recs_pause_note(l, 0, "2026-12-03T10:00:01.000Z");
+  }
+  CHECK(cJSON_GetArraySize(l) == RECS_PAUSES && !recs_pause_in(l, "2026-12-01T20:00:00.000Z"),
+        "pause: only the newest are kept");
+  cJSON_Delete(l);
+}
+
 int main(int argc, char **argv) {
   if (argc > 2 && !strcmp(argv[1], "--real"))
     return real(argv[2]);
@@ -2078,6 +2121,7 @@ int main(int argc, char **argv) {
   synthetic();
   home_synthetic();
   t_picks();
+  t_pauses();
   printf("\n%s (%d failed)\n", fails ? "FAILED" : "all passed", fails);
   return fails ? 1 : 0;
 }

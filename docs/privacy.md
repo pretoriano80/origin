@@ -86,7 +86,7 @@ parts say so.
 - **Downloads on a phone or tablet**: when you save a film or an episode, or a whole season, Origin asks your addons for
   the stream links of what you chose, again when a link has run out, and gets the files from the servers those links
   name, also while the app is not in front. The files stay on your device until you delete them.
-- **Seek previews** are off by default. When enabled on Android, webOS or Windows, Origin reads the film's index from the
+- **Seek previews** are off by default. When enabled, Origin reads the film's index from the
   current stream provider a few seconds after playback starts, and moving along the seek bar can request extra byte
   ranges from it. Origin decodes a nearby frame locally and keeps the thumbnail in memory while seeking. It sends
   nothing to a thumbnail service.
@@ -95,7 +95,8 @@ parts say so.
   switch decides only whether Origin skips; the lookup happens either way.
 - **P2P streams.** Like any BitTorrent app, Origin finds peers through trackers (the addon's own and a list of public
   ones), the DHT and other devices on your local network. Peers and trackers see your IP address and what is being
-  downloaded, and Origin uploads pieces to other peers while it plays. If you set Settings > Keys > Streaming server,
+  downloaded, and Origin uploads pieces to other peers while it plays (little on a phone's mobile data). If you set
+  Settings > Keys > Streaming server,
   Origin asks that Stremio server on your local network for the video instead, over plain HTTP. The request holds the
   torrent's hash, the file's number and any trackers the addon gave.
 - **Usenet (NZB) streams.** When you play an NZB source from an addon, Origin downloads the NZB file from the address
@@ -150,16 +151,18 @@ parts say so.
 - **On a USB drive**, only if you choose it: the Debrid/TorBox cache keeps parts of the films you streamed, and "Save the
   settings on USB" writes your choices in Settings, without sign-ins, keys, addresses, PINs, addons or the library. Neither
   is encrypted, so anyone with the drive can read them.
-- **The app's icon on an Android phone or tablet**: holding it lists Search, My List and Continue Watching. The list is
-  given to the phone's launcher, another app, which keeps it and shows it without Origin. It names no title unless you
-  turn on Settings > Appearance > "Name the title on the app's icon" (off by default): then the launcher gets the name
-  and the id of the first title in your Continue Watching. Even then none is named when the account has several profiles
+- **The app's icon on a phone or tablet**: holding it lists Search, My List and Continue Watching. The list is given to
+  the system (on Android the launcher, another app), which keeps it and shows it without Origin. It names no title unless
+  you turn on Settings > Appearance > "Name the title on the app's icon" (off by default): then it gets the name and the
+  id of the first title in your Continue Watching. Even then none is named when the account has several profiles
   or a PIN, in Kids mode, or signed out. Turning it off or signing out replaces it, also on an entry you put on the home
   screen.
 - **Live TV playlists**: only if you add your own M3U link or Xtream Codes login in Settings > Keys. Origin then asks
   the server in that link, and only that server, for the playlist: when you add it, again about every 12 hours while
   Live TV is on and nothing is playing, and when you choose "Refresh playlists now". For an Xtream login Origin builds
-  the playlist link from the server, username and password you typed (`/get.php?username=...&password=...`). The
+  the playlist link from the server, username and password you typed (`/get.php?username=...&password=...`); when the
+  server gives no playlist there, it asks the same server for its list of channels (`/player_api.php`, with the same
+  username and password). The
   server sees your IP address and Origin's User-Agent, and then every channel you play, which comes straight from the
   address the playlist gives for it, as with any stream. A channel's logo is loaded from the address the playlist
   names, which can be another server; it sees your IP address too. The playlist goes nowhere else: not to the developer,

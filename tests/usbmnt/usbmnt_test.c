@@ -40,6 +40,20 @@ int main(void) {
   t("proc /proc proc rw 0 0", UM_NOT_USB, NULL, NULL);
   t("garbage", UM_BAD, NULL, NULL);
   t("", UM_BAD, NULL, NULL);
+  /* two drives: the one the cache is on stays, one that is switched on goes before one that is not, then the room */
+  struct {
+    int want;
+    long mb;
+    int bestWant;
+    long bestMb;
+    int better;
+  } B[] = { { 0, 200, 0, 100, 1 }, { 0, 100, 0, 200, 0 }, { 0, 100, 0, 100, 0 }, { 0, 900, 1, 100, 0 },
+            { 1, 100, 0, 900, 1 }, { 1, 900, 2, 100, 0 }, { 2, 100, 1, 900, 1 }, { 1, 200, 1, 100, 1 } };
+  for (size_t i = 0; i < sizeof B / sizeof *B; i++)
+    if (usb_better(B[i].want, B[i].mb, B[i].bestWant, B[i].bestMb) != B[i].better) {
+      printf("two drives, case %d: FAILED\n", (int)i);
+      fails++;
+    }
   if (fails)
     printf("%d FAILED\n", fails);
   else

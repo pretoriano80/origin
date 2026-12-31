@@ -27,11 +27,13 @@ static struct {
   ConfirmCb cb;
   void *ud;
 } C;
+static Screen *under; /* the sheet the question was asked over: it has the keys again afterwards */
 static SGlass glass;
 #define CW 1040.0f
-#define CH0 380.0f /* the question card's height */
+#define CH0 380.0f /* the question card's height (taller only for a text that would reach the answers) */
 #define PAD 56.0f
 #define INFO_LINES 12 /* a page: text_draw_wrapped's most */
+#define ASK_LINES 8
 static void info_free(void) {
   free(C.full);
   C.full = NULL;
@@ -67,7 +69,8 @@ static void page_cut(const char *full, size_t from, char *out, size_t *to) {
 }
 static void detach(void) {
   info_free();
-  app_overlay = NULL;
+  app_overlay = under;
+  under = NULL;
 }
 static void page_set(int p) {
   if (p + 1 == C.pages && C.pages == C.cap) {
@@ -166,7 +169,7 @@ static void draw(void) {
   gfx_ring(x, y, CW, CH, 32, 1, WHITE_A(22));
   text_draw(C.title, tx, ty, 40, 700, WHITE_A(255), -0.5f, tw, al);
   ty += text_line_height(40) + 18;
-  text_draw_wrapped(C.info ? C.page : C.body, tx, ty, tw, C.info ? INFO_LINES : 5, 28, 400, WHITE_A(215), 0, al,
+  text_draw_wrapped(C.info ? C.page : C.body, tx, ty, tw, C.info ? INFO_LINES : ASK_LINES, 28, 400, WHITE_A(215), 0, al,
                     28 * 1.42f);
   float hy = y + CH - P + 6;
   if (C.info) { /* Back closes (OK too); with several pages, the page number says which one and Down turns it */
@@ -235,15 +238,20 @@ static void show(int info, const char *title, const char *body, const char *yes,
   C.open = 1;
   if (info) { /* as tall as its first page (the fullest) */
     int lines = text_wrap_count(C.page, CW - 2 * PAD, INFO_LINES, 28, 400, 0);
-    C.ch = 2 * PAD + text_line_height(40) + 18 + lines * 28 * 1.42f + 12;
+    C.ch = 2 * PAD + text_line_height(40) + 18 + lines * fmaxf(28 * 1.42f, text_line_height(28)) + 12;
     if (C.ch > SB_H - 100)
       C.ch = SB_H - 100;
     glass.ok = 0; /* a solid card: the bake would rebuild its targets for the new height before the card shows */
   } else {
     snprintf(C.body, sizeof C.body, "%s", body);
+    float lh = fmaxf(28 * 1.42f, text_line_height(28)); /* (a larger Text size: as text_draw_wrapped spaces them) */
+    C.ch = fmaxf(CH0, 2 * PAD + text_line_height(40) + 18 +
+                          text_wrap_count(C.body, CW - 2 * PAD, ASK_LINES, 28, 400, 0) * lh + 40);
     if (!form_touch())
       sglass_bake(&glass, SB_W / 2 - CW / 2, SB_H / 2 - C.ch / 2, CW, C.ch);
   }
+  if (app_overlay != &confirmCard)
+    under = app_overlay;
   app_overlay = &confirmCard;
 }
 void confirm_show(const char *title, const char *body, const char *yes, const char *no, ConfirmCb cb, void *ud) {

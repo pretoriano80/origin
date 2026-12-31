@@ -36,10 +36,27 @@ int trailerloc_code(const char *pref, int audioOn, const char *audio, const char
     snprintf(region, 3, "PT"); /* (Portuguese with no region, "por" or the app's "pt": Portugal's, not Brazil's) */
   return 1;
 }
-int trailerloc_pick(const cJSON *results, const char *two, const char *region, char key[20], char name[64]) {
+/* v into the list, best first; one as good as another stays behind it. The count */
+static int put(TrailerLoc *out, int n, int max, const char *key, const char *name, int score) {
+  for (int i = 0; i < n; i++)
+    if (!strcmp(out[i].key, key))
+      return n; /* (metadata lists the same one under both names) */
+  int at = n;
+  while (at > 0 && score > out[at - 1].score)
+    at--;
+  if (at >= max)
+    return n;
+  if (n == max)
+    n--;
+  memmove(out + at + 1, out + at, sizeof *out * (size_t)(n - at));
+  snprintf(out[at].key, sizeof out[at].key, "%s", key);
+  snprintf(out[at].name, sizeof out[at].name, "%s", name);
+  out[at].score = score;
+  return n + 1;
+}
+int trailerloc_pick(const cJSON *results, const char *two, const char *region, TrailerLoc *out, int max) {
   const cJSON *v;
-  int best = 0;
-  key[0] = name[0] = 0;
+  int n = 0;
   if (!cJSON_IsArray(results) || !two || !*two)
     return 0;
   cJSON_ArrayForEach(v, results) {
@@ -55,40 +72,55 @@ int trailerloc_pick(const cJSON *results, const char *two, const char *region, c
       sc += 20;
     if (region && *region && !strcasecmp(js_str(v, "iso_3166_1", ""), region))
       sc += 30; /* (before "official": the other country's official trailer speaks another Portuguese or Spanish) */
-    if (sc > best) { /* a tie keeps the first: TMDB lists the newest first */
-      best = sc;
-      snprintf(key, 20, "%s", id);
-      snprintf(name, 64, "%s", js_str(v, "name", ""));
-    }
+    n = put(out, n, max, id, js_str(v, "name", ""), sc); /* a tie keeps the first: TMDB lists the newest first */
   }
-  return best > 0;
+  return n;
 }
-int trailerloc_own(const cJSON *meta, const char *two, const char *region, char key[20], char name[64]) {
+/* an addon's language tag against the wanted language: 2 that region's too, 1 the language, 0 another one or none */
+static int tag_fits(const char *lang, const char *two, const char *region) {
+  char r[3] = "";
+  if (strncasecmp(lang, two, 2) || (lang[2] && lang[2] != '-' && lang[2] != '_'))
+    return 0;
+  tag_region(lang, r);
+  return region && *region && !strcmp(r, region) ? 2 : 1;
+}
+static int is_trailer(const cJSON *v) { /* (not a clip or a featurette, as in TMDB's list) */
+  const char *ty = js_str(v, "type", "");
+  return !*ty || !strcasecmp(ty, "Trailer") || !strcasecmp(ty, "Teaser");
+}
+int trailerloc_own(const cJSON *meta, const char *two, const char *region, TrailerLoc *out, int max) {
   static const char *const LISTS[] = { "trailers", "trailerStreams" };
-  int best = 0;
-  key[0] = name[0] = 0;
+  int n = 0;
   if (!two || !*two)
     return 0;
   for (int i = 0; i < 2; i++) {
     const cJSON *v;
     cJSON_ArrayForEach(v, js_arr(meta, LISTS[i])) {
-      const char *lang = js_str(v, "lang", ""), *id = js_str(v, "ytId", js_str(v, "source", ""));
-      char r[3] = "";
-      if (strncasecmp(lang, two, 2) || (lang[2] && lang[2] != '-' && lang[2] != '_') || !valid_yt(id))
-        continue;
-      const char *ty = js_str(v, "type", "");
-      if (*ty && strcasecmp(ty, "Trailer") && strcasecmp(ty, "Teaser"))
-        continue; /* (a clip or a featurette, as in TMDB's list) */
-      tag_region(lang, r);
-      int sc = region && *region && !strcmp(r, region) ? 2 : 1;
-      if (sc > best) {
-        best = sc;
-        snprintf(key, 20, "%s", id);
-        snprintf(name, 64, "%s", js_str(v, "name", js_str(v, "title", "")));
-      }
+      const char *id = js_str(v, "ytId", js_str(v, "source", ""));
+      int sc = tag_fits(js_str(v, "lang", ""), two, region);
+      if (sc && valid_yt(id) && is_trailer(v))
+        n = put(out, n, max, id, js_str(v, "name", js_str(v, "title", "")), sc);
     }
   }
-  return best > 0;
+  return n;
+}
+const cJSON *trailerloc_direct(const cJSON *meta, const char *two, const char *region, int hls, int *fits) {
+  const cJSON *v, *got = NULL;
+  int best = 0;
+  cJSON_ArrayForEach(v, js_arr(meta, "trailerStreams")) {
+    const char *u = js_str(v, "url", ""), *lang = js_str(v, "lang", "");
+    if ((strncmp(u, "http://", 7) && strncmp(u, "https://", 8)) || (!hls && strstr(u, ".m3u8")))
+      continue;
+    int in = *two ? tag_fits(lang, two, region) : 0, sc = in ? 2 + in : *lang ? 1 : 2;
+    if (!*two && tag_fits(lang, "en", ""))
+      sc = 2; /* (no language asked for: English, which a trailer is when nothing says so) */
+    if (sc > best) {
+      best = sc;
+      got = v;
+      *fits = in ? TRAILERLOC_IN : sc == 2 ? TRAILERLOC_UNSAID : TRAILERLOC_OTHER;
+    }
+  }
+  return got;
 }
 void trailerloc_videos_path(const char *kind, int id, const char *lang, const char *region, char *out, size_t cap) {
   char in[12] = "";

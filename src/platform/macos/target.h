@@ -9,7 +9,12 @@
 #define SB_PKG_KIND "_macos-arm64.dmg"
 #endif
 #define SB_DL_SUFFIX ".dylib"
+#define SB_MPV 1 /* films play with mpv (core/video.h: video_has_end) */
+#define SB_LIB_DIR "../Frameworks/" /* the app's own libraries (core/seekpreview.c) */
+#define SB_SEEK_PREVIEW 1 /* a picture of the film over the seek bar (core/seekpreview.h) */
 #define SB_AUDIO_DELAY 1 /* the player's Audio list moves the sound earlier or later (mpv) */
+#define SB_CUT_OFF 1 /* video_cut_off (core/video.h) */
+#define SB_TEXT_LOOK 1 /* video_text_look (core/video.h): the subtitles mpv draws take the viewer's style */
 #define SB_HAS_USB 0
 #define SB_NOWPLAYING 1 /* Now Playing and the system media commands (platform/apple/nowplaying.h) */
 #define SB_DISCORD 1 /* what plays, as a Discord status when switched on (core/discord.h) */
@@ -59,4 +64,5 @@
 #define SB_FONTS_EXACT 1
 #define SB_SYSTEM_REDUCE_MOTION 1 /* plat_reduce_motion: the system's own "reduce motion" is the default of Appearance > Reduce motion */
 #define SB_SCREEN_READER 1 /* plat_screen_reader, plat_announce: the focused item is read out (core/a11y.c) */
+#define SB_HAS_VOICES 1 /* Settings > Audio > Clearer voices: this player folds surround down to stereo itself */
 #endif

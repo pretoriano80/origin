@@ -5,6 +5,7 @@
 #define SB_TARGET_H
 #define SB_APPLE_MEM_WARNING 1
 #define SB_STATE_MIRROR 1 /* the sign-in and settings are also kept in the app's preferences: Caches can be emptied */
+#define SB_MATCH_RATE 1 /* the TV can follow the film's frame rate (displayrate.m) */
 #define SB_SEARCH_IME 1
 #define SB_NATIVE_KEYBOARD 1 /* the system keyboard types every field, not the drawn one */
 #define SB_UIKIT_KEYBOARD 1 /* ... through SDL's UITextField, given each field's text and kind (keyboard_uikit.m) */
@@ -12,7 +13,12 @@
 #define SB_NO_SIGALTSTACK 1 /* tvOS has no sigaltstack: no spare stack for a crash report (main.c) */
 #define SB_PKG_KIND "_tvos.ipa"
 #define SB_DL_SUFFIX ".dylib"
+#define SB_MPV 1 /* films play with mpv (core/video.h: video_has_end) */
+#define SB_LIB_DIR "Frameworks/" /* the app's own libraries (core/seekpreview.c) */
+#define SB_SEEK_PREVIEW 1 /* a picture of the film over the seek bar (core/seekpreview.h) */
 #define SB_AUDIO_DELAY 1 /* the player's Audio list moves the sound earlier or later (mpv) */
+#define SB_CUT_OFF 1 /* video_cut_off (core/video.h) */
+#define SB_TEXT_LOOK 1 /* video_text_look (core/video.h): the subtitles mpv draws take the viewer's style */
 #define SB_HAS_USB 0
 #define SB_HAS_CAST 0
 #define SB_HAS_DTS 0 /* mpv decodes DTS and TrueHD itself */
@@ -47,4 +53,5 @@
 #define SB_GAMEPAD_SYSTEM_KEYS 1 /* ... its D-pad, A, B and Start already arrive as the remote's keys */
 #define SB_SYSTEM_REDUCE_MOTION 1 /* plat_reduce_motion: the system's own "reduce motion" is the default of Appearance > Reduce motion */
 #define SB_SCREEN_READER 1 /* plat_screen_reader, plat_announce: the focused item is read out (core/a11y.c) */
+#define SB_HAS_VOICES 1 /* Settings > Audio > Clearer voices: this player folds surround down to stereo itself */
 #endif

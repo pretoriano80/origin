@@ -5,7 +5,8 @@ from fixed bytes: a video file, the same video stored in RAR 4 volumes and in ob
 missing, one compressed, one with a second archive beside the film's, and one of 60 volumes. The videos are written to
 FIXTURES/<name>.bin, for the test to compare what it reads. The HTTP side also takes orders: /ctl?down=1 (every
 connection is cut and new ones refused; 0: back), /ctl?max=N (more connections than N are refused, as "481 too many
-connections"), /ctl?reset=1, and /asked (the Message-IDs whose bodies were sent since the reset, in order)."""
+connections"), /ctl?hang=1 (the first NNTP server goes silent; a second one, at HTTP_PORT + 1, does not), /ctl?hangnzb=1
+(no NZB is answered), /ctl?reset=1, and /asked (the Message-IDs whose bodies were sent since the reset, in order)."""
 import http.server
 import os
 import random
@@ -13,12 +14,13 @@ import socket
 import socketserver
 import sys
 import threading
+import time
 import zlib
 
 NNTP_PORT, HTTP_PORT, FIX = int(sys.argv[1]), int(sys.argv[2]), sys.argv[3]
 USER, PASSWORD = "viewer", "s3cretpw"
 PART = 4000  # decoded bytes per post: small, so reads cross many parts
-ctl = {"down": 0, "max": 1000}
+ctl = {"down": 0, "max": 1000, "hang": 0, "hangnzb": 0}
 live = set()  # the NNTP connections open now
 asked = []
 articles = {}  # Message-ID -> the body as sent (yEnc, CRLF lines, not yet dot-stuffed)
@@ -178,6 +180,11 @@ def make():
     open(os.path.join(FIX, "many.bin"), "wb").write(many)
     m4 = rar4_volumes("Movie.2024.mkv", many, 60)
     nzb("many", [post("many", "Movie.2024.part%02d.rar" % (v + 1), m4[v], PART=700000) for v in range(59, -1, -1)])
+    gaps = video(9, 100000)
+    open(os.path.join(FIX, "gaps.bin"), "wb").write(gaps)
+    nzb("hole", [post("h1", "Movie.2024.mkv", gaps, drop=(45,), PART=1000)])
+    nzb("holes", [post("h2", "Movie.2024.mkv", gaps, drop=(41, 43, 45, 47), PART=1000)])
+    nzb("cut", [post("h3", "Movie.2024.mkv", gaps, drop=range(400, 409), PART=100)])
     tiny = video(5, 9000)
     open(os.path.join(FIX, "tiny.bin"), "wb").write(tiny)
     nzb("match", [post("x", "Other.Film.mp4", video(6, 30000)), post("x", "Wanted.Film.mkv", tiny)])
@@ -206,6 +213,8 @@ class Nntp(socketserver.StreamRequestHandler):
                 return
             parts = line.decode("latin-1").strip().split(" ")
             verb = parts[0].upper()
+            while ctl["hang"] and self.server.server_address[1] == NNTP_PORT:
+                time.sleep(0.05)
             if verb == "QUIT":
                 w.write(b"205 bye\r\n")
                 return
@@ -244,6 +253,8 @@ class Http(http.server.BaseHTTPRequestHandler):
         pass
 
     def do_GET(self):
+        while ctl["hangnzb"] and self.path.endswith(".nzb"):
+            time.sleep(0.05)
         body = nzbs.get(self.path)
         if self.path.startswith("/ctl?"):
             k, v = self.path[5:].split("=")
@@ -274,4 +285,6 @@ class TS(socketserver.ThreadingMixIn, socketserver.TCPServer):
 make()
 n = TS(("127.0.0.1", NNTP_PORT), Nntp)
 threading.Thread(target=n.serve_forever, daemon=True).start()
+n2 = TS(("127.0.0.1", HTTP_PORT + 1), Nntp)
+threading.Thread(target=n2.serve_forever, daemon=True).start()
 TS(("127.0.0.1", HTTP_PORT), Http).serve_forever()

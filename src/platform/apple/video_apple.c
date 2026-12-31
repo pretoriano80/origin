@@ -1,5 +1,5 @@
 /* macOS, iOS and tvOS: libmpv draws each new video frame into a texture through its render API, on the drawing thread,
-   in the app's own GL context (VideoToolbox decoding, its pictures handed to GL without copies). At the end of every
+   in the app's own GL context (VideoToolbox decoding: hwdec below). At the end of every
    frame the texture goes under what the app drew (video_frame_under, called by gfx_end): the video shows where the UI
    is transparent, as on the TVs' video plane, Android's SurfaceView and Windows' composition layer, and the holes a
    card cuts for its trailer show it too. Its options follow the Windows player (video_win.c) where they apply.
@@ -8,8 +8,11 @@
    Every call into mpv here is asynchronous except the drawing; what mpv knows arrives as events and observed
    properties, read once a frame in video_pump. */
 #include "core/video.h"
+#include "core/cutoff.h"
 #include "core/debuglog.h"
 #include "core/logurl.h"
+#include "core/store.h"
+#include "core/refill.h"
 #include "ui/gfx.h"
 #include "platform/plat.h"
 #include "platform/mem.h"
@@ -17,6 +20,9 @@
 #include <mpv/render_gl.h>
 #include <SDL2/SDL.h>
 #include <TargetConditionals.h>
+#if TARGET_OS_OSX
+#include "platform/fields.h"
+#endif
 #if TARGET_OS_OSX
 #include <CoreAudio/CoreAudio.h>
 #include <IOKit/pwr_mgt/IOPMLib.h>
@@ -34,6 +40,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+/* FFmpeg's reader connects again at the same byte when a connection drops, and after 0, 1, 3 and 7 s when the server is
+   busy. streamed: also where the server cannot begin at a byte, so that it all comes from the start: right for a live
+   channel; a film sent without its length would be fetched over and over, as its end looks like a dropped connection */
+#define NET_AGAIN(streamed)                                                                         \
+  "reconnect=1,reconnect_streamed=" streamed ",reconnect_on_network_error=1,reconnect_delay_max=7," \
+  "reconnect_on_http_error=%7%429,503"
 
 static struct {
   mpv_handle *(*create)(void);
@@ -54,6 +66,16 @@ static struct {
   void (*render_free)(mpv_render_context *);
 #endif
 } M;
+/* VideoToolbox, its pictures handed to GL without copies, or copied to memory first ("-copy", which mpv takes by itself
+   in a Mac's GL 2.1). OpenGL ES has no texture format mpv can use for a 10-bit picture (HDR, most HEVC films): every
+   frame fails, and mpv paints the screen blue while the sound plays on. So an Apple TV copies. The iPhone's FFmpeg is
+   built to give 8-bit pictures there, so it does not, until a frame fails (video_pump) */
+#define HWDEC_COPY "videotoolbox-copy"
+#if TARGET_OS_TV
+static const char *hwdec = HWDEC_COPY;
+#else
+static const char *hwdec = "auto-safe";
+#endif
 static mpv_handle *H;
 static mpv_render_context *RC;
 static atomic_int loaderState; /* 0 waiting, 1 loading, 2 ready, -1 failed */
@@ -90,6 +112,9 @@ static int pending;
 static double seekTarget = -1;
 static int seekSent, seekExact;
 static Uint32 loadAt;
+static CutOff cut;
+static Refill refill;
+static double refillSet; /* the "cache-pause-wait" mpv has */
 static struct {
   int on;
   double off, dur;
@@ -106,6 +131,9 @@ static struct {
   int on;
 } V = { 100, 100, 100, 0, 0, 0 };
 static int awake;
+#if TARGET_OS_OSX
+static char fieldsAt[1300]; /* the shader that mends interlaced pictures; empty: none could be written */
+#endif
 static int pauseWanted;
 static double rateWanted = 1, audioDelay; /* audioDelay: seconds */
 
@@ -129,7 +157,9 @@ enum {
   P_AO,
   P_DW,
   P_DH,
-  P_SEEKABLE
+  P_SEEKABLE,
+  P_AID,
+  P_FIELDS
 };
 enum { R_LOAD = 1, R_OTHER };
 
@@ -139,7 +169,10 @@ enum { R_LOAD = 1, R_OTHER };
    fold-down is normalised so it never clips (this FFmpeg has no limiter filter for Windows' louder way). The device is
    asked at mpv's start and again on a thread at each video start (headphones plugged in, AirPods). */
 static atomic_int mixCh; /* the default output device's channels; 0 unknown */
-static int afOn = -1; /* the normalised fold-down as last set: -1 never */
+static int afOn = -1; /* the normalised fold-down as last set: -1 never, 2 with clearer voices */
+/* Settings > Audio > Clearer voices: the centre, where the voices are, 4.5 dB up in the mix and the surrounds 3 dB
+   down. The normalised mix takes back what that adds, so nothing clips */
+#define FOLD_VOICES "clev=1.189,slev=0.5"
 #if TARGET_OS_OSX
 static int device_channels(void) {
   AudioObjectPropertyAddress a = { kAudioHardwarePropertyDefaultOutputDevice, kAudioObjectPropertyScopeGlobal,
@@ -178,14 +211,22 @@ static void *ask_device(void *a) {
 static void set_str(const char *k, const char *v);
 static void apply_fold_down(void) { /* (drawing thread) */
   int ch = atomic_load(&mixCh), want = ch == 2 && !getenv("SB_NO_FOLD");
+  if (want && !strcmp(store_get("audioVoices", "false"), "true"))
+    want = 2;
   if (want == afOn || !ch)
     return;
   afOn = want;
   set_str("audio-normalize-downmix", want ? "yes" : "no");
+  set_str("audio-swresample-o", want == 2 ? FOLD_VOICES : "");
   fprintf(stderr, "[video] sound device plays %d channels: %s\n", ch,
-          want ? "surround folded to stereo without clipping" : "mpv's own mapping");
+          want == 2 ? "surround folded to stereo without clipping, voices up"
+          : want    ? "surround folded to stereo without clipping"
+                    : "mpv's own mapping");
 }
 
+/* what mpv may hold of a film, ahead of the picture and behind it (short of memory: video_memory_short) */
+#define BUF_FRONT "150MiB"
+#define BUF_BACK "50MiB"
 /* ---- starting mpv ---- */
 static void opt(mpv_handle *h, const char *k, const char *v) {
   int r = M.set_option_string(h, k, v);
@@ -274,6 +315,10 @@ static void *loader(void *a) {
   char cache[1200];
   snprintf(cache, sizeof cache, "%s/mpv-shaders", plat_data_dir());
   mkdir(cache, 0755);
+#if TARGET_OS_OSX
+  if (!fields_file(cache, fieldsAt, sizeof fieldsAt))
+    fieldsAt[0] = 0;
+#endif
   /* nothing of mpv's own: no config files, scripts, keys, on-screen controls or window (the app does all that) */
   opt(h, "config", "no");
   opt(h, "terminal", "no"); /* (this libmpv has no scripts, youtube-dl or on-screen controller to turn off) */
@@ -286,7 +331,7 @@ static void *loader(void *a) {
   opt(h, "keep-open", "yes");
   opt(h, "audio-display", "no");
   opt(h, "vo", "libmpv"); /* frames go to the render context made on the drawing thread (ready) */
-  opt(h, "hwdec", "auto-safe"); /* (VideoToolbox) */
+  opt(h, "hwdec", hwdec);
   opt(h, "gpu-shader-cache-dir", cache);
   opt(h, "tone-mapping", "bt.2390"); /* HDR shown on an SDR screen (the app reports no HDR yet) */
 #if SB_PIP
@@ -298,17 +343,15 @@ static void *loader(void *a) {
   opt(h, "sub-auto", "no");
   /* the network: streams from debrid services and addons drop now and then */
   opt(h, "cache", "yes");
-  opt(h, "demuxer-max-bytes", "150MiB");
-  opt(h, "demuxer-max-back-bytes", "50MiB");
+  opt(h, "demuxer-max-bytes", BUF_FRONT);
+  opt(h, "demuxer-max-back-bytes", BUF_BACK);
   opt(h, "demuxer-seekable-cache", "yes");
   opt(h, "network-timeout", "30");
   opt(h, "user-agent", "StremioOrigin (" SB_APPLE_NAME "; native)");
   /* a server that is busy for a moment (429, 503: often a limit on connections, met by a jump in the film) is asked
      again, after 0, 1, 3 and 7 s: without it the film stood still at the place of the jump. The list has commas of its
      own, hence mpv's %length%text */
-  opt(h, "stream-lavf-o",
-      "reconnect=1,reconnect_streamed=1,reconnect_on_network_error=1,reconnect_delay_max=7,"
-      "reconnect_on_http_error=%7%429,503");
+  opt(h, "stream-lavf-o", NET_AGAIN("1"));
   opt(h, "hr-seek", "no"); /* fast keyframe seeks by default; instant controls explicitly request exact positions */
   opt(h, "audio-client-name", "Origin");
   if (getenv("SB_MUTE"))
@@ -414,10 +457,16 @@ static int ready(void) {
               { P_TRACKS, "track-list", MPV_FORMAT_NODE },
               { P_HWDEC, "hwdec-current", MPV_FORMAT_STRING },
               { P_DROP, "frame-drop-count", MPV_FORMAT_INT64 },
+#if TARGET_OS_OSX
+              { P_FIELDS, "video-frame-info/interlaced", MPV_FORMAT_FLAG },
+#endif
 #if SB_PIP
               { P_DW, "video-params/dw", MPV_FORMAT_INT64 },
               { P_DH, "video-params/dh", MPV_FORMAT_INT64 },
+#endif
               { P_SEEKABLE, "seekable", MPV_FORMAT_FLAG },
+#if SB_APPLE_MEM_WARNING
+              { P_AID, "aid", MPV_FORMAT_INT64 },
 #endif
               { P_AO, "current-ao", MPV_FORMAT_STRING } };
     for (size_t i = 0; i < sizeof O / sizeof O[0]; i++)
@@ -443,6 +492,19 @@ static void set_dbl(const char *k, double v) {
   if (H)
     M.set_property_async(H, R_OTHER, k, MPV_FORMAT_DOUBLE, &v);
 }
+#if TARGET_OS_OSX
+/* on from the first interlaced picture until the next video (a channel mixes them with whole ones) */
+static void mend_fields(int on) {
+  static int is;
+  if (on == is || !fieldsAt[0] || !H)
+    return;
+  is = on;
+  const char *a[] = { "change-list", "glsl-shaders", on ? "append" : "clr", on ? fieldsAt : "", NULL };
+  cmd(R_OTHER, a);
+  if (on)
+    fprintf(stderr, "[video] interlaced: its lines are mended\n");
+}
+#endif
 static void reset_state(void) {
   memset(&S, 0, sizeof S);
   S.reported = S.from = -1;
@@ -451,8 +513,70 @@ static void reset_state(void) {
   seekTarget = -1;
   seekSent = 0;
   seekExact = 0;
+  co_reset(&cut);
+  memset(&refill, 0, sizeof refill);
 }
+static char wantA[80]; /* video_audio_langs */
+void video_audio_langs(const char *csv) {
+  snprintf(wantA, sizeof wantA, "%s", csv);
+}
+static int hasEnd; /* video_has_end */
 static int bufAhead; /* video_buffer_ahead: seconds, 0 the standard cache */
+#if SB_APPLE_MEM_WARNING
+/* The film's own memory: what is read of it, and the decoder with its pictures (some 400 MB of a 4K film's 700). mpv
+   keeps what it has read until it is played, whatever the limits say then; only a jump past its cache lets it go. */
+static int memShort, shortNext, resting, hasSound;
+#if SB_PIP
+static int glWanted; /* picture in picture, below */
+#endif
+static void picture_back(void) {
+#if SB_PIP
+  if (glWanted)
+    return; /* its window was closed in the back, so mpv has no drawing context yet: asked for the picture now, mpv lets
+               it go for good. gl_again asks, once there is a context */
+#endif
+  set_str("vid", "auto");
+}
+static void buffer_small(int small) {
+  memShort = small;
+  set_str("demuxer-max-bytes", small ? "48MiB" : BUF_FRONT);
+  set_str("demuxer-max-back-bytes", small ? "8MiB" : BUF_BACK);
+}
+static void buffer_drop(void) { /* (a jump alone would be served from the buffer) */
+  if (!S.live || !S.seekable || timed.on || seekTarget >= 0)
+    return;
+  const char *c[] = { "drop-buffers", NULL };
+  cmd(R_OTHER, c);
+  video_seek_now(S.t, 1);
+}
+void video_memory_short(int now) {
+  if (S.active && pending)
+    shortNext = 1;
+  if (!H || !S.active || pending || memShort)
+    return;
+  buffer_small(1);
+  if (now || S.paused)
+    buffer_drop();
+  fprintf(stderr, "[video] memory is short: this film's buffer is made smaller%s\n", now || S.paused ? " now" : "");
+}
+void video_rest(int on) {
+  if (!H || !S.active || pending || !on == !resting || (on && (!S.live || !S.seekable || timed.on)))
+    return;
+  static int wasShort;
+  resting = on;
+  if (on) {
+    wasShort = memShort;
+    if (hasSound) /* (with neither picture nor sound the film would end) */
+      set_str("vid", "no");
+    buffer_small(1);
+    buffer_drop();
+  } else {
+    buffer_small(wasShort);
+    picture_back();
+  }
+  fprintf(stderr, "[video] %s\n", on ? "left paused: its picture and its buffer go" : "the picture again");
+}
+#endif
 /* The RAM the demuxer may keep for "Buffer ahead": 1 or 2 GiB, as on a Mac, which has swap and the memory for it. An
    iPhone, an iPad or an Apple TV has no swap, and the system ends an app that grows past its share of the RAM (about
    half of it, the app's own memory included), so there the cache is at most an eighth of the RAM (500 MiB on a 4 GB
@@ -500,10 +624,30 @@ static void start_load(const char *u, double at) {
     return;
   }
   pending = 0;
+#if TARGET_OS_OSX
+  mend_fields(0);
+#endif
+#if SB_APPLE_MEM_WARNING
+  if (resting) { /* (another film from afar while the app is in the back) */
+    resting = 0;
+    picture_back();
+  }
+  if (memShort ||
+      shortNext) /* the next film tries with the whole buffer again, unless memory ran short as it was opened */
+    buffer_small(shortNext);
+  shortNext = 0;
+#endif
   set_dbl("speed", rateWanted);
   set_dbl("audio-delay", audioDelay);
-  char o[200];
-  snprintf(o, sizeof o, "start=%.3f", at > 0 ? at : 0.0);
+  char o[600] = "start=none"; /* (0 is a jump too: one more request before the first picture) */
+  if (at > 0)
+    snprintf(o, sizeof o, "start=%.3f", at);
+  if (wantA[0]) /* (%n%: the commas in it are not the list's) */
+    snprintf(o + strlen(o), sizeof o - strlen(o), ",alang=%%%d%%%s", (int)strlen(wantA), wantA);
+  wantA[0] = 0;
+  if (hasEnd)
+    snprintf(o + strlen(o), sizeof o - strlen(o), ",stream-lavf-o=%%%d%%%s", (int)strlen(NET_AGAIN("0")),
+             NET_AGAIN("0"));
   if (bufAhead > 0) /* Buffer ahead (#44): this file only, so a trailer after it reads the standard 150 MiB */
     snprintf(o + strlen(o), sizeof o - strlen(o), ",cache-secs=%d,demuxer-readahead-secs=%d,demuxer-max-bytes=%dMiB",
              bufAhead, bufAhead, buffer_mib());
@@ -530,6 +674,9 @@ static void start_load(const char *u, double at) {
   const char *a3[] = { "loadfile", lu, "replace", "-1", o, NULL }, *a2[] = { "loadfile", lu, "replace", o, NULL };
   S.pendingStarts++;
   cmd(R_LOAD, M.client_api_version() >= 0x20003 ? a3 : a2);
+}
+void video_has_end(int yes) {
+  hasEnd = yes;
 }
 void video_buffer_ahead(int secs) {
   bufAhead = secs > 0 ? (secs > 600 ? 600 : secs) : 0;
@@ -635,6 +782,12 @@ static VidState state_now(void) {
 VidState video_state(void) {
   return state_now();
 } /* (a pause asked for a moment ago counts already) */
+int video_cut_off(double *at) {
+  if (!S.eof || !co_end(&cut, S.buf, at))
+    return 0;
+  *at += timed.on ? timed.off : 0;
+  return 1;
+}
 const char *video_error(void) {
   return S.err;
 }
@@ -708,6 +861,34 @@ void video_select_text(int idx) {
   char v[24];
   snprintf(v, sizeof v, "%lld", (long long)tId[idx]);
   set_str("sid", v);
+}
+void video_text_look(const VidTextLook *l) {
+  static VidTextLook on;
+  static const void *in; /* (another mpv starts with its own style) */
+  if (!H || (in == H && !memcmp(&on, l, sizeof on)))
+    return;
+  int all = in != H;
+  char c[12];
+  if (all || on.delay != l->delay)
+    set_dbl("sub-delay", l->delay);
+  if (all || on.size != l->size)
+    set_dbl("sub-scale", l->size / 100.0);
+  if (all || on.lift != l->lift) {
+    snprintf(c, sizeof c, "%d", 100 - l->lift); /* (a whole number in older versions of mpv) */
+    set_str("sub-pos", c);
+  }
+  if (all || on.color != l->color) {
+    snprintf(c, sizeof c, "#%08X", l->color);
+    set_str("sub-color", c);
+  }
+  if (all || on.box != l->box) {
+    snprintf(c, sizeof c, "#%08X", l->box);
+    set_str("sub-back-color", c);
+    /* (older versions draw the box as soon as it has a colour, and do not know this one) */
+    set_str("sub-border-style", l->box >> 24 ? "background-box" : "outline-and-shadow");
+  }
+  on = *l;
+  in = H;
 }
 /* the stream's own volume, reached over easeMs in steps each frame */
 void video_set_volume(int pct, int easeMs) {
@@ -888,7 +1069,7 @@ int pip_engine(int on) {
     M.render_set_update_callback(RC, cpu_update, NULL);
     glWanted = 0;
     cpuOn = 1;
-    set_str("hwdec", "videotoolbox-copy"); /* (its pictures in memory the CPU reads; without VideoToolbox, the CPU) */
+    set_str("hwdec", HWDEC_COPY); /* (its pictures in memory the CPU reads; without VideoToolbox, the CPU) */
     set_str("vid", "auto");
     return 1;
   }
@@ -944,7 +1125,7 @@ static void gl_again(void) {
   glWanted = 0;
   if (!gl_context())
     return;
-  set_str("hwdec", "auto-safe");
+  set_str("hwdec", hwdec);
   set_str("vid", "auto");
 }
 #endif
@@ -1060,7 +1241,7 @@ static void take_tracks(const mpv_node *n) {
     memset(t, 0, sizeof *t);
     const char *lang = node_str(m, "lang"), *title = node_str(m, "title");
     snprintf(t->lang, sizeof t->lang, "%s", lang ? lang : "");
-    snprintf(t->name, sizeof t->name, "%s", title ? title : lang ? lang : "");
+    snprintf(t->name, sizeof t->name, "%s", title ? title : "");
     snprintf(t->codec, sizeof t->codec, "%s", codec_name(node_str(m, "codec")));
     t->forced = (int)node_int(m, "forced", 0);
     t->channels = (int)node_int(m, "demux-channel-count", 0);
@@ -1101,6 +1282,8 @@ static void on_prop(mpv_event_property *p, int id) {
   case P_TIME:
     if (!none) {
       S.t = d;
+      if (seekTarget < 0 && !S.seeking && !S.eof)
+        co_time(&cut, d);
       S.reported = d;
     }
     break;
@@ -1121,6 +1304,7 @@ static void on_prop(mpv_event_property *p, int id) {
     break;
   case P_BUF:
     S.buf = d;
+    co_read(&cut, d);
     break;
   case P_KEPT:
     S.from = kept_from(none ? NULL : (mpv_node *)p->data, S.t);
@@ -1137,6 +1321,11 @@ static void on_prop(mpv_event_property *p, int id) {
   case P_DH:
     S.dh = (int)i;
     break;
+#if SB_APPLE_MEM_WARNING
+  case P_AID: /* (no number: no track of sound is played) */
+    hasSound = i > 0;
+    break;
+#endif
   case P_SEEKABLE:
     S.seekable = f;
     break;
@@ -1169,6 +1358,12 @@ static void on_prop(mpv_event_property *p, int id) {
     }
     break;
   }
+#if TARGET_OS_OSX
+  case P_FIELDS:
+    if (f)
+      mend_fields(1);
+    break;
+#endif
   case P_HWDEC:
     if (s[0] && strcmp(s, S.hwdec)) {
       snprintf(S.hwdec, sizeof S.hwdec, "%s", s);
@@ -1265,7 +1460,14 @@ void video_pump(void) {
       break;
     case MPV_EVENT_LOG_MESSAGE: {
       mpv_event_log_message *l = e->data;
+      co_log(&cut, l->text, S.buf);
       fprintf(stderr, "[mpv] %s: %s", l->prefix, log_player_message(l->text));
+      if (strcmp(hwdec, HWDEC_COPY) && (strstr(l->text, "Mapping hardware decoded surface failed") ||
+                                        strstr(l->text, "Initializing texture for hardware decoding failed"))) {
+        hwdec = HWDEC_COPY; /* (for the rest of this run) */
+        set_str("hwdec", hwdec);
+        fprintf(stderr, "[video] the decoder's pictures cannot be drawn as they are: copied from now on\n");
+      }
       break;
     }
     default:
@@ -1279,6 +1481,7 @@ void video_pump(void) {
     cmd(R_OTHER, a);
     seekSent = 1;
     S.seeking = 1;
+    co_jump(&cut, seekTarget, S.buf);
     fprintf(stderr, "[video] seek to %.1f s\n", seekTarget);
   }
   if (seekSent && !S.seeking) {
@@ -1294,6 +1497,11 @@ void video_pump(void) {
       V.cur = v;
       set_dbl("volume", v);
     }
+  }
+  double film = rf_wait(&refill, S.live && S.cache && !S.eof && !S.seeking && seekTarget < 0, SDL_GetTicks() / 1000.0);
+  if (film != refillSet && ready()) {
+    refillSet = film;
+    set_dbl("cache-pause-wait", film);
   }
   VidState st = state_now();
   if (st != S.st) {

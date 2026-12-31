@@ -43,6 +43,72 @@ static int fails;
 static int has(const char *needle) {
   return kept && strstr(kept, needle) != NULL;
 }
+static void put(const char *d, const char *name, const char *text) {
+  char p[1300];
+  snprintf(p, sizeof p, "%s/%s", d, name);
+  FILE *f = fopen(p, "wb");
+  if (f) {
+    fputs(text, f);
+    fclose(f);
+  }
+}
+static int file_is(const char *d, const char *name, const char *text) { /* NULL: it is not there */
+  char p[1300], b[4096] = "";
+  snprintf(p, sizeof p, "%s/%s", d, name);
+  FILE *f = fopen(p, "rb");
+  if (!f)
+    return !text;
+  size_t n = fread(b, 1, sizeof b - 1, f);
+  fclose(f);
+  b[n] = 0;
+  return text && !strcmp(b, text);
+}
+/* the files no account gives back: playlists, collections, keys */
+static void files(const char *base) {
+  static const char LISTS[] = "[{\"id\":\"aaaaaaaa\",\"name\":\"Mine\",\"url\":\"http://x.example/l.m3u\"}]";
+  char d[1200], e[1200], g[1200];
+  snprintf(d, sizeof d, "%s/f1", base);
+  snprintf(e, sizeof e, "%s/f2", base);
+  snprintf(g, sizeof g, "%s/f3", base);
+  mkdir(d, 0755);
+  mkdir(e, 0755);
+  mkdir(g, 0755);
+  store_init(d);
+  put(d, "iptv-lists.json", LISTS);
+  put(d, "tmdb.key", "k123");
+  store_set("subsLang", "spa");
+  CHECK(store_flush() && has("x.example") && has("k123"), "the playlists and a key are kept");
+  CHECK(!store_node("files"), "and are not in the state");
+  store_init(e);
+  CHECK(file_is(e, "iptv-lists.json", LISTS) && file_is(e, "tmdb.key", "k123") && file_is(e, "collections.json", NULL),
+        "an emptied folder has them again, before anything reads them");
+  CHECK(!store_node("files") && !strcmp(store_get("subsLang", ""), "spa"), "with the settings");
+  /* one that is taken away is no longer kept; a long list goes without its order, and keeps its lock */
+  char p[1300], *big = malloc(90000);
+  snprintf(p, sizeof p, "%s/tmdb.key", e);
+  remove(p);
+  int n = snprintf(big, 90000,
+                   "[{\"id\":\"aaaaaaaa\",\"url\":\"http://x.example/l.m3u\",\"prefs\":{\"pin\":\"abc\",\"q\":1},"
+                   "\"order\":{\"k\":\"");
+  memset(big + n, '0', 70000);
+  strcpy(big + n + 70000, "\"}}]");
+  put(e, "iptv-lists.json", big);
+  memset(big, 'c', 40000);
+  big[40000] = 0;
+  put(e, "collections.json", big);
+  free(big);
+  store_set("subsLang", "eng");
+  CHECK(store_flush() && !has("k123") && has("x.example") && has("abc") && !has("order") && !has("cccc"),
+        "removed: not kept; too long: what matters of it, or nothing");
+  free(kept);
+  kept = strdup("{\"files\":{\"../out\":\"x\",\"state.json\":\"{}\",\"tmdb.key\":3}}");
+  store_init(g);
+  snprintf(p, sizeof p, "%s/out", base);
+  CHECK(access(p, F_OK) && file_is(g, "state.json", NULL) && file_is(g, "tmdb.key", NULL),
+        "only those files are written");
+  free(kept);
+  kept = NULL;
+}
 int main(int argc, char **argv) {
   const char *base = argc > 1 ? argv[1] : "/tmp";
   char a[1200], b[1200], c[1200], p[1300];
@@ -150,6 +216,7 @@ int main(int argc, char **argv) {
   store_init(c);
   CHECK(!strcmp(store_get("authKey", "none"), "none"), "nothing kept, nothing restored");
 
+  files(base);
   if (fails)
     return 1;
   printf("ALL PASSED\n");

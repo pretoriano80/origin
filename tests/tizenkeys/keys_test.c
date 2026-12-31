@@ -3,6 +3,10 @@
 #include <stdio.h>
 #include <string.h>
 
+static Uint32 ticks = 5000;
+Uint32 SDL_GetTicks(void) {
+  return ticks;
+}
 #include "tizen_keys.inc"
 
 static int fails;
@@ -34,6 +38,21 @@ int main(void) {
   want("XF86AudioPrev", K_PREV_EP);
   want("XF86PreviousChapter", K_PREV_EP);
   want("MediaTrackPrevious", K_PREV_EP);
+  /* a held key comes as presses without a repeat flag, and its keyup may be lost */
+  struct {
+    int wait, down, repeats;
+    SDL_Keycode k;
+  } H[] = { { 0, 1, 0, SDLK_RETURN },   { 500, 1, 1, SDLK_RETURN },  { 100, 1, 1, SDLK_RETURN },
+            { 20, 1, 0, SDLK_LEFT },    { 80, 1, 1, SDLK_RETURN },   { 10, 0, 0, SDLK_RETURN },
+            { 100, 1, 0, SDLK_RETURN }, { 1500, 1, 0, SDLK_RETURN }, { 100, 0, 0, SDLK_ESCAPE },
+            { 10, 1, 0, SDLK_ESCAPE } };
+  for (size_t i = 0; i < sizeof H / sizeof *H; i++) {
+    ticks += (Uint32)H[i].wait;
+    if (key_repeats(H[i].k, H[i].down) != H[i].repeats) {
+      printf("  held key, step %d: FAIL\n", (int)i);
+      fails++;
+    }
+  }
   puts(fails ? "tizenkeys: FAILED" : "tizenkeys: ok");
   return fails != 0;
 }

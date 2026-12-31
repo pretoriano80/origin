@@ -36,7 +36,7 @@ struct SubSync {
   WLine *x, *r;
   int nx, nr, total; /* bounded copies: times and hashed words */
   SubQuery q;
-  char cur[1024], curLang[24];
+  char cur[SB_URL_MAX], curLang[24];
   RefCand *c;
   int nc, ccap; /* another subtitle as the reference: what to look for */
 };

@@ -47,6 +47,7 @@ import androidx.media3.exoplayer.audio.AudioSink;
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory;
+import androidx.media3.exoplayer.source.MediaSource;
 import androidx.media3.exoplayer.source.TrackGroupArray;
 import androidx.media3.ui.SubtitleView;
 
@@ -70,7 +71,7 @@ public final class SbPlayer {
     static ViewGroup box;
 
     // the snapshot (guarded by SbPlayer.class)
-    static final double[] snap = new double[14];
+    static final double[] snap = new double[15];
     static int flags;                 // 1 tracks changed, 2 error changed, 4 HDR changed
     static String err = "", hdr = "", audioList = "", textList = "";
     // on the main thread
@@ -194,6 +195,7 @@ public final class SbPlayer {
     // 5 s it is kept for this system build. If decoding fails, the sound goes back to passthrough for good in this run.
     static volatile boolean passthroughOff, testFrozenSound;   // (read on the playback thread)
     static boolean outPassthrough;   // the last sound output made was passthrough (set as each is made: a late release can't undo it)
+    static int outLoad;              // ... and the load it was made for
     static boolean decodeFailed;     // decoding here failed in this run: no more switching
     static long keepMs = -1;         // since a switch: ms played decoded (-1: no switch waiting to be kept)
     static int keepLoad; static boolean keepPcm;   // the load that switched; a PCM output was made after the switch
@@ -337,14 +339,20 @@ public final class SbPlayer {
         return new DefaultLoadControl.Builder().setTargetBufferBytes((int) cap).build();
     }
 
-    static boolean playerPreview; // the player was made for a preview (a trailer behind a card): its small buffer
-    static SbVideo.Diag diag;       // the picture's diagnostics, and its watch for sound with no picture
-    static ExoPlayer make(boolean preview) {
+    // what a load plays, read by Media3's own rules for its address and type; the file's own frame rate goes to `rate`. It throws
+    // for an address of a kind this app has no part for (RTSP, Smooth Streaming)
+    static MediaSource source(MediaItem item, SbVideo.FileRate rate) {
         DefaultHttpDataSource.Factory http = new DefaultHttpDataSource.Factory()
             .setAllowCrossProtocolRedirects(true).setConnectTimeoutMs(15000).setReadTimeoutMs(HTTP_READ_TIMEOUT_MS)
             .setUserAgent("StremioOrigin (Android; native)").setTransferListener(COUNT_BYTES);
+        return new DefaultMediaSourceFactory(new DefaultDataSource.Factory(ctx, http), rate).createMediaSource(item);
+    }
+
+    static boolean playerPreview; // the player was made for a preview (a trailer behind a card): its small buffer
+    static SbVideo.Diag diag;       // the picture's diagnostics, and its watch for sound with no picture
+    static ExoPlayer make(boolean preview) {
         DefaultRenderersFactory rf = new SbVideo.Renderers(ctx).setEnableDecoderFallback(true);   // (it adds the FFmpeg audio renderer)
-        ExoPlayer.Builder b = new ExoPlayer.Builder(ctx, rf).setMediaSourceFactory(new DefaultMediaSourceFactory(new DefaultDataSource.Factory(ctx, http)));
+        ExoPlayer.Builder b = new ExoPlayer.Builder(ctx, rf);   // (each load makes its own source: source())
         if (!preview) { DefaultLoadControl lc = filmLoadControl(); if (lc != null) b.setLoadControl(lc); }
         // a preview buffers 10 s at most, not the default 50 s: it downloaded several MB at full speed the moment a card
         // was rested on, and the posters of the rows being scrolled waited behind it (3x slower in the scroll test)
@@ -399,7 +407,12 @@ public final class SbPlayer {
             @Override public void onCues(@NonNull CueGroup g) { subs.setCues(g.cues); }
         });
         diag = new SbVideo.Diag(); p.addAnalyticsListener(diag);
-        p.setVideoFrameMetadataListener((long pts, long releaseNs, @NonNull androidx.media3.common.Format f, android.media.MediaFormat mf) -> frames.incrementAndGet());
+        p.setVideoFrameMetadataListener((long pts, long releaseNs, @NonNull androidx.media3.common.Format f, android.media.MediaFormat mf) -> {
+            frames.incrementAndGet();
+            FilmRate m = meter;
+            float r = m != null ? m.add(pts) : 0;
+            if (r > 0) ui.post(() -> { if (m == meter) { meter = null; fps = r; xlog("frame rate: " + r + " by the times of the first pictures"); matchMode(r); refresh(); } });
+        });
         p.addAnalyticsListener(new AnalyticsListener() {
             @Override public void onVideoDecoderInitialized(@NonNull AnalyticsListener.EventTime t, @NonNull String name, long at, long initMs) { xlog("video decoder " + name + " ready in " + initMs + " ms"); }
             @Override public void onDroppedVideoFrames(@NonNull AnalyticsListener.EventTime t, int dropped, long elapsedMs) { if (dropped > 0 && watched()) xlog("dropped " + dropped + " video frames in " + elapsedMs + " ms"); }
@@ -409,7 +422,7 @@ public final class SbPlayer {
                 xlog("audio in " + f.sampleMimeType + " " + f.channelCount + " ch " + f.sampleRate + " Hz" + (f.bitrate > 0 ? " " + f.bitrate / 1000 + " kbps" : "")); }
             @Override public void onAudioDecoderInitialized(@NonNull AnalyticsListener.EventTime t, @NonNull String name, long at, long initMs) { xlog("audio decoder " + name); }
             @Override public void onAudioTrackInitialized(@NonNull AnalyticsListener.EventTime t, @NonNull AudioSink.AudioTrackConfig c) {
-                outPassthrough = !Util.isEncodingLinearPcm(c.encoding);
+                outPassthrough = !Util.isEncodingLinearPcm(c.encoding); outLoad = loadId;
                 if (keepMs >= 0 && !outPassthrough) keepPcm = true;
                 xlog("audio out " + (Util.isEncodingLinearPcm(c.encoding) ? "pcm" : "passthrough") + " encoding " + c.encoding + " " + c.sampleRate + " Hz buffer " + c.bufferSize + " B"
                     + (c.tunneling ? " tunneled" : "") + (c.offload ? " offload" : "")); }
@@ -466,10 +479,11 @@ public final class SbPlayer {
     // the device's or the app's FFmpeg one, is decoded here: decodeHere), and decoded sound of more than two channels is
     // mixed down to two before the AudioTrack (SbVideo.Stereo, on both sinks). Set by the C side at each load; the sinks
     // read it as each sound output is made, so a change applies from the next film
-    static volatile boolean stereo;
-    public static void setStereo(boolean on) {
-        if (on != stereo) xlog("Stereo sound " + (on ? "on" : "off"));
+    static volatile boolean stereo, voices;   // (voices: Clearer voices, which are made in the stereo mix)
+    public static void setStereo(boolean on, boolean clear) {
+        if (on != stereo || clear != voices) xlog("Stereo sound " + (on ? clear ? "on, voices up" : "on" : "off"));
         stereo = on;
+        voices = clear;
     }
 
     // ---- the TV's refresh rate following the film (Settings > Playback, off by default; TVs only) ----
@@ -477,7 +491,11 @@ public final class SbPlayer {
     // film on a 60 Hz output judders. With the setting on, the window asks for the display mode of the same resolution whose
     // rate is the film's or a multiple of it, as other TV players do; the screen goes black for a moment while the TV
     // switches. Leaving the film (or loading a card's preview) hands the choice back to the system: its own mode returns.
+    // The rate comes from Media3 (MP4, a stream that states it), from a Matroska file's own header (fileRate), or, with neither,
+    // from the times of the first pictures (meter). That last switch comes some 3 s into the picture, or not at all.
     static volatile boolean matchRate;
+    static SbVideo.FileRate fileRate;       // this load's file
+    static volatile FilmRate meter;         // this load's first pictures (null: nothing to work out)
     static int modeAsked;             // the mode this window asked for (0: none, the system decides)
     public static void setMatchRate(boolean on) { matchRate = on; if (!on) ui.post(SbPlayer::restoreMode); }
     static void matchMode(float rate) {
@@ -522,6 +540,7 @@ public final class SbPlayer {
             if (player == null) player = make(preview);
             if (preview) restoreMode(); else ui.removeCallbacks(restoreLater);   // (a card's trailer: the system's own mode)
             everReady = firstFrame = seeking = hasError = audioOff = false; vw = vh = 0; fps = 0; textSel = -1;
+            fileRate = new SbVideo.FileRate(); meter = matchRate && !preview && !MainActivity.touch ? new FilmRate() : null;
             clip.setVisibility(View.INVISIBLE); subs.setCues(new ArrayList<>());
             synchronized (SbPlayer.class) { err = ""; hdr = ""; audioList = ""; textList = ""; flags |= 7; }
             audioMap.clear(); textMap.clear();
@@ -534,7 +553,18 @@ public final class SbPlayer {
             // the place the film is resumed at goes in with the media item: the first request already asks for it (progressive: a
             // range, HLS / DASH: the segment there), so the picture comes up at the place and nothing is seeked afterwards
             startMs = startSec > 0 && startSec <= 7 * 86400.0 ? (long) (startSec * 1000) : 0;
-            player.setMediaItem(mb.build(), startMs > 0 ? startMs : C.TIME_UNSET);
+            // an address no source can be made for (rtsp://, Smooth Streaming's /Manifest): Media3 throws here, in this call, which
+            // ended the app. It is a stream that can't be played like any other: the next one, or the list
+            MediaSource src;
+            try { src = source(mb.build(), fileRate); }
+            catch (RuntimeException e) {
+                xlog("no source for this address: " + e);
+                hasError = true; startMs = 0;   // (first: stop() below calls the listeners)
+                player.stop(); player.clearMediaItems();
+                fail("Codec: this kind of stream is not supported");
+                return;
+            }
+            player.setMediaSource(src, startMs > 0 ? startMs : C.TIME_UNSET);
             // a fade left from the last video (a preview's sound coming up or going, frozen while the app was away) must
             // not carry on over this one: it held a film silent for seconds
             if (volAnim != null) { volAnim.cancel(); volAnim = null; }
@@ -549,6 +579,8 @@ public final class SbPlayer {
     static volatile float rate = 1;   // the app sets 1 when a film opens or closes
     public static void setRate(final float r) { rate = r; ui.post(() -> { if (player != null) player.setPlaybackParameters(new androidx.media3.common.PlaybackParameters(r)); }); }
     public static void play() { ui.post(() -> { if (player != null) player.play(); }); }
+    // on the main thread: another app has the sound for a moment, the film goes on by itself when it is given back
+    static boolean held() { return player != null && player.getPlaybackSuppressionReason() != Player.PLAYBACK_SUPPRESSION_REASON_NONE; }
     public static void pause() { ui.post(() -> { if (player != null) player.pause(); }); }
     public static void seek(double sec, boolean userInitiated) { ui.post(() -> { if (player != null) {
         if (userInitiated) startMs = 0;
@@ -624,28 +656,33 @@ public final class SbPlayer {
     static boolean ticking;   // on the main thread
     static final Runnable tick = new Runnable() { @Override public void run() { ticking = false; refresh(); } };
     static void refresh() {
-        double st = 0, t = 0, dur = 0, buf = 0; boolean media = false; double audioBad = 0, audioCur = -1;
+        double st = 0, t = 0, dur = 0, buf = 0; boolean media = false; double audioBad = 0, audioCur = -1; boolean live = firstFrame, asIs = false;
         if (player != null) {
             int s = player.getPlaybackState(); media = s != Player.STATE_IDLE;
             if (hasError) st = 6;
             else if (s == Player.STATE_IDLE) st = 0;
             else if (s == Player.STATE_BUFFERING) st = everReady ? 4 : 1;
-            else if (s == Player.STATE_READY) st = player.getPlayWhenReady() ? 2 : 3;
+            // (another app has the sound for a moment, a call or an assistant: the film stands still and goes on by itself. Said as
+            // playing, it looked like a stream that has stopped coming)
+            else if (s == Player.STATE_READY) st = player.getPlayWhenReady() && !held() ? 2 : 3;
             else if (s == Player.STATE_ENDED) st = 5;
             t = Math.max(0, player.getCurrentPosition() / 1000.0);
             long d = player.getDuration(); dur = d == C.TIME_UNSET || d <= 0 ? 0 : d / 1000.0;
             buf = player.getBufferedPosition() / 1000.0;
-            int ai = 0; boolean anyAudio = false, audioOn = false, audioOk = true;
+            int ai = 0; boolean anyAudio = false, audioOn = false, audioOk = true, anyVideo = false;
             for (Tracks.Group g : groups(player.getCurrentTracks())) {
+                if (g.getType() == C.TRACK_TYPE_VIDEO) anyVideo = true;
                 if (g.getType() != C.TRACK_TYPE_AUDIO) continue;
                 for (int i = 0; i < g.length; i++) { anyAudio = true;
                     if (g.isTrackSelected(i)) { audioCur = ai; audioOn = true; audioOk = g.isTrackSupported(i); } ai++; } }
             if ((everReady && anyAudio && (!audioOn || !audioOk)) || audioOff) audioBad = 1;
+            if (everReady && audioOn && audioOk && !anyVideo) live = true;   // a radio channel: sound is all there is, no picture to wait for
+            asIs = audioOn && outPassthrough && outLoad == loadId;           // (the TV or receiver decodes the sound: it plays at normal speed only)
             stallWatch(player);
         }
         synchronized (SbPlayer.class) {
             snap[0] = st; snap[1] = t; snap[2] = dur; snap[3] = buf; snap[4] = vw; snap[5] = vh; snap[6] = fps;
-            snap[7] = firstFrame ? 1 : 0; snap[8] = media ? 1 : 0; snap[9] = seeking ? 1 : 0; snap[10] = audioBad; snap[11] = audioCur; snap[12] = loadId; snap[13] = startRejected ? 1 : 0;
+            snap[7] = live ? 1 : 0; snap[8] = media ? 1 : 0; snap[9] = seeking ? 1 : 0; snap[10] = audioBad; snap[11] = audioCur; snap[12] = loadId; snap[13] = startRejected ? 1 : 0; snap[14] = asIs ? 1 : 0;
         }
         if (media && !ticking) { ticking = true; ui.postDelayed(tick, 50); }
     }
@@ -669,7 +706,8 @@ public final class SbPlayer {
             TrackGroup mg = g.getMediaTrackGroup();
             if (g.getType() == C.TRACK_TYPE_VIDEO) {
                 for (int i = 0; i < g.length; i++) if (g.isTrackSelected(i)) { Format f = g.getTrackFormat(i);
-                    if (f.frameRate > 0) { fps = f.frameRate; matchMode(fps); }
+                    float r = f.frameRate > 0 ? f.frameRate : fileRate != null ? fileRate.fps : 0;
+                    if (r > 0) { meter = null; fps = r; matchMode(r); }
                     ColorInfo ci = f.colorInfo;
                     if (MimeTypes.VIDEO_DOLBY_VISION.equals(f.sampleMimeType)) h = SbVideo.baseLayerOnly(ctx, f) ? "HDR10" : "DolbyVision";
                     else if (ci != null && ci.colorTransfer == C.COLOR_TRANSFER_ST2084) h = "HDR10";

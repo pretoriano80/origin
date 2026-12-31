@@ -27,6 +27,7 @@
         <provider android:authorities="android.media.tv" />
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="http" android:mimeType="video/*" /></intent>
         <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" android:mimeType="video/*" /></intent>
+        <intent><action android:name="android.intent.action.VIEW" /><data android:scheme="https" android:host="www.youtube.com" /></intent>
     </queries>
 
     <!-- one APK for TVs and phones: neither a remote nor a touch screen is required -->
@@ -48,13 +49,16 @@
             android:permission="android.permission.BIND_JOB_SERVICE" />
         <service android:name=".SbDownloads$LegacyService" android:exported="false"
             android:foregroundServiceType="dataSync" />
+        <!-- another app plays a stream served here (SbServing) -->
+        <service android:name=".SbServing" android:exported="false"
+            android:foregroundServiceType="dataSync" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
             android:screenOrientation="unspecified"
             android:supportsPictureInPicture="true"
-            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|fontWeightAdjustment|colorMode|mcc|mnc|touchscreen">
+            android:configChanges="layoutDirection|locale|orientation|uiMode|screenLayout|screenSize|smallestScreenSize|keyboard|keyboardHidden|navigation|density|fontScale|fontWeightAdjustment|colorMode|mcc|mnc|touchscreen|grammaticalGender|assetsPaths">
             <!-- no preferMinimalPostProcessing: it asks an HDMI TV for its game mode (ALLM), which also covered every film -->
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />

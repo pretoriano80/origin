@@ -1,4 +1,5 @@
 {
  "Match the film's frame rate": "Ajustar à taxa de fotogramas do filme",
- "The TV switches to the film's refresh rate; the screen goes black for a moment": "A TV muda para a taxa de atualização do filme; o ecrã fica preto por um instante"
+ "The TV switches to the film's refresh rate; the screen goes black for a moment": "A TV muda para a taxa de atualização do filme; o ecrã fica preto por um instante",
+ "The TV switches to the film's refresh rate; the screen goes black for a moment. Frame rate matching must be on in the Apple TV's own settings too (Video and Audio)": "A TV muda para a taxa de atualização do filme; o ecrã fica preto por um instante. O ajuste da taxa de fotogramas também tem de estar ativo nas definições da Apple TV (Vídeo e áudio)"
 }

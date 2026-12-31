@@ -15,6 +15,7 @@ static long FILEN;
 static int REFUSE_STRICT, STRICT_READS;
 static const unsigned char *TRACK_PRIV; /* the video track's CodecPrivate (hvcC), when set: the codec is then HEVC */
 static int TRACK_PRIVN;
+static int SOUNDS; /* three sound tracks follow: no language, spa, en-US (the newer element) */
 static long long TOTAL_SKEW; /* the size the server reports, off by this (the file changed between reads) */
 struct NetRange {
   int strict;
@@ -117,6 +118,8 @@ enum {
   E_TTYPE = 0x83,
   E_CODEC = 0x86,
   E_CODECPRIV = 0x63A2,
+  E_LANG = 0x22B59C,
+  E_LANGBCP = 0x22B59D,
   E_CLUSTER = 0x1F43B675,
   E_TIMECODE = 0xE7,
   E_SIMPLEBLOCK = 0xA3,
@@ -174,6 +177,16 @@ static void part_body(const Part *p, const long long *rel, Buf *body) {
       put_raw_el(&t, E_CODEC, (const unsigned char *)"V_MPEG4/ISO/AVC", 15);
     put_el(body, E_TENTRY, &t);
     free(t.b);
+    for (int k = 0; SOUNDS && k < 3; k++) {
+      Buf a = { 0 };
+      put_uint(&a, E_TNUM, 2 + k, 1);
+      put_uint(&a, E_TTYPE, 2, 1);
+      put_raw_el(&a, E_CODEC, (const unsigned char *)"A_AAC", 5);
+      if (k)
+        put_raw_el(&a, k == 1 ? E_LANG : E_LANGBCP, (const unsigned char *)(k == 1 ? "spa" : "en-US"), k == 1 ? 3 : 5);
+      put_el(body, E_TENTRY, &a);
+      free(a.b);
+    }
   } else if (p->id == E_CLUSTER) {
     put_uint(body, E_TIMECODE, 0, 1);
     unsigned char blk[8] = { 0x81, 0, 0, 0x80, 1, 2, 3, 4 };
@@ -291,6 +304,25 @@ static void check_chroma(const char *name, const unsigned char *priv, int n, int
     printf("    wanted %d (listed %d)\n", want, listed);
     fails++;
   }
+}
+/* a track without a language is English by the format, but nobody said so */
+static void check_unsaid(void) {
+  Part p[] = { { E_INFO }, { E_TRACKS }, { E_CLUSTER } };
+  SOUNDS = 1;
+  build(p, 3);
+  SOUNDS = 0;
+  MkvSession *s = mkv_open("http://test/file.mkv", 0, 0);
+  for (double t0 = now_s(); now_s() - t0 < 10 && !mkv_listed(s);) {
+    struct timespec ts = { 0, 2000000 };
+    nanosleep(&ts, NULL);
+  }
+  MkvAudio a[4];
+  int n = mkv_audio_tracks(s, a, 4), ok = n == 3 && !strcmp(a[0].lang, "eng") && a[0].unsaid &&
+                                          !strcmp(a[1].lang, "spa") && !a[1].unsaid && !strcmp(a[2].lang, "en-US") &&
+                                          !a[2].unsaid;
+  mkv_close(s);
+  printf("  %-58s %-8d %s\n", "the language of a sound track, said or not", n, ok ? "ok" : "FAIL");
+  fails += !ok;
 }
 
 #define BIG 100000 /* a Cluster this big puts what follows it past the 64 KB head */
@@ -501,6 +533,7 @@ int main(int argc, char **argv) {
     check_chroma("hvcC of another version", bad, sizeof bad, -1);
   }
   check_chroma("an AVC track has no HEVC chroma", NULL, 0, -1);
+  check_unsaid();
   if (mkv_hevc_chroma(NULL, 40) != -1 || mkv_hevc_chroma(HVCC_444, 0) != -1) {
     printf("  mkv_hevc_chroma on nothing: FAIL\n");
     fails++;

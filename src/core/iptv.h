@@ -58,6 +58,15 @@ int iptv_id_list(const char *id, char out[IPTV_LIST_ID_LEN + 1]);
    http). The name and password are percent-encoded. 1 and the address in out, 0 when the server, name or password is
    empty or unusable, or out is too small. */
 int iptv_xtream_url(const char *server, const char *user, const char *pass, char *out, size_t cap);
+/* Many panels refuse get.php and answer player_api.php, which gives the same channels as JSON. url: what
+   iptv_xtream_url made. The address of an action ("get_live_categories", "get_live_streams"): 1, or 0 when url is not
+   such a login. */
+int iptv_xtream_api(const char *url, const char *action, char *out, size_t cap);
+/* those two answers (cats may be NULL) as the text of a playlist, with the ids and names get.php gives: malloc'd, *len
+   its length; NULL when there is no channel in them. whole: also when one of them is broken off or is no list (what is
+   kept is better). An answer cut at IPTV_MAX_BYTES gives its start, and iptv_parse says so (truncated) */
+char *iptv_xtream_m3u(const char *url, const char *cats, size_t nc, const char *streams, size_t ns, int whole,
+                      size_t *len);
 /* An address worth fetching as a playlist: http or https, a host, no spaces or control characters; at most IPTV_URL_MAX
  * long. */
 int iptv_url_ok(const char *url);

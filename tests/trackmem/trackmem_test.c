@@ -44,9 +44,16 @@ int main(void) {
   tm_put_sub(root, "tt1", &a);
   assert(tm_get_sub(root, "tt1", &g) && g.kind == TM_SUB_ADDON && !strcmp(g.lang, "pob") &&
          !strcmp(g.addon, "Subs Addon"));
-  /* a language the app cannot match forgets the audio choice rather than keeping an old one */
+  /* a track without a language takes the place of the old choice and is told by its name alone */
   tm_put_audio(root, "tt1", "und", "Track 2");
-  assert(!tm_get_audio(root, "tt1", &g) && tm_get_sub(root, "tt1", &g));
+  assert(tm_get_sub(root, "tt1", &g) && tm_get_audio(root, "tt1", &g) && !g.lang[0] && !strcmp(g.label, "Track 2"));
+  TmCand named[] = { { "", "Track 1", NULL, 0 }, { "eng", "Track 2", NULL, 0 }, { "und", "track 2", NULL, 0 } };
+  assert(tm_pick(&g, named, 3) == 2);
+  /* ... or by the language its name says, however the rest of it changes */
+  tm_put_audio(root, "tt1", "", "English 5.1");
+  TmCand said[] = { { "", "Japanese", NULL, 0 }, { "", "English", NULL, 0 } };
+  assert(tm_get_audio(root, "tt1", &g) && tm_pick(&g, said, 2) == 1);
+  /* one that has neither forgets it rather than keeping an old one */
   tm_put_audio(root, "tt1", "", "");
   assert(!tm_get_audio(root, "tt1", &g));
 

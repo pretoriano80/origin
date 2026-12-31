@@ -1,0 +1,10 @@
+{
+  "1 rating": "1 beoordeling",
+  "The update folder cannot be used, or another update is under way": "De updatemap is niet te gebruiken, of er loopt al een andere update",
+  "The last download cannot be replaced: its installer may still be running": "De vorige download kan niet worden vervangen: het installatieprogramma is misschien nog open",
+  "The download could not be saved": "De download kon niet worden opgeslagen",
+  "The installer did not start": "Het installatieprogramma is niet gestart",
+  "Installing: Origin opens again in a moment": "Installeren: Origin opent zo weer",
+  "Check the Simkl app registration and request a new code": "Controleer de registratie van de Simkl-app en vraag een nieuwe code aan",
+  "Set up this service in history-apps.json first": "Stel deze dienst eerst in via history-apps.json"
+}

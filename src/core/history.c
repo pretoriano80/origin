@@ -313,6 +313,8 @@ typedef struct Pending {
   cJSON *fresh; /* the rotated grant, kept until it is saved: the old token is already spent */
   int tries;
   unsigned back, asked; /* times the profile came back; that count when the last write was asked */
+  int renewals; /* times the token could not be renewed for a passing reason */
+  double again; /* when it is asked for once more; 0: a request is out, or its answer is being saved */
   char payload[8][320];
   int count, service;
 } Pending;
@@ -397,6 +399,61 @@ static void refresh_saved(int result, void *ud) {
   forget_refresh(p);
 }
 
+static void renewed(int status, const unsigned char *body, size_t len, void *ud);
+/* 1: asked; 0: the request could not be made; -1: this device no longer has the app the grant belongs to */
+static int ask_renewal(Pending *p) {
+  char client[128], secret[128], buf[1024];
+  const char *refresh = js_str(p->owner, "refresh", "");
+  if (!registration(p->service, client, secret) || strcmp(js_str(p->owner, "client", ""), client))
+    return -1;
+  p->again = 0;
+  if (p->service == HISTORY_SIMKL) {
+    snprintf(buf, sizeof buf, "grant_type=refresh_token&client_id=%s&refresh_token=%s", client, refresh);
+    return !!simkl_post(client, "/oauth2/token", buf, renewed, p);
+  }
+  snprintf(buf, sizeof buf,
+           "{\"refresh_token\":\"%s\",\"client_id\":\"%s\",\"client_secret\":\"%s\","
+           "\"grant_type\":\"refresh_token\",\"redirect_uri\":\"urn:ietf:wg:oauth:2.0:oob\"}",
+           refresh, client, secret);
+  return !!net_post_json(TRAKT_AUTH "/oauth/token", buf, renewed, p);
+}
+static int owner_active(const Pending *p) {
+  return !*p->scope && cJSON_Compare(store_node(GRANT), p->owner, 1);
+}
+/* No network, or a service that is busy or down: the connection is as good as before, so nothing is said and the titles
+   wait. Half a minute, then twice as long each time: 7 more tries in about an hour. 0: that was the last one */
+#define RENEW_WAIT_S 30
+#define RENEW_TRIES 7
+static int renew_later(Pending *p) {
+  if (p->renewals >= RENEW_TRIES)
+    return 0;
+  p->again = app_now() + (RENEW_WAIT_S << p->renewals++);
+  return 1;
+}
+static void renew_failed(Pending *p, const char *why) {
+  if (owner_active(p))
+    toast(why, 3500, NULL);
+  forget_refresh(p);
+}
+void history_tick(void) {
+  if (!refreshes || device_kids_active())
+    return; /* (what waits stays: nothing goes out in Kids mode) */
+  for (Pending *p = refreshes, *next; p; p = next) {
+    next = p->next;
+    if (!p->again || app_now() < p->again)
+      continue;
+    if (!*p->scope && !owner_active(p)) { /* disconnected, or connected again, meanwhile */
+      forget_refresh(p);
+      continue;
+    }
+    int asked = ask_renewal(p);
+    if (asked < 0)
+      renew_failed(p, T("Reconnect watch history in Settings"));
+    else if (!asked && !renew_later(p))
+      renew_failed(p, T("Could not sync watch history"));
+  }
+}
+
 static void renewed(int status, const unsigned char *body, size_t len, void *ud) {
   (void)len;
   Pending *p = ud, *known = refreshes;
@@ -414,8 +471,15 @@ static void renewed(int status, const unsigned char *body, size_t len, void *ud)
     toast(T("Reconnect watch history in Settings"), 3500, NULL);
   } else if (p->fresh)
     save_active(p);
-  else if (!*p->scope && cJSON_Compare(store_node(GRANT), p->owner, 1))
-    toast(T("Reconnect watch history in Settings"), 3500, NULL);
+  else if (status == 400 || status == 401) { /* the grant was refused: only a new sign-in helps */
+    renew_failed(p, T("Reconnect watch history in Settings"));
+    return;
+  } else if (renew_later(p))
+    return;
+  else {
+    renew_failed(p, T("Could not sync watch history"));
+    return;
+  }
   forget_refresh(p);
 }
 
@@ -444,29 +508,20 @@ void history_completed(const char *imdb, int series, int season, int episode) {
         toast(T("Could not sync watch history"), 3500, NULL);
       return;
     }
-  char client[128], secret[128], buf[1024];
   Pending *p = calloc(1, sizeof *p);
-  if (p && registration(service, client, secret) && !strcmp(js_str(g, "client", ""), client)) {
-    p->owner = cJSON_Duplicate(g, 1);
-    strcpy(p->payload[p->count++], payload);
-    p->service = service;
-    unsigned request = 0;
-    if (p->owner && service == HISTORY_SIMKL) {
-      snprintf(buf, sizeof buf, "grant_type=refresh_token&client_id=%s&refresh_token=%s", client, refresh);
-      request = simkl_post(client, "/oauth2/token", buf, renewed, p);
-    } else if (p->owner) {
-      snprintf(buf, sizeof buf, "{\"refresh_token\":\"%s\",\"client_id\":\"%s\",\"client_secret\":\"%s\","
-               "\"grant_type\":\"refresh_token\",\"redirect_uri\":\"urn:ietf:wg:oauth:2.0:oob\"}", refresh, client, secret);
-      request = net_post_json(TRAKT_AUTH "/oauth/token", buf, renewed, p);
-    }
-    if (request) {
-      store_scope_observe(switched);
-      p->next = refreshes;
-      refreshes = p;
-      return;
-    }
-    cJSON_Delete(p->owner);
+  if (!p || !(p->owner = cJSON_Duplicate(g, 1))) {
+    free(p);
+    toast(T("Could not sync watch history"), 3500, NULL);
+    return;
   }
-  free(p);
-  toast(T("Reconnect watch history in Settings"), 3500, NULL);
+  strcpy(p->payload[p->count++], payload);
+  p->service = service;
+  store_scope_observe(switched);
+  p->next = refreshes;
+  refreshes = p;
+  int asked = ask_renewal(p);
+  if (asked < 0)
+    renew_failed(p, T("Reconnect watch history in Settings"));
+  else if (!asked)
+    renew_later(p);
 }

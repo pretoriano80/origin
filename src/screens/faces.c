@@ -18,6 +18,7 @@ static int memN;
 typedef struct {
   char name[128], id[16], img[600];
   int state; /* 0 asking, 1 err, 2 found (maybe no photo), 3 settled */
+  int lost; /* settled without IMDb's answer */
 } P;
 static struct {
   P p[MAXN];
@@ -55,10 +56,12 @@ static int lower_cp(int c) {
     return c + 32;
   if (c >= 0xc0 && c <= 0xde && c != 0xd7)
     return c + 32;
-  if (c >= 0x100 && c <= 0x17f && !(c >= 0x138 && c <= 0x148) && c != 0x178)
-    return (c & 1) ? c : c + 1;
-  if (c >= 0x139 && c <= 0x148)
+  if ((c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17e)) /* (here the capitals are the odd ones) */
     return (c & 1) ? c + 1 : c;
+  if (c >= 0x100 && c < 0x178 && c != 0x138)
+    return (c & 1) ? c : c + 1;
+  if (c >= 0x218 && c <= 0x21b) /* Romanian */
+    return c | 1;
   if (c == 0x178)
     return 0xff;
   return c;
@@ -67,13 +70,15 @@ static const char *FOLD[] = { "a\xc3\xa0\xc3\xa1\xc3\xa2\xc3\xa3\xc3\xa4\xc3\xa5
                               "c\xc3\xa7\xc4\x87\xc4\x8d",
                               "d\xc4\x8f\xc4\x91",
                               "e\xc3\xa8\xc3\xa9\xc3\xaa\xc3\xab\xc4\x93\xc4\x97\xc4\x99\xc4\x9b",
+                              "g\xc4\x9d\xc4\x9f\xc4\xa1\xc4\xa3",
                               "i\xc3\xac\xc3\xad\xc3\xae\xc3\xaf\xc4\xab\xc4\xaf\xc4\xb1",
-                              "l\xc5\x82\xc4\xbe\xc4\xba",
-                              "n\xc3\xb1\xc5\x84\xc5\x88",
+                              "k\xc4\xb7",
+                              "l\xc5\x82\xc4\xbe\xc4\xba\xc4\xbc",
+                              "n\xc3\xb1\xc5\x84\xc5\x88\xc5\x86",
                               "o\xc3\xb2\xc3\xb3\xc3\xb4\xc3\xb5\xc3\xb6\xc3\xb8\xc5\x8d\xc5\x91",
                               "r\xc5\x95\xc5\x99",
-                              "s\xc5\x9b\xc5\xa1\xc5\x9f",
-                              "t\xc5\xa5\xc5\xa3",
+                              "s\xc5\x9b\xc5\xa1\xc5\x9f\xc8\x99",
+                              "t\xc5\xa5\xc5\xa3\xc8\x9b",
                               "u\xc3\xb9\xc3\xba\xc3\xbb\xc3\xbc\xc5\xab\xc5\xaf\xc5\xb1",
                               "y\xc3\xbd\xc3\xbf",
                               "z\xc5\xba\xc5\xbc\xc5\xbe" };
@@ -120,6 +125,24 @@ static void norm(const char *in, char *out, size_t cap, int fold) {
     }
   }
   out[o] = 0;
+}
+static int next_letter(const unsigned char **s) {
+  int c;
+  do
+    c = utf8_next(s);
+  while (c >= 0x300 && c <= 0x36f); /* (an accent written on its own, after its letter) */
+  c = lower_cp(c);
+  int f = c >= 0xc0 && c <= 0x24f ? fold_cp(c) : 0;
+  return f ? f : c;
+}
+int name_cmp(const char *a, const char *b) {
+  const unsigned char *x = (const unsigned char *)a, *y = (const unsigned char *)b;
+  int c, d;
+  do {
+    c = next_letter(&x);
+    d = next_letter(&y);
+  } while (c && c == d);
+  return c != d ? c - d : strcmp(a, b);
 }
 /* what a name is kept under: a name in letters norm() drops (Japanese, Cyrillic, Arabic...) as it is written, or every
    one of them would be the same person */
@@ -416,6 +439,7 @@ static void stage_free(void) {
   for (int i = 0; i < F.n; i++)
     if (F.p[i].state == 1) { /* (not kept: nobody said there is no photo, the next visit asks again) */
       F.p[i].state = 3;
+      F.p[i].lost = 1;
       if (F.cb)
         F.cb(i, F.p[i].id, "", F.ud);
     }
@@ -432,6 +456,16 @@ void faces_tick(void) {
       F.p[i].img[0] = 0;
     }
   round_start();
+}
+int faces_person(int i, char *id, int cap) {
+  if (i < 0 || i >= F.n)
+    return FACE_LOST;
+  const P *p = &F.p[i];
+  if (p->id[0]) {
+    snprintf(id, (size_t)cap, "%s", p->id);
+    return FACE_KNOWN;
+  }
+  return !p->state ? FACE_ASKING : p->state == 1 || p->lost ? FACE_LOST : FACE_NONE;
 }
 void faces_cancel(void) {
   F.gen++;

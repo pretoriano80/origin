@@ -68,14 +68,15 @@ void tm_put_audio(cJSON *root, const char *key, const char *lang, const char *la
   lang_of(lang, lg);
   clip(lb, sizeof lb, label);
   const char *fields[] = { lg, lb };
-  cJSON *a = *lg ? cJSON_CreateStringArray(fields, 2) : NULL;
-  if (!*lg || a)
+  int told = *lg || *lb; /* (a track without a language is told by its name, as a subtitle is) */
+  cJSON *a = told ? cJSON_CreateStringArray(fields, 2) : NULL;
+  if (!told || a)
     save_member(root, key, "a", a);
 }
 int tm_get_audio(const cJSON *root, const char *key, TmPick *out) {
   const cJSON *e = cJSON_IsObject(root) && key ? cJSON_GetObjectItemCaseSensitive(root, key) : NULL;
   const cJSON *a = e ? cJSON_GetObjectItemCaseSensitive(e, "a") : NULL;
-  if (!cJSON_IsArray(a) || !*str_at(a, 0))
+  if (!cJSON_IsArray(a) || (!*str_at(a, 0) && !*str_at(a, 1)))
     return 0;
   memset(out, 0, sizeof *out);
   out->kind = TM_AUDIO;
@@ -137,10 +138,12 @@ int tm_same_label(const char *a, const char *b) {
 int tm_match_score(const TmPick *want, const TmCand *candidate) {
   if (!want || !candidate || want->kind == TM_SUB_OFF)
     return 0;
-  char lang[8];
-  lang_of(candidate->lang, lang);
+  char lang[8], chosen[8];
+  int file = want->kind != TM_SUB_ADDON; /* a track of a file without a language: the one its name says, if any */
+  lang_of(file ? subs_track_lang(candidate->lang, candidate->label) : candidate->lang, lang);
+  lang_of(file ? subs_track_lang(want->lang, want->label) : want->lang, chosen);
   int same = tm_same_label(want->label, candidate->label);
-  if (want->lang[0] ? !subs_lang_match(want->lang, lang) : (lang[0] || !same))
+  if (chosen[0] ? !subs_lang_match(chosen, lang) : (lang[0] || !same))
     return 0;
   if (want->kind == TM_SUB_EMBEDDED && !!candidate->forced != !!want->forced)
     return 0;

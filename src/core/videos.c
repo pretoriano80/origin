@@ -1,6 +1,7 @@
 /* See videos.h. */
 #include "core/videos.h"
 #include "core/json.h"
+#include "core/trailer_youtube.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -211,4 +212,31 @@ int vid_order(const cJSON *videos, int *idx, int max) {
     idx[i] = o[i].i;
   free(o);
   return n;
+}
+int vid_link(const char *url, char *out, size_t cap) {
+  static const char *host[] = { "www.youtube.com/", "youtube.com/", "m.youtube.com/", "youtu.be/" };
+  static const char *page[] = { "watch?v=", "shorts/", "live/" };
+  if (!url || strncasecmp(url, "https://", 8))
+    return 0;
+  const char *p = NULL;
+  for (int i = 0; i < 4 && !p; i++)
+    if (!strncasecmp(url + 8, host[i], strlen(host[i]))) {
+      p = url + 8 + strlen(host[i]);
+      int known = i == 3;
+      for (int k = 0; k < 3 && !known; k++)
+        if (!strncmp(p, page[k], strlen(page[k]))) {
+          p += strlen(page[k]);
+          known = 1;
+        }
+      if (!known)
+        return 0;
+    }
+  if (!p)
+    return 0;
+  size_t n = strcspn(p, "?&#/");
+  if (n >= cap)
+    return 0;
+  memcpy(out, p, n);
+  out[n] = 0;
+  return valid_yt(out);
 }

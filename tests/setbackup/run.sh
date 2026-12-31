@@ -9,5 +9,5 @@ cc -std=c11 -D_GNU_SOURCE -Wall -Wextra -O1 -g ${SB_ASAN:+-fsanitize=address,und
 KEYS=$(tr '\n' ' ' < "$ROOT/src/screens/settings.c" | grep -oE 'set_s\( *[^,()]+(\[[^]]*\])?, *"[A-Za-z][A-Za-z0-9]*"' | sed 's/.*"\(.*\)"/\1/' | sort -u)
 [ "$(echo "$KEYS" | wc -l)" -gt 90 ]
 LEFT=$("$OUT/setbackup_test" $KEYS | sort | tr '\n' ' ')
-[ "$LEFT" = "ext4Drive homeFrom kidsAgeSetup kidsLiveSetup netLogs " ] || { echo "not in core/setbackup.c: $LEFT"; exit 1; }
+[ "$LEFT" = "ext4Drive homeFrom kidsAgeSetup kidsLiveSetup netLogs svcTicks " ] || { echo "not in core/setbackup.c: $LEFT"; exit 1; }
 echo "every setting is known"

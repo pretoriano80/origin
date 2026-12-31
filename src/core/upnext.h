@@ -24,6 +24,9 @@ enum { AIRS_NOT, AIRS_HOURS, AIRS_TODAY, AIRS_TOMORROW, AIRS_DAYS };
 int sb_airs_in(time_t now, time_t at, int *n);
 time_t sb_airs_change(time_t now, time_t at); /* when that answer changes next; 0: it is out */
 
+/* an episode's number, to show or to compare: addons give it as "episode" or as "number"; none when it has neither.
+   (The watched marks go by "episode" alone, as stremio-core's do: see sb_video_order) */
+double sb_video_number(const cJSON *v, double none);
 int sb_video_is_tba(const cJSON *v);
 /* the latest valid released or firstAired of an episode, a date alone being midnight UTC */
 int sb_video_release_at(const cJSON *v, time_t *out);

@@ -35,9 +35,19 @@ typedef struct {
   int profileIndex; /* Nuvio's profile (1 = the primary), 0: none */
 } PartyIdentity;
 
-enum { PE_MEMBER_JOINED = 1, PE_MEMBER_LEFT, PE_REMOVED, PE_ENDED, PE_MEDIA, PE_CONTROL, PE_NOTICE, PE_CAUGHT_UP };
-/* name: the member's; PE_MEDIA: media is the new one; PE_CONTROL: flag is the new host-only; PE_NOTICE: action is PN_*
- */
+enum {
+  PE_MEMBER_JOINED = 1,
+  PE_MEMBER_LEFT,
+  PE_REMOVED,
+  PE_ENDED,
+  PE_MEDIA,
+  PE_CONTROL,
+  PE_NOTICE,
+  PE_CAUGHT_UP,
+  PE_HOST_AWAY
+};
+/* name: the member's; PE_MEDIA: media is the new one; PE_CONTROL: flag is the new host-only; PE_NOTICE: action is PN_*;
+   PE_HOST_AWAY: the host has the controls, left the film paused and is off the channel: Play goes on here alone */
 typedef struct {
   int ev;
   char name[64];

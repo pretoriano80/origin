@@ -17,8 +17,9 @@ static void lang(const char *pref, int audioOn, const char *audio, const char *u
 }
 static void pick(const char *json, const char *two, const char *region, const char *wantKey) {
   cJSON *j = cJSON_Parse(json);
-  char key[20], name[64];
-  int got = trailerloc_pick(j, two, region, key, name);
+  TrailerLoc l[TRAILERLOC_MAX];
+  int got = trailerloc_pick(j, two, region, l, TRAILERLOC_MAX);
+  const char *key = l[0].key;
   int pass = wantKey ? got && !strcmp(key, wantKey) : !got;
   fails += !pass;
   printf("%s %s %s -> %s\n", pass ? "ok  " : "FAIL", two, region, got ? key : "none");
@@ -27,8 +28,9 @@ static void pick(const char *json, const char *two, const char *region, const ch
 
 static void own(const char *json, const char *two, const char *region, const char *wantKey) {
   cJSON *j = cJSON_Parse(json);
-  char key[20], name[64];
-  int got = trailerloc_own(j, two, region, key, name);
+  TrailerLoc l[TRAILERLOC_MAX];
+  int got = trailerloc_own(j, two, region, l, TRAILERLOC_MAX);
+  const char *key = l[0].key;
   int pass = wantKey ? got && !strcmp(key, wantKey) : !got;
   fails += !pass;
   printf("%s addon's, %s %s -> %s\n", pass ? "ok  " : "FAIL", two, region, got ? key : "none");

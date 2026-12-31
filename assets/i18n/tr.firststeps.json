@@ -1,0 +1,12 @@
+{
+  "Show the welcome guide again": "Karşılama rehberini yeniden göster",
+  "The pages shown the first time the app opened": "Uygulama ilk açıldığında gösterilen sayfalar",
+  "Kids mode": "Çocuk modu",
+  "Add a profile for the child first": "Önce çocuk için bir profil ekleyin",
+  "Switch to the child’s profile first": "Önce çocuğun profiline geçin",
+  "Set a PIN for this profile first": "Önce bu profil için bir PIN belirleyin",
+  "Kids mode needs a TMDB key": "Çocuk modu için TMDB anahtarı gerekir",
+  "The age ratings come from TMDB. Without a key the child finds no films or series. Add it in Settings › Keys.": "Yaş sınırları TMDB’den gelir. Anahtar olmadan çocuk film ya da dizi bulamaz. Ayarlar › Anahtarlar’dan ekleyin.",
+  "A parent needs to add a TMDB key in Settings › Keys to check ratings.": "Yaş sınırlarını denetlemek için bir ebeveynin Ayarlar › Anahtarlar’dan TMDB anahtarı eklemesi gerekir.",
+  "Play automatically. Change it in Settings › Autoplay": "Otomatik oynat. Ayarlar › Otomatik oynatma bölümünden değişir"
+}

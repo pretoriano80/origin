@@ -10,4 +10,8 @@ typedef enum {
   UM_FS /* a drive, in a filesystem this app does not know: mnt and fs are filled in */
 } UsbMountVerdict;
 UsbMountVerdict usb_mount_line(const char *line, char *mnt, size_t mnn, char *fs, size_t fsn);
+/* whether a drive is taken over the best one so far (want: 2 the cache is on it now, 1 it is switched on, 0 neither) */
+static inline int usb_better(int want, long freeMb, int bestWant, long bestFreeMb) {
+  return want != bestWant ? want > bestWant : freeMb > bestFreeMb;
+}
 #endif

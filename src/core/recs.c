@@ -2455,13 +2455,29 @@ static void pump_wants(void) {
 }
 /* the library's strongest seeds, in slices of SLICE_US (a big library is hundreds of entries). If the library or the
    store changes under the walk it starts again (the walk holds a pointer into the library) */
-static GSeed gAll[256];
+static GSeed gAll[RECS_MAX_SEEDS];
+static double gW[RECS_MAX_SEEDS]; /* their weights, for the walk (the run sorts gAll) */
 static cJSON *gIt;
 static int gN, gRestart;
 static unsigned gLib, gSer, curSig;
 static int cmp_seed(const void *a, const void *b) {
   double x = ((const GSeed *)a)->w, y = ((const GSeed *)b)->w;
   return x < y ? 1 : x > y ? -1 : 0;
+}
+/* the stretches in which "Pause history" was on: their titles are left out for good, not only while it is on */
+static void pause_note(void) {
+  int on = recs_paused();
+  if (!on && !store_node("recsPauses"))
+    return;
+  cJSON *l = store_branch("recsPauses", 1);
+  time_t t = time(NULL);
+  struct tm g;
+  char now[32];
+  gmtime_r(&t, &g);
+  strftime(now, sizeof now, "%Y-%m-%dT%H:%M:%S.000Z", &g);
+  cJSON *kept = l && recs_pause_note(l, on, now) ? cJSON_Duplicate(l, 1) : NULL;
+  if (kept)
+    store_set_node("recsPauses", kept); /* (saved now, as the switch is) */
 }
 static void gather_begin(void) {
   const cJSON *l = lib_all();
@@ -2490,7 +2506,7 @@ static void run_post(void) {
     int mb = plat_mem_total_mb();
     c->lowMem = mb > 0 && mb <= 1200;
   }
-  c->nseeds = gN < RECS_MAX_SEEDS ? gN : RECS_MAX_SEEDS;
+  c->nseeds = gN;
   memcpy(c->seeds, gAll, sizeof(GSeed) * (size_t)c->nseeds);
   const cJSON *dm = store_node("recsDismissed"), *d;
   int n = cJSON_IsArray(dm) ? cJSON_GetArraySize(dm) : 0, skip = n > 600 ? n - 600 : 0;
@@ -2529,7 +2545,7 @@ static int gather_step(double now, double *startAt) {
   long long t0 = us_now();
   long today = today_days();
   int k = 0;
-  while (gIt && gN < 256) {
+  while (gIt) {
     const cJSON *it = gIt;
     gIt = gIt->next;
     const char *id = rjs(it, "_id"), *ty = rjs(it, "type");
@@ -2544,9 +2560,15 @@ static int gather_step(double now, double *startAt) {
         lw = rjs(it, "_mtime");
       long d = recs_days(lw);
       double age = d ? (double)(today - d) : 365;
-      double w = recs_seed_weight(age, frac, marked, series, eps);
-      if (w > 0.001) {
-        GSeed *x = &gAll[gN++];
+      double w = recs_pause_in(store_node("recsPauses"), lw) /* (watched while the history was paused) */
+                     ? 0
+                     : recs_seed_weight(age, frac, marked, series, eps);
+      int at = w > 0.001 ? recs_seed_slot(gW, gN, w) : -1;
+      if (at >= 0) {
+        GSeed *x = &gAll[at];
+        if (at == gN)
+          gN++;
+        gW[at] = w;
         memset(x, 0, sizeof *x);
         snprintf(x->imdb, sizeof x->imdb, "%s", id);
         x->tk = series ? 't' : 'm';
@@ -2732,6 +2754,7 @@ void recs_tick(void) {
   }
   {
     if (store_serial() != sigSer) {
+      pause_note();
       sigSer = store_serial();
       char s2[200];
       unsigned h = settings_sig(s2, sizeof s2);
@@ -2766,7 +2789,10 @@ void recs_tick(void) {
       for (int pg = 0; pg < NPG_SAVED; pg++)
         shaky |= pgs[pg] && (pgs[pg]->h.ver & PG_SHAKY);
       pthread_mutex_unlock(&mu);
-      startAt = now + (__atomic_load_n(&wlastOk, __ATOMIC_ACQUIRE) && !shaky ? RESULT_AGE : 300);
+      static int failed; /* runs in a row that gave nothing: the first are asked again soon (the network came late) */
+      int ok = __atomic_load_n(&wlastOk, __ATOMIC_ACQUIRE);
+      failed = ok ? 0 : failed + 1;
+      startAt = now + (ok && !shaky ? RESULT_AGE : failed == 1 ? 30 : failed == 2 ? 60 : 300);
     }
   }
   if (!on) {

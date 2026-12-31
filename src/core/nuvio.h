@@ -33,7 +33,7 @@ int nv_profile_count(void);
    catalogue has not come yet: the colour and initial then */
 typedef struct {
   int index;
-  char name[64];
+  char name[96]; /* (the PIN pad also shows a sentence here: "Parent PIN for this TV", two bytes a letter in Russian) */
   unsigned color;
   int pin;
   int primaryAddons;
@@ -47,6 +47,7 @@ void nv_profile_add(
     const char *name, NvDoneCb cb,
     void *ud); /* one more profile on the account, using the primary's addons; cb after the list is pulled again */
 void nv_profile_select(int index); /* another profile: its data swapped in from this device's kept copy, no download */
+int nv_profile_gone(void); /* the one in use was deleted in Nuvio's app: nothing is synced until another is chosen */
 int nv_profile_kept(int index); /* this device already holds that profile's copy */
 void nv_scope(int index, char *out, size_t cap);
 const char *nv_user_key(void); /* account and profile: whose a remembered stream is */
@@ -54,9 +55,10 @@ const char *nv_user_key(void); /* account and profile: whose a remembered stream
 /* the chosen profile's addons and library (with progress and watched history) */
 void nv_addons_force_next(void); /* the next addon sync asks every manifest again (Sync now) */
 int nv_addons_pending(void); /* an addon sync is out */
-void nv_sync_addons(void (*cb)(int changed, void *ud), void *ud);
+void nv_sync_addons(void (*cb)(int changed, void *ud), void *ud); /* (as sb_sync_addons) */
 void nv_sync_library(void (*cb)(int changed, void *ud), void *ud);
 unsigned nv_lib_sync_age(void); /* ms since the last library sync began (huge when none yet) */
+void nv_names_again(void); /* the addons changed: the titles nobody had a name for are asked about again */
 void nv_push_soon(void); /* a change here: synced a few seconds later */
 int nv_has_tmdb_key(void); /* the signed-in account keeps a TMDB key (seen at the last sync) */
 void nv_use_tmdb_key(void); /* use that key here: the user's own one goes */

@@ -23,12 +23,15 @@ enum {
   NNTP_OK = 0,
   NNTP_MISSING = -1, /* the server does not have the article (430) */
   NNTP_AUTH = -2, /* the sign-in was refused */
-  NNTP_NET = -3, /* no connection, or it broke or timed out */
+  NNTP_NET = -3, /* no connection, or it broke */
   NNTP_PROTO = -4, /* an answer that makes no sense */
-  NNTP_BUSY = -5 /* the server refuses more connections now (400, 502 at the greeting) */
+  NNTP_BUSY = -5, /* the server refuses more connections now (400, 502 at the greeting) */
+  NNTP_QUIET = -6 /* nothing came from it for as long as it was waited for */
 };
-/* connects and signs in; NULL with *err (and why, for the log) when it cannot */
-NntpConn *nntp_open(const NntpServer *sv, int *err, char *why, size_t whyCap);
+/* connects and signs in; NULL with *err (and why, for the log) when it cannot. waitMs: the longest wait for the next
+   bytes, here and in the calls below until nntp_wait changes it; a wait ends soon after *stop (or NULL) is set */
+NntpConn *nntp_open(const NntpServer *sv, int waitMs, const volatile int *stop, int *err, char *why, size_t whyCap);
+void nntp_wait(NntpConn *c, int waitMs);
 /* the article's body, dot-unstuffed, lines ending in "\n" (malloc'd in *out, *len bytes): NNTP_OK or NNTP_* */
 int nntp_body(NntpConn *c, const char *msgid, char **out, size_t *len);
 /* whether the server has the article, without its body: NNTP_OK, NNTP_MISSING or an error */

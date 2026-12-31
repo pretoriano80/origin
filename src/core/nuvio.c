@@ -29,6 +29,7 @@
 #include "sbkeys.h"
 #include "cJSON.h"
 #include <SDL2/SDL.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -521,7 +522,7 @@ int nv_logout(void) {
   creds_forget();
   tmdb_key_clear_nuvio(); /* (the account's own key goes with it) */
   static const char *const k[] = { "nvAccess", "nvRefresh", "nvExp",   "nvUser", "nvProfiles", "nvProfile",
-                                   "nvOwner",  "acctKind",  "nvAvCat", "nvAvAt", "nvHasTmdb" };
+                                   "nvOwner",  "acctKind",  "nvAvCat", "nvAvAt", "nvHasTmdb",  "nvTaken" };
   for (unsigned i = 0; i < sizeof k / sizeof *k; i++)
     store_remove(k[i]);
   for (int i = 0; i < NSCOPED && !aside; i++)
@@ -770,7 +771,16 @@ static void on_poll(int st, const cJSON *j, void *ud) {
   double pi = js_num(row, "poll_interval_seconds", 0);
   if (pi >= 2)
     qrPoll = pi;
-  if (st == 200 && (!strcmp(status, "expired") || !strcmp(status, "used") || !strcmp(status, "cancelled")))
+  /* the page's own session ends too (an hour, and a device that slept with the page open is past it): its code can no
+     longer be asked about, and the page gets another. A new session refused before it was ever answered gets no third
+     one at once, but in a minute: it may be this device again, asleep before the first answer. (403 as the page of a
+     filter or of the server's front is no word about the session) */
+  static time_t refusedAt;
+  time_t t = time(NULL);
+  int no = st == 401 || (st == 403 && cJSON_IsObject(j));
+  int spent = no && (!refusedAt || t < refusedAt || t - refusedAt >= 60);
+  refusedAt = st == 200 ? 0 : spent ? t : refusedAt;
+  if (spent || (st == 200 && (!strcmp(status, "expired") || !strcmp(status, "used") || !strcmp(status, "cancelled"))))
     x->cb(0, "expired", x->ud);
   else
     x->cb(0, st == 200 ? "pending" : "network", x->ud);
@@ -893,6 +903,26 @@ static void avatars_pull(void) {
   avAskedAt = mono;
   rpc("get_avatar_catalog", NULL, on_avatars, NULL);
 }
+static int listed(const cJSON *ps, int index) {
+  const cJSON *p;
+  cJSON_ArrayForEach(p, ps)
+    if ((int)js_num(p, "i", 0) == index)
+      return 1;
+  return 0;
+}
+int nv_profile_gone(void) {
+  const cJSON *ps = store_node("nvProfiles");
+  int cur = nv_profile_current();
+  return cur > 0 && acct_is_nuvio() && nv_signed_in() && cJSON_GetArraySize(ps) > 0 &&
+         (!listed(ps, cur) || atoi(store_get("nvTaken", "0")) == cur);
+}
+/* what this device kept for a profile: gone with it, or the next one made in its place would find it */
+static void forget_kept(int index) {
+  char s[160], f[170];
+  nv_scope(index, s, sizeof s);
+  snprintf(f, sizeof f, "%s.", s); /* (p1. is not p10.) */
+  store_scope_forget(f);
+}
 static void on_profiles(int st, const cJSON *j, void *ud) {
   Box *x = ud;
   if (st != 200 || !cJSON_IsArray(j)) {
@@ -925,7 +955,11 @@ static void on_profiles(int st, const cJSON *j, void *ud) {
       cJSON_AddStringToObject(p, "au", au);
     cJSON_AddItemToArray(out, p);
   }
-  if (!cJSON_GetArraySize(out)) {
+  const cJSON *was = store_node("nvProfiles");
+  if (!cJSON_GetArraySize(out) && cJSON_GetArraySize(was) > 1) {
+    cJSON_Delete(out); /* (an account that has profiles always has its first one: an empty list says nothing) */
+    out = cJSON_Duplicate(was, 1);
+  } else if (!cJSON_GetArraySize(out)) {
     cJSON *p = cJSON_CreateObject();
     cJSON_AddNumberToObject(p, "i", 1);
     cJSON_AddStringToObject(p, "name", "Profile 1");
@@ -934,9 +968,25 @@ static void on_profiles(int st, const cJSON *j, void *ud) {
     cJSON_AddBoolToObject(p, "pa", 0);
     cJSON_AddItemToArray(out, p);
   }
-  int whose = addon_profile();
+  int whose = addon_profile(), cur = nv_profile_current();
+  const cJSON *p;
+  cJSON_ArrayForEach(p, was) { /* deleted in Nuvio's app (the one in use: when another is chosen) */
+    int idx = (int)js_num(p, "i", 0);
+    if (idx > 0 && idx != cur && !listed(out, idx))
+      forget_kept(idx);
+  }
+  int gone = nv_profile_gone();
   store_set_node("nvProfiles", out);
-  if (nv_profile_current() && addon_profile() != whose)
+  if (gone && listed(out, cur)) { /* a new one in the deleted one's place: what is in use here is not its own */
+    char v[16];
+    snprintf(v, sizeof v, "%d", cur);
+    store_set("nvTaken", v);
+  }
+  if (nv_profile_gone()) {
+    fprintf(stderr, "[nuvio] the profile in use is not in the account any more\n");
+    syncGen++; /* (nothing more is sent for it) */
+  }
+  if (cur && !nv_profile_gone() && addon_profile() != whose)
     sync_addons_again(); /* "uses the main profile's addons" was changed in Nuvio's app: this profile's list is another
                           */
   avatars_pull();
@@ -1023,7 +1073,7 @@ void nv_profile_verify_pin(int index, const char *pin, NvDoneCb cb, void *ud) {
 }
 int nv_profile_kept(int index) { /* this device already holds that profile's addons and library */
   if (index == nv_profile_current())
-    return sb_addons_account() != NULL;
+    return sb_addons_account() != NULL && !nv_profile_gone();
   char s[160], p[1400];
   struct stat st;
   nv_scope(index, s, sizeof s);
@@ -1069,10 +1119,7 @@ static void on_add_pushed(int st, const cJSON *j, void *ud) {
     add_fail(x);
     return;
   }
-  char s[160], p[1400];
-  nv_scope(x->index, s, sizeof s);
-  snprintf(p, sizeof p, "%s/acct/%s.json", store_data_dir(), s);
-  remove(p); /* (a slot freed on the phone: never the old profile's copy) */
+  forget_kept(x->index); /* (a slot freed on the phone: never the old profile's copy) */
   nv_pull_profiles(x->cb, x->ud);
   free(x);
 }
@@ -1145,16 +1192,21 @@ void nv_profile_add(const char *name, NvDoneCb cb, void *ud) {
 void nv_profile_select(int index) {
   if (device_kids_active())
     return;
-  int cur = nv_profile_current();
-  if (cur == index)
+  int cur = nv_profile_current(), left = nv_profile_gone();
+  if (cur == index && !left)
     return;
   char from[160], to[160];
   if (cur)
     nv_scope(cur, from, sizeof from);
   nv_scope(index, to, sizeof to);
   syncGen++;
-  store_scope_swap(cur ? from : NULL, to, SCOPED,
+  if (left && cur == index)
+    forget_kept(cur); /* (its place is taken: the new one starts with nothing) */
+  store_scope_swap(cur && cur != index ? from : NULL, to, SCOPED,
                    NSCOPED); /* the old profile's data set aside, this one's back: instant, nothing downloaded */
+  if (left && cur != index)
+    forget_kept(cur);
+  store_remove("nvTaken");
   char v[16];
   snprintf(v, sizeof v, "%d", index);
   store_set("nvProfile", v);
@@ -1409,10 +1461,12 @@ static void on_addons(int st, const cJSON *j, void *ud) {
   AddReq *r = ud;
   if (st == 200 && cJSON_IsArray(j))
     addons_from_rows(r, j);
-  else
-    add_end(r, 0);
+  else {
+    if (r->gen == syncGen && !cJSON_GetArraySize(sb_addons_account()))
+      addonsRetryAt = (double)time(NULL) + 15; /* (a profile's first time here: without them nothing plays) */
+    add_end(r, -1);
+  }
 }
-
 /* the profile's saved keys (Nuvio's own apps keep them per profile): its TMDB key turns on the recommendations without
    anyone typing one. Only a few names come back: the rows hold other services' keys too, which are left alone */
 static int credsAsked; /* Settings > Keys asked for the account's key: say when none comes */
@@ -1509,9 +1563,9 @@ static void on_home_cats(int st, const cJSON *j, void *ud) {
   sync_home_changed(); /* Home is asked again with the new order, in a pause of the remote */
 }
 void nv_sync_addons(void (*cb)(int, void *), void *ud) {
-  if (!nv_signed_in() || !nv_profile_current() || !store_get("nvOwner", NULL)) {
+  if (!nv_signed_in() || !nv_profile_current() || nv_profile_gone() || !store_get("nvOwner", NULL)) {
     if (cb)
-      cb(0, ud);
+      cb(-1, ud);
     return;
   }
   if (!tmdb_builtin())
@@ -1550,9 +1604,10 @@ typedef struct Job {
   cJSON *snap, *walk;
   unsigned libV;
   double startMs, last;
+  double mark; /* the snapshot, as lib_change_ms counts: what it holds was changed before, what comes after it, later */
   char scope[160], client[48];
   int done;
-  cJSON *rows[3], *prevIds, *prevLocalIds, *prevW;
+  cJSON *rows[3], *prevIds, *prevLocalIds, *prevW, *prevSent;
   NmIn in;
   NmOut out;
 } Job;
@@ -1598,6 +1653,7 @@ static void job_free(Job *j) {
   cJSON_Delete(j->prevIds);
   cJSON_Delete(j->prevLocalIds);
   cJSON_Delete(j->prevW);
+  cJSON_Delete(j->prevSent);
   nm_out_free(&j->out);
   free(j);
 }
@@ -1676,6 +1732,7 @@ static void on_pull(int st, const unsigned char *b, size_t n, void *ud) {
     j->tell = libHooks && libHooks->arriving();
     j->walk = lib_all()->child;
     j->libV = lib_version();
+    j->mark = lib_change_ms();
     j->phase = J_SNAP;
     return;
   }
@@ -1729,9 +1786,19 @@ static void *merge_thread(void *a) {
   j->prevIds = kept ? cJSON_DetachItemFromObjectCaseSensitive(kept, "ids") : NULL;
   j->prevLocalIds = kept ? cJSON_DetachItemFromObjectCaseSensitive(kept, "localIds") : NULL;
   j->prevW = kept ? cJSON_DetachItemFromObjectCaseSensitive(kept, "w") : NULL;
-  cJSON_Delete(kept);
   NmIn *in = &j->in;
   memset(in, 0, sizeof *in);
+  /* "at" is the sync these lists come from. Unless that is the last one the account took whole, what it sent may not be
+     there: marks added go up again, marks taken off are still to be taken off */
+  const cJSON *at = cJSON_GetObjectItemCaseSensitive(kept, "at");
+  in->oldKeys = !cJSON_IsNumber(at);
+  if (!in->oldKeys && at->valuedouble != j->last) {
+    j->prevSent = cJSON_DetachItemFromObjectCaseSensitive(kept, "wOn");
+    cJSON *off = cJSON_GetObjectItemCaseSensitive(kept, "wOff"), *e;
+    while (cJSON_IsArray(j->prevW) && off && (e = off->child))
+      cJSON_AddItemToArray(j->prevW, cJSON_DetachItemViaPointer(off, e));
+  }
+  cJSON_Delete(kept);
   in->lib = j->snap;
   in->rLib = j->rows[0];
   in->rProg = j->rows[1];
@@ -1739,6 +1806,7 @@ static void *merge_thread(void *a) {
   in->prevIds = j->prevIds;
   in->prevLocalIds = j->prevLocalIds;
   in->prevW = j->prevW;
+  in->prevSent = j->prevSent;
   in->last = j->last;
   in->now = j->startMs;
   in->profile = j->profile;
@@ -1759,6 +1827,9 @@ static void *merge_thread(void *a) {
     cJSON_AddItemReferenceToObject(o, "ids", j->out.libIds);
     cJSON_AddItemReferenceToObject(o, "localIds", j->out.libLocalIds);
     cJSON_AddItemReferenceToObject(o, "w", j->out.wKeys);
+    cJSON_AddItemReferenceToObject(o, "wOn", j->out.wOn);
+    cJSON_AddItemReferenceToObject(o, "wOff", j->out.wOff);
+    cJSON_AddNumberToObject(o, "at", j->mark);
     char *t = cJSON_PrintUnformatted(o);
     cJSON_Delete(o);
     if (t) {
@@ -1772,7 +1843,7 @@ static void *merge_thread(void *a) {
   return NULL;
 }
 void nv_sync_library(void (*cb)(int, void *), void *ud) {
-  if (!acct_is_nuvio() || !nv_signed_in() || !nv_profile_current()) {
+  if (!acct_is_nuvio() || !nv_signed_in() || !nv_profile_current() || nv_profile_gone()) {
     if (cb)
       cb(0, ud);
     return;
@@ -1838,13 +1909,57 @@ static void on_meta_fill(cJSON *m, void *ud) {
     }
   }
 }
+/* When a title without a name may be asked about again: one that no addon knows would be asked of each of them at every
+   sync. Half an hour later, then after twice as long each time, up to a day; at once with other addons or in another
+   profile */
+#define NAMELESS 512
+#define NAME_AGAIN_S 1800
+#define NAME_AGAIN_MAX_S 86400
+static struct {
+  unsigned long long id; /* (the FNV-1a of the id, which an addon may make as long as it likes) */
+  double due, wait;
+} nameless[NAMELESS];
+static int nNameless, nextNameless, namesGen;
+void nv_names_again(void) {
+  nNameless = nextNameless = 0;
+}
+static int name_due(const char *id, double now) {
+  int i = 0;
+  unsigned long long h = 14695981039346656037ULL;
+  for (const char *p = id; *p; p++)
+    h = (h ^ (unsigned char)*p) * 1099511628211ULL;
+  while (i < nNameless && nameless[i].id != h)
+    i++;
+  if (i < nNameless && now < nameless[i].due)
+    return 0;
+  if (i == nNameless) {
+    if (nNameless < NAMELESS)
+      nNameless++;
+    else { /* (full: the place of the one met longest ago) */
+      i = nextNameless;
+      nextNameless = (nextNameless + 1) % NAMELESS;
+    }
+    nameless[i].id = h;
+    nameless[i].wait = NAME_AGAIN_S / 2.0;
+  }
+  nameless[i].wait = fmin(nameless[i].wait * 2, NAME_AGAIN_MAX_S);
+  nameless[i].due = now + nameless[i].wait;
+  return 1;
+}
 static void fill_names(void) {
   int n = 0;
+  double now = SDL_GetTicks() / 1000.0;
+  if (player_open())
+    return; /* (the sync after the film asks) */
+  if (namesGen != syncGen) {
+    namesGen = syncGen;
+    nv_names_again();
+  }
   cJSON *it;
   cJSON_ArrayForEach(it, lib_all()) {
     if (n >= 40)
       break;
-    if (js_str(it, "name", "")[0])
+    if (js_str(it, "name", "")[0] || !name_due(js_str(it, "_id", ""), now))
       continue;
     sb_meta(js_str(it, "type", "movie"), js_str(it, "_id", ""), on_meta_fill, strdup(js_str(it, "_id", "")));
     n++;
@@ -1852,7 +1967,7 @@ static void fill_names(void) {
 }
 #define SNAP_SLICE 40
 #define APPLY_SLICE 40
-/* The pushes of one sync. nvLastSync moves to the sync's start once all of them were taken, not before: the watched
+/* The pushes of one sync. nvLastSync moves to the sync's snapshot once all of them were taken, not before: the watched
    keys kept for the next merge already list what was pushed, so after a push that failed the next sync found titles
    watched here in the keys, missing from the answer and not changed since nvLastSync, read them as unwatched on the
    phone and unwatched them here. With nvLastSync left where it was, they count as changed here since the last sync,
@@ -1930,6 +2045,7 @@ static void job_tick(Job *j) {
       j->snap = cJSON_CreateObject();
       j->walk = lib_all()->child;
       j->libV = lib_version();
+      j->mark = lib_change_ms();
       return;
     } /* changed under the walk (it holds a pointer in) */
     for (int k = 0; k < SNAP_SLICE && j->walk; k++, j->walk = j->walk->next) {
@@ -1951,7 +2067,7 @@ static void job_tick(Job *j) {
       pthread_detach(t);
     return;
   }
-  /* J_APPLY: into the live library; a title changed here since the walk began is left for the next sync */
+  /* J_APPLY: into the live library; a title changed here since the walk began keeps its place for the next sync */
   cJSON *lib = lib_all();
   NmOut *o = &j->out;
   for (int k = 0; k < APPLY_SLICE && j->at < o->nChanged; k++, j->at++) {
@@ -1959,8 +2075,12 @@ static void job_tick(Job *j) {
     const char *id = js_str(it, "_id", "");
     cJSON *live = cJSON_GetObjectItemCaseSensitive(lib, id); /* (not lib_get: this loop swaps titles, and lib_get's
                                                                   index is only built again after store_set_node) */
-    if (live && nm_row_ms(cJSON_GetObjectItemCaseSensitive(live, "_mtime")) >= j->startMs - 1000)
+    if (live && js_num(live, "nvAt", 0) != js_num(it, "nvAt", 0)) {
+      nm_into_live(live, it, j->mark);
+      nm_tell_into_live(live, it, j->mark, j->startMs);
+      j->changed = 1;
       continue;
+    }
     cJSON_DetachItemViaPointer(j->snap, it);
     if (live)
       cJSON_ReplaceItemViaPointer(lib, live, it);
@@ -1978,7 +2098,7 @@ static void job_tick(Job *j) {
   if (ps) {
     ps->left = 1; /* (held until every push is sent: one answered at once does not settle them) */
     ps->gen = j->gen;
-    ps->start = j->startMs;
+    ps->start = j->mark;
     ps->failed = j->in.libShort || j->in.watShort; /* (the next one starts from the previous one too) */
   }
   for (int i = 0; i < o->nPushLib; i++)
@@ -1995,7 +2115,7 @@ static void job_tick(Job *j) {
     pushes_settle(ps);
   else { /* (no memory to follow them: as before, the sync counts as done) */
     char t[32];
-    snprintf(t, sizeof t, "%.0f", j->startMs);
+    snprintf(t, sizeof t, "%.0f", j->mark);
     store_set("nvLastSync", t);
   }
   if (j->changed)

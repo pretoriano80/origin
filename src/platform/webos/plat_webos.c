@@ -16,6 +16,7 @@
 #include <dlfcn.h>
 #include <pthread.h>
 #include <time.h>
+#include "platform/webos/datadir.h"
 
 static char assetDir[1024], dataDir[1024], devName[160];
 /* Which app is in front: SAM (getForegroundAppInfo, subscribed) decides when it answers. Measured on the C1
@@ -66,6 +67,14 @@ static int writable_dir(const char *d) {
   unlink(p);
   return 1;
 }
+static char skipped[600]; /* the folders that took no file, and why, for the log */
+static int usable_dir(const char *d) {
+  if (writable_dir(d))
+    return 1;
+  size_t k = strlen(skipped);
+  snprintf(skipped + k, sizeof skipped - k, " %s (%s)", d, strerror(errno));
+  return 0;
+}
 void plat_pre_init(const char *appId) {
   {
     char lp[256];
@@ -91,7 +100,8 @@ void plat_pre_init(const char *appId) {
   SDL_SetHint(SDL_HINT_WEBOS_ACCESS_POLICY_KEYS_EXIT, "true");
   char *base = SDL_GetBasePath(); /* from /proc/self/exe: inside the jail, the jail's own path to the app */
   snprintf(assetDir, sizeof assetDir, "%sassets", base ? base : "./");
-  /* the app's writable folder, kept across updates where the install allows it. The first that takes a file:
+  /* the app's writable folder, kept across updates where the install allows it. The first that takes a file, unless
+     the settings are in a later one (datadir.h):
      - the one a rooted TV has always used (the app runs as root there): its data stays;
      - developer mode (ares-install, jailed as a plain user): LG's jail mounts /media/developer read-write and
        makes it the home, but the folders under apps/ belong to root;
@@ -108,15 +118,8 @@ void plat_pre_init(const char *appId) {
   snprintf(cands[nc++], 1024, "/tmp/%s", appId);
   if (base)
     SDL_free(base);
-  dataDir[0] = 0;
-  char skipped[600] = "";
-  size_t sk = 0;
-  for (int i = 0; i < nc && !dataDir[0]; i++) {
-    if (writable_dir(cands[i]))
-      snprintf(dataDir, sizeof dataDir, "%s", cands[i]);
-    else if (sk < sizeof skipped)
-      sk += snprintf(skipped + sk, sizeof skipped - sk, " %s (%s)", cands[i], strerror(errno));
-  }
+  int dir = datadir_pick(cands, nc, 1, usable_dir); /* (/tmp, the last one, is RAM) */
+  snprintf(dataDir, sizeof dataDir, "%s", dir >= 0 ? cands[dir] : "");
   if (!dataDir[0])
     snprintf(dataDir, sizeof dataDir, "/tmp/%s", appId);
   fprintf(stderr, "[store] data in %s (uid %d)%s%s\n", dataDir, (int)getuid(), skipped[0] ? "; not usable:" : "",

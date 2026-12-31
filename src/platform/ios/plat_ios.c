@@ -36,9 +36,11 @@ void ios_ui_brightness_restore(int forget);
 void ios_ui_brightness_again(void);
 int ios_ui_volume_get(void);
 int ios_ui_open_url(const char *url);
+int ios_ui_open_page(SDL_Window *w, const char *url);
 int ios_ui_text_pct(void);
 int ios_ui_open_if_handled(const char *url);
 void ios_ui_route_picker(SDL_Window *w, float x, float y, float size, float alpha);
+int ios_ui_route_sound_only(void);
 
 static void mkdirs(const char *p) {
   char b[1024];
@@ -213,6 +215,9 @@ void plat_immersive(int on) {
 void plat_haptic(int kind) {
   ios_ui_haptic(kind);
 }
+int plat_route_sound_only(void) {
+  return ios_ui_route_sound_only();
+}
 void plat_route_picker(float x, float y, float size, float canvasW, float alpha) {
   static float lx, ly, ls, la;
   int ww = 0, wh = 0;
@@ -248,7 +253,17 @@ void plat_safe_area(int *top, int *bottom, int *left, int *right) {
   *left = (int)(l * s);
   *right = (int)(r * s);
 }
+/* The app's own pages (a TMDB key, a playlist, the collections) are the only http ones. In Safari they would answer
+   nothing: iOS stops the app that serves them seconds after it leaves the screen. So they open over the app; and by the
+   device's own address, as the one on the network needs a network and can change meanwhile */
 int plat_open_url(const char *url) {
+  char own[700];
+  const char *port = strncmp(url, "http://", 7) ? NULL : strchr(url + 7, ':');
+  if (port && strstr(port, "/t/")) {
+    snprintf(own, sizeof own, "http://127.0.0.1%s", port);
+    fprintf(stderr, "[open] a page of the app\n");
+    return ios_ui_open_page(sw, own);
+  }
   if (strncmp(url, "https://", 8))
     return 0;
   fprintf(stderr, "[open] %.200s\n", url);

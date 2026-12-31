@@ -1,4 +1,5 @@
 {
  "Log out?": "Wylogować się?",
- "You will need to sign in again on this device.": "Na tym urządzeniu trzeba będzie zalogować się ponownie."
+ "You will need to sign in again on this device.": "Na tym urządzeniu trzeba będzie zalogować się ponownie.",
+ "The other profiles made on this device are deleted, with their lists and watch progress. Signing in again does not bring them back.": "Pozostałe profile utworzone na tym urządzeniu zostaną usunięte wraz z listami i postępem oglądania. Ponowne zalogowanie ich nie przywróci."
 }

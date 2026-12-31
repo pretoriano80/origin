@@ -1,4 +1,5 @@
 #include "core/reltime.h"
+#include "core/isodate.h"
 #include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,29 +28,37 @@ static int parse_offset(const char *p, long *off) {
   return 1;
 }
 int sb_parse_release(const char *r, time_t *out) {
-  struct tm tm;
-  memset(&tm, 0, sizeof tm);
-  if (!r || strlen(r) < 10 || sscanf(r, "%d-%d-%d", &tm.tm_year, &tm.tm_mon, &tm.tm_mday) != 3 || tm.tm_year < 1900 ||
-      tm.tm_mon < 1 || tm.tm_mon > 12 || tm.tm_mday < 1 || tm.tm_mday > 31)
+  int y, mon, d, h = 0, min = 0, sec = 0;
+  if (!r || strlen(r) < 10 || (!iso_day(r, &y, &mon, &d) && sscanf(r, "%d-%d-%d", &y, &mon, &d) != 3) || y < 1900 ||
+      mon < 1 || mon > 12 || d < 1 || d > 31)
     return 0;
-  tm.tm_year -= 1900;
-  tm.tm_mon -= 1;
   long off = 0;
   const char *p = r + 10;
-  int used = 0;
-  if ((*p == 'T' || *p == ' ') && sscanf(p + 1, "%d:%d%n", &tm.tm_hour, &tm.tm_min, &used) == 2) {
-    p += 1 + used;
-    if (*p == ':') {
-      tm.tm_sec = atoi(++p);
-      while (isdigit((unsigned char)*p))
-        p++;
+  if (*p == 'T' || *p == ' ') {
+    int used = 0;
+    if ((h = two_digits(p + 1)) >= 0 && p[3] == ':' && (min = two_digits(p + 4)) >= 0 && !isdigit((unsigned char)p[6]))
+      used = 5;
+    else {
+      int got = sscanf(p + 1, "%d:%d%n", &h, &min, &used);
+      if (got != 2)
+        used = min = 0;
+      if (got < 1) /* no time in it: the date alone */
+        h = 0;
     }
-    if (*p == '.')
-      while (isdigit((unsigned char)*++p))
-        ;
-    if ((*p == '+' || *p == '-') && !parse_offset(p, &off))
-      return 0;
+    if (used) {
+      p += 1 + used;
+      if (*p == ':') {
+        sec = atoi(++p);
+        while (isdigit((unsigned char)*p))
+          p++;
+      }
+      if (*p == '.')
+        while (isdigit((unsigned char)*++p))
+          ;
+      if ((*p == '+' || *p == '-') && !parse_offset(p, &off))
+        return 0;
+    }
   }
-  *out = timegm(&tm) - (time_t)off;
+  *out = iso_time_t(iso_utc(y, mon, d, h, min, sec) - off);
   return 1;
 }

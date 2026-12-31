@@ -2,8 +2,8 @@
    parts, CRC and size checks), NZB parsing, RAR 4 and RAR 5 stored-file headers, the provider's address, the stream
    object's fields and the byte -> piece mapping. With NNTP_PORT HTTP_PORT FIXTURES (tests/usenet/server.py running):
    whole releases resolved and read through the local server's ranges, as a player does, compared byte for byte, and
-   the failures that must come at once (a missing part, a compressed archive, a refused sign-in, no server). Run by
-   tests/usenet/run.sh. */
+   the failures that must come at once (a missing part, a compressed archive, a refused sign-in, no server); then what
+   must not end a film (a part missing in the middle, a server that goes silent). Run by tests/usenet/run.sh. */
 #include "../../src/core/net.c"
 #include "core/nntp.h"
 #include "core/nzb.h"
@@ -735,6 +735,76 @@ static void test_trouble(int nntp, int hport, const char *fix) {
   free(src);
 }
 
+/* ---- what must not end a film ---- */
+static double secs_since(double t0) {
+  return ((double)ms_now() - t0) / 1000;
+}
+static void test_gaps(int hport, const char *fix) {
+  printf("Parts missing in the middle\n");
+  char u[200];
+  long n, l;
+  unsigned char *b, *got;
+  snprintf(u, sizeof u, "%s/gaps.bin", fix);
+  unsigned char *src = load(u, &n);
+  snprintf(u, sizeof u, "nzb:http://127.0.0.1:%d/hole.nzb", hport);
+  int ok = play_nzb(u, "");
+  b = malloc((size_t)n);
+  memcpy(b, src, (size_t)n);
+  memset(b + 44000, 0, 1000);
+  verdict("one part of 100: the whole film comes, zeros in its place", ok && range_ok(gotUrl, b, n, 0, n - 1));
+  verdict("and again, and from inside the gap",
+          range_ok(gotUrl, b, n, 0, n - 1) && range_ok(gotUrl, b, n, 44500, 45499));
+  snprintf(u, sizeof u, "nzb:http://127.0.0.1:%d/holes.nzb", hport);
+  ok = play_nzb(u, "");
+  http(gotUrl, "GET", "bytes=0-", &got, &l, NULL, 0);
+  verdict("four of 100: three are filled, then the stream stops", ok && l == 46000);
+  free(got);
+  verdict("past them it plays", range_ok(gotUrl, src, n, 47000, n - 1));
+  snprintf(u, sizeof u, "nzb:http://127.0.0.1:%d/cut.nzb", hport);
+  ok = play_nzb(u, "");
+  http(gotUrl, "GET", "bytes=0-", &got, &l, NULL, 0);
+  verdict("nine in a row: it stops after eight", ok && l == 40700);
+  free(got);
+  usenet_player_closed();
+  free(b);
+  free(src);
+}
+static void test_waits(int nntp, int hport, const char *fix) {
+  printf("Waits\n");
+  char u[200], ex[200];
+  long n;
+  snprintf(u, sizeof u, "%s/many.bin", fix);
+  unsigned char *src = load(u, &n);
+  snprintf(ex, sizeof ex, "nntp://viewer:s3cretpw@127.0.0.1:%d/4\n", nntp);
+  snprintf(provider, sizeof provider, "nntp://viewer:s3cretpw@localhost:%d/4", hport + 1);
+  snprintf(u, sizeof u, "nzb:http://127.0.0.1:%d/many.nzb", hport);
+  int ok = play_nzb(u, ex);
+  free(order(hport, "/ctl?hang=1"));
+  double t0 = (double)ms_now();
+  ok = ok && range_ok(gotUrl, src, n, 0, n - 1);
+  double t = secs_since(t0);
+  printf("  (%.1f s)\n", t);
+  verdict("the first of two servers goes silent: the film goes on by the second", ok && t < 20);
+  t0 = (double)ms_now();
+  verdict("and does not wait for it again", range_ok(gotUrl, src, n, 0, n - 1) && secs_since(t0) < 5);
+  t0 = (double)ms_now();
+  verdict("a title opened while it is silent", play_nzb(u, ex) && secs_since(t0) < 25);
+  printf("  (%.1f s)\n", secs_since(t0));
+  usenet_player_closed();
+  free(order(hport, "/ctl?hang=0"));
+  free(order(hport, "/ctl?hangnzb=1"));
+  for (int i = 0; i < 6; i++) {
+    usenet_resolve(u, ex, on_done, NULL);
+    pause_ms(50);
+    usenet_player_closed();
+  }
+  free(order(hport, "/ctl?hangnzb=0"));
+  t0 = (double)ms_now();
+  verdict("six titles left while their NZB was on its way: the next one plays", play_nzb(u, ex) && secs_since(t0) < 5);
+  usenet_player_closed();
+  free(src);
+}
+
 int main(int argc, char **argv) {
   test_yenc();
   test_nzb();
@@ -747,6 +817,8 @@ int main(int argc, char **argv) {
     }
     test_releases(atoi(argv[1]), atoi(argv[2]), argv[3]);
     test_trouble(atoi(argv[1]), atoi(argv[2]), argv[3]);
+    test_gaps(atoi(argv[2]), argv[3]);
+    test_waits(atoi(argv[1]), atoi(argv[2]), argv[3]);
   }
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails ? 1 : 0;

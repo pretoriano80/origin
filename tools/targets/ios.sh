@@ -20,7 +20,7 @@ MODULES_OFF="core/usb.c core/cast.c core/castlink.c"
 webp_skip() { case "$1" in *_sse*) return 0;; esac; return 1; }
 [ -f "$IBS/lib/libSDL2.a" ] || { echo "no $IBS/lib/libSDL2.a: run tools/apple/build-deps.sh $IOS_SLICE"; exit 1; }
 TFLAGS="-DGL_SILENCE_DEPRECATION -I$IBS/include -Wno-sign-compare -Wno-unused-function -Wno-deprecated-declarations"
-LIBS="-L$IBS/lib -lSDL2 -lcurl -lssl -lcrypto -liconv -lz -lc++ -framework UIKit -framework Foundation \
+LIBS="-L$IBS/lib -lSDL2 -lcurl -lssl -lcrypto -liconv -lz -lc++ -framework UIKit -framework SafariServices -framework Foundation \
   -framework OpenGLES -framework QuartzCore -framework MediaPlayer -framework CoreGraphics -framework CoreAudio -framework AudioToolbox \
   -framework AVFoundation -framework AVKit -framework CoreMotion -framework CoreHaptics -framework GameController -framework CoreMedia \
   -framework CoreVideo -framework CoreBluetooth -framework Metal -framework ImageIO -framework CoreText \

@@ -206,70 +206,113 @@ static void dock_act(int id, int b) {
   else
     phone_go_tab(SCR_DISC);
 }
-static float dock_item_width(const DockItem *it) {
-  if (it->id == DOCK_PROFILE)
-    return 44;
-  if (it->icon)
-    return 56;
-  return text_width(T(it->label), 15, 600, 0) + 32;
-}
 int phone_tab_on(int type) { /* Search, Home, My List (no type) always are */
   return !type || app_disc_tab_on(type);
 }
-int phone_dock_bounds(float *x, float *y, float *w, float *h) {
+/* The bar and where its items go. A screen too narrow for all of them (an upright tablet, large text, a long language)
+   takes the room around the words first; what still does not fit scrolls between the search icon and the profile, which
+   keep their places: the profile is a tablet's only way to Settings */
+#define DOCK_M 12.0f /* the least room beside the bar */
+typedef struct {
+  DockItem it[DOCK_PROFILE + 1];
+  float w[DOCK_PROFILE + 1], x, total, over; /* over: how much of the words is out of sight */
+  int n;
+} Dock;
+static void dock_layout(Dock *d) {
   static const DockItem all[] = { { DOCK_SEARCH, 0, "Search", "ph_search" }, { DOCK_HOME, 0, "Home", NULL },
                                   { DOCK_SHOWS, 1, "Shows", NULL },          { DOCK_MOVIES, 2, "Movies", NULL },
                                   { DOCK_ANIME, 4, "Anime", NULL },          { DOCK_CATALOGUE, 3, "Catalogue", NULL },
                                   { DOCK_LIVE, 5, "Live TV", NULL },         { DOCK_VIDEOS, 6, "Videos", NULL },
                                   { DOCK_LIB, 0, "My List", NULL },          { DOCK_PROFILE, 0, NULL, NULL } };
-  if (!phone_is_tablet() || !dock_shown())
-    return 0;
-  float total = 8;
-  for (size_t i = 0; i < sizeof all / sizeof *all; i++)
-    if (phone_tab_on(all[i].type))
-      total += dock_item_width(&all[i]);
-  *x = SB_W / 2 - total / 2;
-  *y = phone_top_inset() + 12;
-  *w = total;
-  *h = 56;
-  return 1;
-}
-static void dock_draw(void) {
-  static const DockItem all[] = { { DOCK_SEARCH, 0, "Search", "ph_search" }, { DOCK_HOME, 0, "Home", NULL },
-                                  { DOCK_SHOWS, 1, "Shows", NULL },          { DOCK_MOVIES, 2, "Movies", NULL },
-                                  { DOCK_ANIME, 4, "Anime", NULL },          { DOCK_CATALOGUE, 3, "Catalogue", NULL },
-                                  { DOCK_LIVE, 5, "Live TV", NULL },         { DOCK_VIDEOS, 6, "Videos", NULL },
-                                  { DOCK_LIB, 0, "My List", NULL },          { DOCK_PROFILE, 0, NULL, NULL } };
-  DockItem items[sizeof all / sizeof *all];
-  int n = 0, rtl = app_rtl();
+  enum { PAD = 32, PAD_MIN = 20 };
+  float most = SB_W - 2 * DOCK_M, sum = 8 + 56 + 44;
+  d->n = 0;
   for (size_t i = 0; i < sizeof all / sizeof *all; i++) {
     if (!phone_tab_on(all[i].type))
       continue;
-    items[n++] = all[i];
+    int k = d->n++;
+    d->it[k] = all[i];
+    d->w[k] = all[i].id == DOCK_PROFILE ? 44 : all[i].icon ? 56 : text_width(T(all[i].label), 15, 600, 0) + PAD;
+    if (k && all[i].id != DOCK_PROFILE)
+      sum += d->w[k];
   }
-  float total = 8, y = phone_top_inset() + 12, h = 56;
-  for (int i = 0; i < n; i++)
-    total += dock_item_width(&items[i]);
-  float x = SB_W / 2 - total / 2;
-  gfx_rrect(x, y, total, h, 28, RGBA(40, 40, 44, 215));
-  gfx_ring(x, y, total, h, 28, 1, WHITE_A(22));
-  hit_shield(x, y, total, h);
-  for (int i = 0; i < n; i++) {
-    const DockItem *it = &items[rtl ? n - i - 1 : i];
-    float w = dock_item_width(it), ix = x + 4;
-    int pr = touch_pressed(NULL, dock_act, it->id, 0);
-    gfx_rrect(ix, y + 6, w, 44, 22, pr ? WHITE_A(30) : dock_current(it->id) ? WHITE_A(46) : RGBA(0, 0, 0, 0));
-    if (it->id == DOCK_PROFILE) {
-      app_profile_pic(ix + 4, y + 10, 36, 18);
-      phone_update_dot(ix + 36, y + 13);
-    } else if (it->icon) {
-      icon_draw(it->icon, ix + w / 2 - 12, y + 16, 24, pr ? WHITE_A(30) : dock_current(it->id) ? WHITE_A(255) : WHITE_A(204));
-    } else {
-      uint32_t c = pr ? WHITE_A(30) : dock_current(it->id) ? WHITE_A(255) : WHITE_A(204);
-      text_draw(T(it->label), ix + w / 2, y + 28 - text_line_height(15) / 2.0f, 15, 600, c, 0, w - 8, ALIGN_CENTER);
+  int words = d->n - 2;
+  if (sum > most) {
+    float less = fminf(PAD - PAD_MIN, (sum - most) / words);
+    for (int i = 1; i <= words; i++)
+      d->w[i] -= less;
+    sum -= less * words;
+  }
+  d->total = fminf(sum, most);
+  d->over = sum - d->total;
+  d->x = SB_W / 2 - d->total / 2;
+}
+int phone_dock_bounds(float *x, float *y, float *w, float *h) {
+  if (!phone_is_tablet() || !dock_shown())
+    return 0;
+  Dock d;
+  dock_layout(&d);
+  *x = d.x;
+  *y = phone_top_inset() + 12;
+  *w = d.total;
+  *h = 56;
+  return 1;
+}
+static void dock_item_draw(const DockItem *it, float x, float y, float w) {
+  int pr = touch_pressed(NULL, dock_act, it->id, 0), on = dock_current(it->id);
+  uint32_t c = pr ? WHITE_A(30) : on ? WHITE_A(255) : WHITE_A(204);
+  gfx_rrect(x, y + 6, w, 44, 22, pr ? WHITE_A(30) : on ? WHITE_A(46) : RGBA(0, 0, 0, 0));
+  if (it->id == DOCK_PROFILE) {
+    app_profile_pic(x + 4, y + 10, 36, 18);
+    phone_update_dot(x + 36, y + 13);
+  } else if (it->icon)
+    icon_draw(it->icon, x + w / 2 - 12, y + 16, 24, c);
+  else
+    text_draw(T(it->label), x + w / 2, y + 28 - text_line_height(15) / 2.0f, 15, 600, c, 0, w - 8, ALIGN_CENTER);
+  hit_act(x, y + 6, w, 44, dock_act, it->id, 0);
+}
+static void dock_draw(void) { /* (right to left: phone_bars_draw mirrors it whole) */
+  static Scroller words;
+  static int seen = -1;
+  static float seenOver;
+  Dock d;
+  dock_layout(&d);
+  float y = phone_top_inset() + 12, h = 56, x0 = d.x + 4 + d.w[0], x1 = d.x + d.total - 4 - d.w[d.n - 1];
+  gfx_rrect(d.x, y, d.total, h, 28, RGBA(40, 40, 44, 215));
+  gfx_ring(d.x, y, d.total, h, 28, 1, WHITE_A(22));
+  hit_shield(d.x, y, d.total, h);
+  dock_item_draw(&d.it[0], d.x + 4, y, d.w[0]);
+  dock_item_draw(&d.it[d.n - 1], x1, y, d.w[d.n - 1]);
+  scroller_limits(&words, 0, d.over);
+  scroller_tick(&words, app_dt());
+  /* the open tab comes into sight, with a part of its neighbour, when it changes and when the bar does */
+  int cur = 0;
+  float at = 0;
+  while (cur < d.n - 1 && !dock_current(d.it[cur].id))
+    at += cur ? d.w[cur] : 0, cur++;
+  if (d.it[cur].id != seen || fabsf(seenOver - d.over) > 0.5f) {
+    int glide = seen >= 0 && d.it[cur].id != seen;
+    seen = d.it[cur].id;
+    seenOver = d.over;
+    if (cur && cur < d.n - 1) {
+      float to = fminf(fmaxf(words.off, at + d.w[cur] + 28 - (x1 - x0)), at - 28);
+      (glide ? scroller_to : scroller_set)(&words, fmaxf(0, fminf(to, d.over)));
     }
-    hit_act(ix, y + 6, w, 44, dock_act, it->id, 0);
-    x += w;
+  }
+  if (d.over > 0) {
+    touch_region(x0, y, x1 - x0, h, &words, NULL);
+    gfx_clip_push(x0, y, x1 - x0, h);
+  }
+  float x = x0 - words.off;
+  for (int i = 1; i < d.n - 1; x += d.w[i++])
+    if (x + d.w[i] > x0 && x < x1)
+      dock_item_draw(&d.it[i], x, y, d.w[i]);
+  if (d.over > 0) { /* the words fade out on the side where there are more */
+    uint32_t bar = RGBA(40, 40, 44, 215), none = RGBA(40, 40, 44, 0);
+    float more = fminf(28, fmaxf(0, d.over - words.off)), less = fminf(28, fmaxf(0, words.off));
+    gfx_rrect_h(x0, y + 1, less, h - 2, 0, bar, none);
+    gfx_rrect_h(x1 - more, y + 1, more, h - 2, 0, none, bar);
+    gfx_clip_pop();
   }
 }
 static void bars_draw_page(void) {
@@ -295,7 +338,7 @@ static void bars_draw_page(void) {
     if (pr)
       c = WHITE_A(200);
     icon_draw(TABS[i].icon, x + w / 2 - 12, y + 9, 24, c);
-    text_draw(T(TABS[i].label), x + w / 2, y + 37, 11, on ? 700 : 500, c, 0, w - 4, ALIGN_CENTER);
+    phone_icon_name(T(TABS[i].label), x + w / 2, y + 37, w - 4, 11, on ? 700 : 500, c);
     hit_act(x, y, w, PH_TABBAR, tab_act, TABS[i].scr, 0);
   }
 }
@@ -336,6 +379,27 @@ void phone_pull_draw(float cy, float t, int busy) {
   if (busy)
     touch_note_moving(); /* (frames for the dots to turn) */
 }
+void phone_icon_name(const char *name, float cx, float y, float w, int px, int weight, uint32_t color) {
+  enum { LEAST = 9 };
+  int one = px;
+  while (one > LEAST && text_width(name, one, weight, 0) > w)
+    one--;
+  if (text_width(name, one, weight, 0) > w && strchr(name, ' ')) { /* whole words, in two lines */
+    char word[64];
+    float most = 0;
+    for (const char *p = name; *p; p += strspn(p, " ")) {
+      size_t n = strcspn(p, " ");
+      snprintf(word, sizeof word, "%.*s", (int)n, p);
+      most = fmaxf(most, text_width(word, LEAST, weight, 0));
+      p += n;
+    }
+    if (most <= w && text_wrap_count(name, w, 3, LEAST, weight, 0) == 2) {
+      text_draw_wrapped(name, cx, y - 3, w, 2, LEAST, weight, color, 0, ALIGN_CENTER, 10);
+      return;
+    }
+  }
+  text_draw(name, cx, y + (px - one) / 2, one, weight, color, 0, w, ALIGN_CENTER);
+}
 void phone_pending(void) {
   pic_note(0, 1);
 }
@@ -351,6 +415,10 @@ static int phone_art_fit(const char *url, float x, float y, float w, float h, fl
   if (fit == FIT_CONTAIN && t)
     gfx_rrect(x, y, w, h, r, PH_SURF); /* a contained logo leaves the card's edges clear */
   return ph_picture(t, x, y, w, h, r, WHITE_A(255));
+}
+/* no picture, or one that does not come */
+int phone_art_missing(const char *url, float w, float h, float r, int fit) {
+  return !url || !*url || img_shaped_failed(url, (int)(w + 0.5f), (int)(h + 0.5f), r, fit);
 }
 int phone_art(const char *url, float x, float y, float w, float h, float r) {
   return phone_art_fit(url, x, y, w, h, r, 1);
@@ -420,8 +488,8 @@ const char *phone_poster_url(const Item *it, float w, float h, float r, char *bu
 void phone_poster(const Item *it, float x, float y, float w, float h) {
   char pb[512];
   const char *u = phone_poster_url(it, w, h, PH_R, pb, sizeof pb);
-  if (!phone_art_fit(u, x, y, w, h, PH_R, card_is_channel(it) && !it->video ? FIT_CONTAIN : 1) &&
-      !(u && *u)) { /* no poster at all: its name on the card */
+  int fit = card_is_channel(it) && !it->video ? FIT_CONTAIN : 1;
+  if (!phone_art_fit(u, x, y, w, h, PH_R, fit) && phone_art_missing(u, w, h, PH_R, fit)) { /* its name on the card */
     gfx_rrect(x, y, w, h, PH_R, PH_SURF);
     text_draw_wrapped(phone_name(it), x + w / 2, y + h / 2 - 18, w - 16, 3, PH_TX_SMALL, 600, PH_TXT2, 0, ALIGN_CENTER,
                       0);
@@ -443,6 +511,9 @@ void phone_wide(const Item *it, float x, float y, float w, float h) {
   const char *u = sb_bg_card(it, bb, sizeof bb);
   if (!u || !*u)
     u = sb_bg_mid(it, bb, sizeof bb);
+  if (it->poster[0] && phone_art_missing(u, w, h, PH_R, 1) &&
+      !(*u && img_get_shaped(u, (int)(w + 0.5f), (int)(h + 0.5f), PH_R, 1))) /* (still asked for: it may come yet) */
+    u = phone_poster_url(it, w, h, PH_R, bb, sizeof bb);
   phone_art(u, x, y, w, h, PH_R);
   gfx_rrect_v(x, y + h * 0.45f, w, h * 0.55f, PH_R, RGBA(0, 0, 0, 0), RGBA(0, 0, 0, 200));
   char nm[300];
@@ -489,6 +560,16 @@ const char *phone_meta(const char *line) {
       line++;
   }
   return out;
+}
+/* a page's word in the middle of it ("The addon did not answer"): on more lines when it is wider than w; what the
+   lines after the first take comes back */
+float phone_say(const char *t, float cx, float y, float w, int px, int weight) {
+  if (text_width(t, px, weight, 0) <= w) {
+    text_draw(t, cx, y, px, weight, PH_TXT, 0, w, ALIGN_CENTER);
+    return 0;
+  }
+  float lh = px * 1.25f;
+  return (text_draw_wrapped(t, cx, y, w, 3, px, weight, PH_TXT, 0, ALIGN_CENTER, lh) - 1) * lh;
 }
 float phone_button_w(const char *label) {
   return text_width(label, PH_TX_BODY, 700, 0) + 20 + 6 + 2 * 12 + 1;

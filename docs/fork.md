@@ -6,7 +6,7 @@ Four things to know first:
 
 - **There are no releases and no update checks.** You build the app yourself ([Building](building.md)) and install a new version the way you installed this one. Settings > About has no update rows, and the app never asks for upstream's version.
 - **The keys are yours.** Your private keys file decides which services a build has: Nuvio, WeTrakr, TMDB, Trakt.
-- **Version 4.1.3 is built on upstream's 3.3.18.** [Versions](#versions) says what each one brought. The fork counts its own versions, so its number says nothing about upstream's.
+- **Version 4.2.0 is built on upstream's 3.3.19.** [Versions](#versions) says what each one brought. The fork counts its own versions, so its number says nothing about upstream's.
 - **Tested on:** an LG webOS TV. The other platforms share most of this code, but these changes have not been tried on them.
 
 ## WeTrakr
@@ -63,7 +63,7 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
 - **When something counts as watched:** past 95%, at its end, or when you go on to the next episode, wherever you are in this one. Leaving with Back before 95% keeps your place instead. WeTrakr counts from 90%: see [WeTrakr](wetrakr.md#numbers-that-differ).
 - **"Link expired" clips:** when a link picked by the app plays something far shorter than the title, Origin looks for a fresh link or another source. Such a clip is never saved as your place or as watched, nor kept in the USB cache when the addon gives the file's size.
 - **Dolby Vision profile 7 (Blu-ray remuxes, FEL and MEL) on webOS:** the film's own picture is played first. A TV that shows it in Dolby Vision itself, such as a rooted LG with DTS Enabler, keeps it, with the enhancement layer. On any other TV the picture is converted to profile 8.1 after 3 seconds, and from the start in the films after it; the TV is asked again after 14 days, or when Settings > Playback > Dolby Vision for Blu-ray copies is switched off and on. Sound that has to be converted (TrueHD, unless Settings > Audio > TrueHD sound is Off) still takes the picture through the converter, without the enhancement layer.
-- **Settings > Playback > Trailer quality:** Auto starts with the MP4, which is quicker. High starts with the HLS stream, which seeks better. One that shows no picture in 15 seconds gives way to the MP4.
+- **Settings > Playback > Trailer quality:** Auto starts with the MP4, which is quicker. High starts with the HLS stream, which seeks better. One that shows no picture for 12 to 25 seconds gives way to the other, as in upstream's Origin.
 
 ## Performance and storage
 In **Settings > Performance**:
@@ -72,7 +72,6 @@ In **Settings > Performance**:
 |---|---|---|
 | Persistent Cache | How much of the available storage Origin may use: Auto (10%, default), Custom (20 to 50%) or Off, which also clears it. 150 MB always stays free | webOS |
 | Image decoder concurrency | How many pictures are decoded at once: Automatic (default), Balanced (2) or Faster. Needs a restart | All |
-| Decoded image memory guard | Keeps decoded pictures that wait to be shown near 96 MiB. On by default. Needs a restart | All |
 
 On webOS the app also writes less to the TV's own storage.
 
@@ -150,6 +149,7 @@ These lines never contain your email address, a key or a PIN.
 | 4.1.1 | 3.3.17 | Import from WeTrakr, titles dropped there leave My List, steady numbers in My List |
 | 4.1.2 | 3.3.18 | Reading ahead in memory and on the drive, Delete from TorBox, Next episodes row, cards on the TV's home screen, settings on USB, EXT4 drives as a switch, Dolby Vision profile 7 left to TVs that play it, both of Nuvio's sign-ins, signing in to Stremio again without losing the library |
 | 4.1.3 | 3.3.18 | WeTrakr as a bridge between your accounts: what you watch, save, un-mark or remove in Stremio's or Nuvio's own app reaches the other one. Episodes of new series too, and nothing taken away on an incomplete list |
+| 4.2.0 | 3.3.19 | All of upstream's 3.3.19. Where both had a cure for the same thing, one stayed or the two were joined: expired links, "still being prepared" clips, stalled trailers, picture memory, next episodes and Nuvio's sync |
 
 ## For developers
 - `origin-build`, the folder with the toolchains and your keys, is beside the checkout. An existing `~/origin-build` is used while there is none beside it.

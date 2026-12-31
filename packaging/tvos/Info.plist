@@ -24,6 +24,10 @@
 	</array>
 	<key>CFBundleVersion</key>
 	<string>@VERSION@</string>
+	<key>LSApplicationQueriesSchemes</key>
+	<array>
+		<string>youtube</string>
+	</array>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
 	<key>MinimumOSVersion</key>

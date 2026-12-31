@@ -45,6 +45,20 @@ int main(void) {
   lw_reset(&w);
   CHECK(run(&w, 100, 1, 0, 0, LW_STALL_S - 1) < 0);
 
+  /* a second address to try: given up on much sooner, and even a start that keeps filling has its limit */
+  lw_reset(&w);
+  double at = -1;
+  for (double t = 0; t < 60 && at < 0; t += 0.1)
+    if (lw_left(&w, 100 + t, 1, 0, 0, LW_ALT_STALL_S, LW_ALT_MAX_S) <= 0)
+      at = t;
+  CHECK(at >= LW_ALT_STALL_S - 0.2 && at <= LW_ALT_STALL_S + 0.2);
+  lw_reset(&w);
+  at = -1;
+  for (double t = 0; t < 60 && at < 0; t += 0.1)
+    if (lw_left(&w, 100 + t, 1, t, 0, LW_ALT_STALL_S, LW_ALT_MAX_S) <= 0)
+      at = t;
+  CHECK(at >= LW_ALT_MAX_S - 0.2 && at <= LW_ALT_MAX_S + 0.2);
+
   /* an excused moment (a pause) starts the wait over */
   lw_reset(&w);
   CHECK(run(&w, 100, 1, 0, 0, 25) < 0);

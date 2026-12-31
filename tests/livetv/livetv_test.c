@@ -135,6 +135,19 @@ static void looks(void) {
   memset(px, 0, sizeof px); /* nothing in it */
   logo_look(px, 16, 16, &o);
   CHECK(o.ground == LOGO_BARE);
+  /* a title's black logo on a clear ground is made white; one with a colour, or a picture, stays */
+  unsigned char ink[16 * 16 * 4];
+  for (int k = 0; k < 3; k++) {
+    for (int i = 0; i < 16 * 16; i++) {
+      int in = i % 16 > 3 && i % 16 < 12 && i / 16 > 3 && i / 16 < 12;
+      ink[i * 4] = k == 1 && i % 16 == 7 ? 200 : 20;
+      ink[i * 4 + 1] = ink[i * 4 + 2] = 20;
+      ink[i * 4 + 3] = in || k == 2 ? 255 : 0;
+    }
+    int was = logo_ink(ink, 16, 16);
+    CHECK(was == (k == 0));
+    CHECK(ink[(8 * 16 + 8) * 4] == (k ? 20 : 245));
+  }
   logo_look(px, 1, 1, &o);
   Palette p;
   float h, s, l;

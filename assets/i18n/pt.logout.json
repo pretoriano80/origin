@@ -1,4 +1,5 @@
 {
  "Log out?": "Terminar sessão?",
- "You will need to sign in again on this device.": "Terá de iniciar sessão novamente neste dispositivo."
+ "You will need to sign in again on this device.": "Terá de iniciar sessão novamente neste dispositivo.",
+ "The other profiles made on this device are deleted, with their lists and watch progress. Signing in again does not bring them back.": "Os outros perfis criados neste dispositivo são apagados, com as suas listas e o seu progresso. Iniciar sessão novamente não os recupera."
 }

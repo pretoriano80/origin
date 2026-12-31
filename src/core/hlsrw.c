@@ -1,4 +1,5 @@
 #include "core/hlsrw.h"
+#include "core/wsframe.h"
 #include "sbcrypto.h"
 #include <stdint.h>
 #include <stdio.h>
@@ -75,7 +76,7 @@ void hls_resolve(const char *base, const char *rel, char *out, size_t cap) {
 int hls_local(int port, unsigned id, const char *abs, char *out, size_t cap) {
   size_t n = strlen(abs);
   char tag[TAG_HEX + 1];
-  if (!keyed || (strncmp(abs, "http://", 7) && strncmp(abs, "https://", 8)) || n > ABS_MAX)
+  if (!keyed || (strncasecmp(abs, "http://", 7) && strncasecmp(abs, "https://", 8)) || n > ABS_MAX)
     return 0;
   tag_of(id, abs, tag);
   if (!tag[0])
@@ -157,6 +158,31 @@ static int hexv(char c) {
          : c >= 'A' && c <= 'F' ? c - 'A' + 10
                                 : -1;
 }
+int hls_url_login(const char *url, char *bare, size_t cap, char *hdr, size_t hcap) {
+  size_t s = !strncasecmp(url, "http://", 7) ? 7 : !strncasecmp(url, "https://", 8) ? 8 : 0;
+  const char *u = url + s, *end = u + strcspn(u, "/?#"), *at = NULL;
+  for (const char *p = u; s && p < end; p++)
+    if (*p == '@')
+      at = p;
+  if (!at || at == u)
+    return 0;
+  unsigned char login[260];
+  int n = 0, colon = 0;
+  for (const char *p = u; p < at; p++) { /* (%40 is an @ in it) */
+    if (n >= (int)sizeof login - 1)
+      return 0;
+    int a = *p == '%' && at - p > 2 ? hexv(p[1]) : -1, b = a >= 0 ? hexv(p[2]) : -1;
+    colon |= *p == ':';
+    login[n++] = (unsigned char)(b >= 0 ? a << 4 | b : *p);
+    p += b >= 0 ? 2 : 0;
+  }
+  if (!colon)
+    login[n++] = ':'; /* (a name alone: an empty password) */
+  char b64[4 * ((sizeof login + 2) / 3) + 1];
+  ws_b64(login, n, b64);
+  int h = snprintf(hdr, hcap, "Authorization: Basic %s\n", b64), k = snprintf(bare, cap, "%.*s%s", (int)s, url, at + 1);
+  return h > 0 && (size_t)h < hcap && k > 0 && (size_t)k < cap;
+}
 int hls_local_parse(const char *path, unsigned *id, char *url, size_t cap) {
   int at = 0;
   if (!keyed || sscanf(path, "/u/%u/%n", id, &at) != 1 || !at || strcspn(path + at, "/") != TAG_HEX)
@@ -174,7 +200,7 @@ int hls_local_parse(const char *path, unsigned *id, char *url, size_t cap) {
     url[i / 2] = (char)(a << 4 | b);
   }
   url[n / 2] = 0;
-  if (strncmp(url, "http://", 7) && strncmp(url, "https://", 8))
+  if (strncasecmp(url, "http://", 7) && strncasecmp(url, "https://", 8))
     return 0;
   char want[TAG_HEX + 1];
   tag_of(*id, url, want);
@@ -207,6 +233,12 @@ static void put(Buf *b, const char *s, size_t n) {
   memcpy(b->p + b->n, s, n);
   b->n += n;
   b->p[b->n] = 0;
+}
+static int attr_start(const char *s,
+                      size_t j) { /* an attribute's name starts at j: first, or after ':' or ',' and blanks */
+  while (j && (s[j - 1] == ' ' || s[j - 1] == '\t'))
+    j--;
+  return !j || s[j - 1] == ':' || s[j - 1] == ',';
 }
 static void put_addr(Buf *b, const char *rel, size_t n, const char *base, int port, unsigned id) {
   char r[ABS_MAX + 1], abs[ABS_MAX * 2 + 64], loc[ABS_MAX * 2 + 256];
@@ -249,7 +281,7 @@ char *hls_rewrite(const char *body, size_t n, const char *base, int port, unsign
       for (;;) {
         const char *u = NULL;
         for (size_t j = k; j + 5 <= l; j++)
-          if (!memcmp(s + j, "URI=\"", 5) && (j == 0 || s[j - 1] == ':' || s[j - 1] == ',')) {
+          if (!memcmp(s + j, "URI=\"", 5) && attr_start(s, j)) {
             u = s + j + 5;
             break;
           }

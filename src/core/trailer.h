@@ -57,4 +57,6 @@ const char *trailer_yt_ids(const cJSON *meta, char *out, size_t cap);
 /* a caption track fetched (YouTube's URLs want its app's user agent) and parsed; cues belong to the
    callback (subs_free); n = 0 on failure */
 unsigned trailer_sub_load(const TrailerSub *s, void (*cb)(Cue *cues, int n, void *ud), void *ud);
+/* the video at this address (of an answer above) did not play: it is not given again. 1: the title has another one */
+int trailer_refused(const char *url);
 #endif

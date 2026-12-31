@@ -20,8 +20,8 @@
  "Advanced ranking": "Orden avanzado",
  "Choose what matters most, in order": "Elige qué importa más, por orden",
  "the original language": "el idioma original",
- "No stream in the original language": "Ningún stream en el idioma original",
- "No stream in {lang}": "Ningún stream en {lang}",
+ "No stream in the original language": "Ninguna fuente en el idioma original",
+ "No stream in {lang}": "Ninguna fuente en {lang}",
  "Plays by your order: {order}.": "Reproduce según tu orden: {order}.",
  "Plays {lang} first, then the highest resolution that streams smoothly.": "Reproduce primero {lang} y luego la mayor resolución que se reproduce con fluidez.",
  "Plays the highest resolution that streams smoothly": "Reproduce la mayor resolución que se reproduce con fluidez",
@@ -32,7 +32,7 @@
  "Preferences": "Preferencias",
  "Autoplay": "Reproducción automática",
  "Audio, subtitles, resolution, source quality": "Audio, subtítulos, resolución, calidad de la fuente",
- "Plays a stream by itself": "Reproduce un stream por sí solo",
+ "Plays a stream by itself": "Reproduce una fuente sin preguntar",
  "DTS, interface sounds": "DTS, sonidos de la interfaz",
  "Size, colour, opacity, background, provider": "Tamaño, color, opacidad, fondo, proveedor",
  "Pick": "Selección",
@@ -45,7 +45,7 @@
  "Debrid only": "Solo Debrid",
  "Prefer P2P": "Preferir P2P",
  "Debrid only never autoplays P2P. They stay in the list": "Solo Debrid nunca reproduce P2P automáticamente. Siguen en la lista",
- "Stream type": "Tipo de stream",
+ "Stream type": "Tipo de fuente",
  "Play automatically": "Reproducir automáticamente",
  "Over a higher resolution": "Antes que una resolución mayor",
  "Then {lang}, over a higher resolution": "Luego {lang}, antes que una resolución mayor",
@@ -58,5 +58,5 @@
  "Plays {lang} first, then {rest}.": "Reproduce primero {lang} y luego {rest}.",
  "Plays {rest}.": "Reproduce {rest}.",
  "Also: {rest}.": "Además: {rest}.",
- "Plays the first stream your addons return, in the order of your addons": "Reproduce el primer stream que devuelven tus complementos, en el orden de tus complementos"
+ "Plays the first stream your addons return, in the order of your addons": "Reproduce la primera fuente que devuelven tus complementos, en el orden de tus complementos"
 }

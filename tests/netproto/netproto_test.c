@@ -45,7 +45,9 @@ static void hdr_sink(const char *line, void *ud) {
 }
 /* a body fetched on a worker thread, as the app does it */
 static int async_status = -2;
+static long async_age;
 static void on_async(int st, const unsigned char *b, size_t n, void *ud) {
+  async_age = net_answer_age();
   (void)b;
   (void)n;
   (void)ud;
@@ -60,6 +62,12 @@ static int async_get(const char *url) {
     nanosleep(&ts, NULL);
   }
   return async_status;
+}
+/* what the answer's Cache-Control says, as the callback sees it */
+static long age_of(int port, const char *path) {
+  char u[160];
+  snprintf(u, sizeof u, "http://127.0.0.1:%d%s", port, path);
+  return async_get(u) == 200 ? async_age : -2;
 }
 /* a body fetched from the calling thread: 1 when it came whole as "ok" */
 static int sync_ok(const char *url) {
@@ -145,6 +153,13 @@ int main(int argc, char **argv) {
   verdict("http: an answer comes", sync_ok(u));
   snprintf(u, sizeof u, "http://127.0.0.1:%d/to-ok", port);
   verdict("http: a redirect to http is followed", sync_ok(u));
+  verdict("Cache-Control: max-age reaches the callback",
+          age_of(port, "/age/public,%20s-maxage=5,%20max-age=3600") == 3600);
+  verdict("no-cache and no-store: 0", !age_of(port, "/age/no-cache") && !age_of(port, "/age/no-store,%20max-age=9"));
+  verdict("no Cache-Control: -1, also after one that had it", age_of(port, "/ok") == -1);
+  verdict("after a redirect the last answer counts",
+          age_of(port, "/to-age") == 600 && age_of(port, "/age-to-ok") == -1);
+  verdict("outside a callback: -1", net_answer_age() == -1);
   verdict("file:// is refused (sync)", sync_none("file:///etc/hosts"));
   snprintf(u, sizeof u, "ftp://127.0.0.1:%d/", port + 1);
   verdict("ftp:// is refused (sync)", sync_none(u) && hits(port) == 0);

@@ -101,6 +101,9 @@ void wsconn_poll(WsConnCb cb, void *ud) {}
 int app_away(void) {
   return 0;
 }
+int app_away_ticks(void) {
+  return 0;
+}
 double app_now(void) {
   return 10;
 }

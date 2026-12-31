@@ -7,6 +7,7 @@
 #include "core/i18n.h"
 #include "core/app.h"
 #include "core/json.h"
+#include "core/loctitle.h"
 #include "core/anime_map.h"
 #include "core/trailerloc.h"
 #include <limits.h>
@@ -296,21 +297,6 @@ best_image_region(const cJSON *list,
 static const char *best_image(const cJSON *list, const char *lang) {
   return best_image_region(list, lang, NULL);
 }
-static const char *brazilian_title(const cJSON *details, const char *kind) {
-  const cJSON *alt = js_obj(details, "alternative_titles"), *entry;
-  cJSON_ArrayForEach(entry, js_arr(alt, !strcmp(kind, "tv") ? "results" : "titles")) {
-    const char *title = js_str(entry, "title", "");
-    if (*title && !strcmp(js_str(entry, "iso_3166_1", ""), "BR") && !*js_str(entry, "type", ""))
-      return title;
-  }
-  if (!strcmp(js_str(details, "original_language", ""), "pt")) {
-    const cJSON *country;
-    cJSON_ArrayForEach(country, js_arr(details, "origin_country"))
-      if (cJSON_IsString(country) && !strcmp(country->valuestring, "BR"))
-        return js_str(details, !strcmp(kind, "tv") ? "original_name" : "original_title", "");
-  }
-  return "";
-}
 typedef struct {
   pthread_mutex_t m;
   const Job *j;
@@ -408,34 +394,9 @@ static cJSON *fetch(const Job *j, int *err, int *none) {
     *err = E_NET;
     return NULL;
   }
-  const char *name = "", *ov = "";
-  int nameExact = 0, ovExact = 0;
+  LocTitle lt = loc_title(d, kind, j->lang);
+  const char *name = lt.name, *ov = lt.overview;
   const cJSON *t;
-  cJSON_ArrayForEach(t, js_arr(js_obj(d, "translations"), "translations")) {
-    const cJSON *td = js_obj(t, "data");
-    if (!td || strcmp(js_str(t, "iso_639_1", ""), baseLang))
-      continue;
-    int exact = j->lang[2] == '-' && !strcmp(js_str(t, "iso_3166_1", ""), j->lang + 3);
-    const char *title = js_str(td, "title", "");
-    if (!*title)
-      title = js_str(td, "name", "");
-    const char *overview = js_str(td, "overview", "");
-    if (*title && (!*name || (exact && !nameExact))) {
-      name = title;
-      nameExact = exact;
-    }
-    if (*overview && (!*ov || (exact && !ovExact))) {
-      ov = overview;
-      ovExact = exact;
-    }
-  }
-  if (br && !nameExact) {
-    const char *brTitle = brazilian_title(d, kind);
-    if (*brTitle) {
-      name = brTitle;
-      nameExact = 1;
-    }
-  }
   cJSON *v = cJSON_CreateObject(), *gs = cJSON_CreateArray();
   if (enOnly)
     name = ov = "";
@@ -451,9 +412,11 @@ static cJSON *fetch(const Job *j, int *err, int *none) {
   const cJSON *logos = js_arr(im, "logos");
   const char *lg = best_image(logos, baseLang), *po = enOnly ? "" : best_image(js_arr(im, "posters"), baseLang);
   int noLogo = 0;
-  if (br && nameExact) {
+  if (br && lt.exact) {
     /* TMDB usually supplies only a language on images. A Portuguese logo does not establish a Brazilian title. */
     lg = best_image_region(logos, baseLang, "BR");
+    if (!*lg && lt.original)
+      lg = best_image(logos, js_str(d, "original_language", "en"));
     noLogo = !*lg;
     const cJSON *posters = js_arr(im, "posters");
     const char *brPoster = best_image_region(posters, baseLang, "BR");
@@ -482,7 +445,7 @@ static cJSON *fetch(const Job *j, int *err, int *none) {
     }
   }
   if (j->anime || br)
-    cJSON_AddNumberToObject(v, "lv", br ? 4 : 3);
+    cJSON_AddNumberToObject(v, "lv", br ? 5 : 3);
   if (noLogo)
     cJSON_AddNumberToObject(v, "nologo", 1);
   char u[600];
@@ -574,7 +537,7 @@ static void run(Job *j) {
   cJSON *c = t ? cJSON_Parse(t) : NULL;
   free(t);
   const cJSON *cv0 = js_obj(c, "v");
-  int version = !strcmp(j->lang, "pt-BR") ? 4 : j->anime ? 3 : 0;
+  int version = !strcmp(j->lang, "pt-BR") ? 5 : j->anime ? 3 : 0;
   if (cv0 && now_ms() - js_num(c, "at", 0) < FRESH_MS && (j->light || !js_num(cv0, "lt", 0)) &&
       js_num(cv0, "lv", 0) >= version) { /* on disk and fresh */
     if (js_num(cv0, "none", 0))
@@ -1102,7 +1065,8 @@ void tmdb_apply_meta(cJSON *m, const TmdbLoc *L) {
   cJSON *v;
   cJSON_ArrayForEach(v, cJSON_GetObjectItemCaseSensitive(m, "videos")) {
     const char *nm, *ov;
-    if (!tmdb_episode(L, (int)js_numstr(v, "season", -1), (int)js_numstr(v, "episode", -1), &nm, &ov))
+    if (!tmdb_episode(L, (int)js_numstr(v, "season", -1), (int)js_numstr(v, "episode", js_numstr(v, "number", -1)), &nm,
+                      &ov))
       continue;
     int hasTitle = cJSON_GetObjectItemCaseSensitive(v, "title") != NULL,
         hasDesc = cJSON_GetObjectItemCaseSensitive(v, "description") != NULL;

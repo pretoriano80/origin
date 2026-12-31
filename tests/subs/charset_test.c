@@ -50,7 +50,28 @@ static void expect(const char *name, const char *got_, const char *want) {
 #define LOAD_DEFAULT(name, bytes, want) \
   expect(name, open_file((const unsigned char *)(bytes), sizeof(bytes) - 1, 0, 1), want)
 
+/* a file handed over through the official app's own server is asked for where it really is */
+extern char stub_url[300];
+static const char *asked(const char *url) {
+  memset(&got, 0, sizeof got);
+  stub_body((const unsigned char *)"1", 1);
+  subs_load(url, on_cues, NULL);
+  for (int i = 0; i < 5000 && !got.done; i++) {
+    subs_pump();
+    usleep(1000);
+  }
+  return stub_url;
+}
 int main(void) {
+  expect("through the official server",
+         asked("http://127.0.0.1:11470/subtitles.vtt?from=https%3A%2F%2Fa.test%2Fb%20c.srt%3Fx%3D1%26y"),
+         "https://a.test/b c.srt?x=1&y");
+  expect("the same, not escaped", asked("http://localhost:11470/subtitles.srt?a=1&from=http://a.test/b.srt&c=2"),
+         "http://a.test/b.srt");
+  expect("no address behind it", asked("http://127.0.0.1:11470/subtitles.vtt?from=file:///etc/hosts"),
+         "http://127.0.0.1:11470/subtitles.vtt?from=file:///etc/hosts");
+  expect("any other address", asked("https://a.test/subtitles.vtt?from=http://b.test/"),
+         "https://a.test/subtitles.vtt?from=http://b.test/");
   /* Windows-1252 stays the default for a file that is not UTF: "Été" is not Cyrillic, "m³" is not Polish "mł" */
   LOAD_DEFAULT("default: cp1252 Ete", SRT("\xc9t\xe9"), "Été");
   LOAD_DEFAULT("default: cp1252 cubic metres", SRT("2 m\xb3 \xe0 5 m\xb3."), "2 m³ à 5 m³.");

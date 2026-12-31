@@ -116,6 +116,54 @@ int main(void) {
   /* the film ends: the commands dropped, and none kept until another film allows them */
   npq_note(NPQ_PLAY, 0);
   CHECK(npq_take(out, 0, 0) == 0 && !npq_note(NPQ_PLAY, 0), "commands kept with no film");
+  /* a call: paused, and on again when it is over */
+  CHECK(npq_cut_take(1, 2) == 0, "no cut");
+  npq_cut(NPQ_CUT_BEGAN);
+  CHECK(npq_cut_take(1, 2) == 1 && npq_cut_take(1, 3) == 0, "a call pauses once");
+  npq_cut(NPQ_CUT_RESUME);
+  CHECK(npq_cut_take(1, 3) == 2 && npq_cut_take(1, 2) == 0, "on again after the call");
+  /* both before one tick, with the player a tick late to say that it is paused */
+  npq_cut(NPQ_CUT_BEGAN);
+  npq_cut(NPQ_CUT_RESUME);
+  CHECK(npq_cut_take(1, 2) == 1 && npq_cut_take(1, 2) == 0 && npq_cut_take(1, 3) == 2, "a very short cut");
+  /* over, but the sound may not go on; or the film was paused before it */
+  npq_cut(NPQ_CUT_BEGAN);
+  npq_cut_take(1, 2);
+  npq_cut_take(1, 3);
+  npq_cut(NPQ_CUT_ENDED);
+  CHECK(npq_cut_take(1, 3) == 0, "no leave to play");
+  npq_cut(NPQ_CUT_BEGAN);
+  CHECK(npq_cut_take(1, 3) == 0, "already paused");
+  npq_cut(NPQ_CUT_RESUME);
+  CHECK(npq_cut_take(1, 3) == 0, "it was paused before the call");
+  /* played and paused by hand during the cut: theirs */
+  npq_cut(NPQ_CUT_BEGAN);
+  npq_cut_take(1, 2);
+  npq_cut_take(1, 3);
+  npq_cut_take(1, 2);
+  npq_cut_take(1, 3);
+  npq_cut(NPQ_CUT_RESUME);
+  CHECK(npq_cut_take(1, 3) == 0, "touched meanwhile");
+  /* the call was answered: the app was left */
+  npq_cut(NPQ_CUT_BEGAN);
+  npq_cut_take(1, 2);
+  npq_cut_take(0, 3);
+  npq_cut(NPQ_CUT_RESUME);
+  CHECK(npq_cut_take(1, 3) == 0, "never by itself on the return");
+  /* the headphones: paused, and a call's end does not play it out loud */
+  npq_cut(NPQ_CUT_ROUTE);
+  CHECK(npq_cut_take(1, 2) == 1, "headphones pause");
+  npq_cut(NPQ_CUT_RESUME);
+  CHECK(npq_cut_take(1, 3) == 0, "not out loud");
+  npq_cut(NPQ_CUT_BEGAN);
+  npq_cut_take(1, 2);
+  npq_cut(NPQ_CUT_ROUTE);
+  npq_cut_take(1, 3);
+  npq_cut(NPQ_CUT_RESUME);
+  CHECK(npq_cut_take(1, 3) == 0, "headphones gone during a call");
+  /* no film: nothing is kept for the next one */
+  npq_cut(NPQ_CUT_ROUTE);
+  CHECK(npq_cut_take(0, 0) == 0 && npq_cut_take(1, 2) == 0, "no film");
   if (fails) {
     printf("%d FAILED\n", fails);
     return 1;

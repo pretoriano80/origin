@@ -102,6 +102,10 @@ static void budget_checks(void) {
   assert(sp_limit(1, 0, 1, SP_OPEN_BYTES) == SP_LIM_BYTES);
   assert(strcmp(sp_limit_name(SP_LIM_TIME), sp_limit_name(SP_LIM_READS)));
   assert(strcmp(sp_limit_name(SP_LIM_BYTES), sp_limit_name(SP_LIM_NONE)));
+  assert(strcmp(sp_limit_name(SP_LIM_MEMORY), sp_limit_name(SP_LIM_NONE)));
+  /* an index too long, or none at all, is not asked for again; one that a slow or failing network cut is */
+  assert(sp_index_never(SP_LIM_NONE, 0) && sp_index_never(SP_LIM_READS, 0) && sp_index_never(SP_LIM_BYTES, 0));
+  assert(!sp_index_never(SP_LIM_TIME, 0) && !sp_index_never(SP_LIM_MEMORY, 0) && !sp_index_never(SP_LIM_NONE, 1));
   assert(sp_memory_ok(-1, 160) && sp_memory_ok(110, 110) && sp_memory_ok(4096, 110));
   assert(!sp_memory_ok(109, 110) && !sp_memory_ok(0, 1));
   puts("seek previews: budget and memory limits OK");

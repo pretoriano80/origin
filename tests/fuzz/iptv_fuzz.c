@@ -13,6 +13,9 @@
 #include <string.h>
 #include <strings.h>
 #include <time.h>
+void clock_hm(char *out, size_t cap, int hour, int min) {
+  snprintf(out, cap, "%02d:%02d", hour, min);
+}
 static const char *seeds[] = {
   ("#EXTM3U\n#EXTINF:-1 tvg-id=\"a.de\" tvg-logo=\"http://l/a.png\" group-title=\"News\",Das Erste HD\n"
    "http://h/a.m3u8\n#EXTINF:-1 group-title='Sport',Sky, Sport 1\nhttps://h:8080/b.ts|User-Agent=x\n"),

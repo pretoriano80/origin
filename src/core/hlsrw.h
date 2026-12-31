@@ -21,6 +21,9 @@ int hls_local_parse(const char *path, unsigned *id, char *url, size_t cap); /* a
    strip_creds: "Name: value\n" lines, Cookie, Authorization and Proxy-Authorization taken out, the rest kept */
 int hls_same_origin(const char *a, const char *b);
 void hls_strip_creds(char *hdrs);
+/* http(s)://user:password@host/...: the address without its login (bare) and the login as the header a server asks for
+   it in (hdr, "Authorization: Basic ...\n"). 0 when there is none, or no room */
+int hls_url_login(const char *url, char *bare, size_t cap, char *hdr, size_t hcap);
 /* the playlist with each address local (malloc'd and NUL-terminated, *outLen bytes); NULL when out of memory */
 char *hls_rewrite(const char *body, size_t n, const char *base, int port, unsigned id, size_t *outLen);
 #endif

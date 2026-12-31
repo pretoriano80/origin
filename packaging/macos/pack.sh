@@ -23,6 +23,7 @@ strip -x "$A/Contents/MacOS/Origin"
 cp -R "$MB/Frameworks/SDL2.framework" "$A/Contents/Frameworks/"
 rm -rf "$A/Contents/Frameworks/SDL2.framework/Versions/A/Headers" "$A/Contents/Frameworks/SDL2.framework/Headers"
 cp "$MB"/Frameworks/*.dylib "$A/Contents/Frameworks/"
+bash "$ROOT/tools/build-seek-preview.sh" macos "$A/Contents/Frameworks"   # the pictures over the seek bar (core/seekpreview.c)
 if [ -f "$ENGINE" ]; then   # (p2p.c looks beside the assets: a link there to the library with the others)
   cp "$ENGINE" "$A/Contents/Frameworks/libsbengine.dylib"
   ln -s ../Frameworks/libsbengine.dylib "$A/Contents/Resources/libsbengine.dylib"

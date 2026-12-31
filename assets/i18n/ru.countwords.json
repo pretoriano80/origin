@@ -1,0 +1,17 @@
+{
+  "1 rating": "1 оценка",
+  "Watched#one": "Просмотрено",
+  "The update folder cannot be used, or another update is under way": "Папка обновления недоступна, или уже идёт другое обновление",
+  "The last download cannot be replaced: its installer may still be running": "Не удалось заменить прошлую загрузку: возможно, её установщик ещё запущен",
+  "The download could not be saved": "Не удалось сохранить загрузку",
+  "The installer did not start": "Установщик не запустился",
+  "Installing: Origin opens again in a moment": "Установка: Origin скоро откроется снова",
+  "{n} likes#one": "{n} лайк",
+  "{n} likes#few": "{n} лайка",
+  "{n} replies#one": "{n} ответ",
+  "{n} replies#few": "{n} ответа",
+  "{n} ratings#one": "{n} оценка",
+  "{n} ratings#few": "{n} оценки",
+  "Check the Simkl app registration and request a new code": "Проверьте регистрацию приложения Simkl и запросите новый код",
+  "Set up this service in history-apps.json first": "Сначала настройте этот сервис в history-apps.json"
+}

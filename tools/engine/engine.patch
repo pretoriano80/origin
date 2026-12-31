@@ -1420,15 +1420,11 @@ diff --git a/src/torrent/libtorrent_backend.cpp b/src/torrent/libtorrent_backend
 index bb2d232..7236eae 100644
 --- a/src/torrent/libtorrent_backend.cpp
 +++ b/src/torrent/libtorrent_backend.cpp
-@@ -105,11 +105,16 @@ lt::settings_pack make_settings(const ProtocolBackendConfig& config) {
+@@ -105,11 +105,12 @@ lt::settings_pack make_settings(const ProtocolBackendConfig& config) {
      lt::settings_pack settings;
      const auto profile = torrent_profile_settings(config.torrent_profile);
      settings.set_str(lt::settings_pack::user_agent, "Nuvio Engine/0.1.5");
-+#ifdef __APPLE__
-+    settings.set_str(lt::settings_pack::listen_interfaces, "127.0.0.1:0"); // the desktop preview: no open port (macOS asks for network access for each new build); peers are reached outward
-+#else
      settings.set_str(lt::settings_pack::listen_interfaces, "0.0.0.0:0,[::]:0");
-+#endif
      settings.set_bool(lt::settings_pack::enable_dht, true);
      settings.set_bool(lt::settings_pack::enable_lsd, true);
 -    settings.set_bool(lt::settings_pack::enable_upnp, true);
@@ -1439,7 +1435,7 @@ index bb2d232..7236eae 100644
      settings.set_bool(lt::settings_pack::announce_to_all_tiers, true);
      settings.set_bool(lt::settings_pack::announce_to_all_trackers, true);
      settings.set_bool(lt::settings_pack::close_redundant_connections, false);
-@@ -169,12 +174,26 @@ std::filesystem::path state_root(const ProtocolBackendConfig& config) {
+@@ -169,12 +170,26 @@ std::filesystem::path state_root(const ProtocolBackendConfig& config) {
  struct SessionBootstrap {
      lt::session_params params;
      std::string diagnostic;
@@ -1466,7 +1462,7 @@ index bb2d232..7236eae 100644
  #endif
      try {
          const auto state = storage::read_bounded_file(
-@@ -294,6 +313,13 @@ public:
+@@ -294,6 +309,13 @@ public:
              : MetadataSource::cold;
          if (auto resume = load_resume_state(id); resume.has_value()) {
              params = std::move(*resume);
@@ -1480,7 +1476,7 @@ index bb2d232..7236eae 100644
              if (params.ti) {
                  metadata_source = MetadataSource::restored;
              } else if (provided_metadata) {
-@@ -388,7 +414,13 @@ public:
+@@ -388,7 +410,13 @@ public:
          pending_removals_.emplace(id, request_id);
          try {
              if (!cache_removal_pending) {
@@ -1495,7 +1491,7 @@ index bb2d232..7236eae 100644
              }
          } catch (...) {
              pending_removals_.erase(id);
-@@ -453,6 +485,71 @@ public:
+@@ -453,6 +481,71 @@ public:
          queued_events_.push_back(std::move(event));
      }
  
@@ -1567,7 +1563,7 @@ index bb2d232..7236eae 100644
      void reclaim_disk_cache(
          const std::uint64_t request_id,
          const std::uint64_t target_bytes
-@@ -697,6 +794,12 @@ public:
+@@ -697,6 +790,12 @@ public:
          result.memory_cache_misses = stream.cache.misses;
          result.memory_cache_evictions = stream.cache.evictions;
          result.memory_cache_entries = stream.cache.entries;
@@ -1580,7 +1576,7 @@ index bb2d232..7236eae 100644
          result.streams = stream.streams;
          result.warm_torrents = bounded_count(warm_since_.size());
          result.quiesced_torrents = bounded_count(quiesced_torrents_.size());
-@@ -794,8 +897,12 @@ private:
+@@ -794,8 +893,12 @@ private:
              config.listen_port,
              config.memory_cache_capacity_bytes,
              config.disk_cache_capacity_bytes,
@@ -1594,7 +1590,7 @@ index bb2d232..7236eae 100644
      }
  
      static std::string torrent_id(const lt::info_hash_t& hashes) {
-@@ -1082,7 +1189,9 @@ private:
+@@ -1082,7 +1185,9 @@ private:
              last_resume_checkpoint_ = now;
          }
          if (now - last_session_checkpoint_ >= std::chrono::minutes(5)) {
@@ -1605,7 +1601,7 @@ index bb2d232..7236eae 100644
                  save_session_state();
              } catch (const std::exception& error) {
                  events.push_back({
-@@ -1813,6 +1922,8 @@ private:
+@@ -1813,6 +1918,8 @@ private:
      bool fast_session_tick_ = false;
      lt::session session_;
      std::unique_ptr<LibtorrentStreamBridge> stream_bridge_;

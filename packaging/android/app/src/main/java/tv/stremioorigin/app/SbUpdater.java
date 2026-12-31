@@ -6,6 +6,7 @@ import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
+import android.content.SharedPreferences;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
 import android.content.pm.PackageManager;
@@ -25,24 +26,58 @@ import java.security.MessageDigest;
 
 /* The in-app update (src/core/update.c on Android): the release's APK is downloaded to the cache, its SHA-256
    checked against the one GitHub lists, and handed to the system's installer through a PackageInstaller
-   session. The first time, Android asks the user to allow installs from this app: the install goes on by
-   itself when they come back (onResume). The C side polls the state as "<0|1|->|<message>". */
+   session. The first time, Android asks the user to allow installs from this app, before anything is downloaded: the
+   update goes on by itself when they come back (onResume), also when Android 11 ended the app as they allowed it
+   (goOn, at the next start). The C side polls the state as "<0|1|->|<message>". */
 public final class SbUpdater {
     static final String TAG = "StremioOrigin";
     static final String ACTION = "tv.stremioorigin.app.INSTALL_STATUS";
     static volatile String state = "0|";
     static volatile boolean busy;
-    static volatile File ready;        // a checked APK waiting for the permission (set on the download thread, read on the UI thread)
-    static volatile boolean waitingPermission;
+    static volatile String[] asked;    // the update (address, checksum, version) waiting for the permission
     static BroadcastReceiver receiver;
     static volatile String otherPkg;   // the APK's package when it is not ours (the 2.1.12 bridge): opened once installed
 
+    static volatile boolean held;      // a film is open: the installer and its pages wait until it is closed
+
     public static String poll() { return state; }
+    public static void hold(boolean on) { held = on; }
 
     public static boolean start(String url, String sha, String version) {
         if (busy) return true;
         Activity a = MainActivity.self; if (a == null) return false;
-        busy = true; state = "0|Downloading…";
+        busy = true;
+        if (allowed(a)) download(a, url, sha, version); else ask(a, url, sha, version);
+        return true;
+    }
+    static boolean allowed(Activity a) { return Build.VERSION.SDK_INT < 26 || a.getPackageManager().canRequestPackageInstalls(); }
+    static void ask(Activity a, String url, String sha, String version) {
+        asked = new String[] { url, sha, version };
+        SharedPreferences.Editor e = prefs(a).edit().putLong("at", System.currentTimeMillis());
+        for (int i = 0; i < 3; i++) e.putString("ask" + i, asked[i]);
+        e.commit();   // (now: Android 11 ends the app the moment the permission is given)
+        state = "1|Allow installs from Origin, then come back";
+        try { a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.getPackageName()))); }
+        catch (Exception x) {
+            forget(a);
+            fail("this device does not let apps install updates: install the APK by hand");
+        }
+    }
+    static SharedPreferences prefs(Context c) { return c.getSharedPreferences("updater", Context.MODE_PRIVATE); }
+    static void forget(Context c) { asked = null; prefs(c).edit().clear().apply(); }
+    // at the start: the update that was asked for just before the app was ended for its new permission. Once, and only then
+    static void goOn(Activity a) {
+        SharedPreferences p = prefs(a);
+        String url = p.getString("ask0", null), sha = p.getString("ask1", null), version = p.getString("ask2", null);
+        long ago = System.currentTimeMillis() - p.getLong("at", 0);
+        if (url == null) return;
+        forget(a);
+        if (sha == null || version == null || ago < 0 || ago > 10 * 60000 || version.equals(BuildConfig.VERSION_NAME) || !allowed(a)) return;
+        Log.i(TAG, "update: installs are allowed now, going on");
+        start(url, sha, version);
+    }
+    static void download(Activity a, String url, String sha, String version) {
+        state = "0|Downloading…";
         new Thread(() -> {
             File f = new File(a.getCacheDir(), "update-" + version + ".apk");
             try {
@@ -51,10 +86,10 @@ public final class SbUpdater {
                 String got = sha256(f);
                 if (!got.equalsIgnoreCase(sha)) { f.delete(); fail("the download is damaged (checksum " + got.substring(0, 12) + "… instead of " + sha.substring(0, Math.min(12, sha.length())) + "…)"); return; }
                 Log.i(TAG, "update: " + f.length() + " bytes, checksum ok");
+                while (held) Thread.sleep(200);
                 install(a, f);   // here, not on the UI thread: it copies the whole APK into the installer's session, seconds on a TV's flash
             } catch (Exception e) { Log.w(TAG, "update download", e); f.delete(); fail(e.getMessage() != null ? e.getMessage() : e.toString()); }
         }, "sb-update").start();
-        return true;
     }
     // the APKs of earlier updates (and a half-written one): nothing else removes them, and a TV box has little room
     static void dropOld(File dir, File keep) {
@@ -91,17 +126,6 @@ public final class SbUpdater {
     }
 
     static void install(Activity a, File f) {
-        if (Build.VERSION.SDK_INT >= 26 && !a.getPackageManager().canRequestPackageInstalls()) {
-            ready = f; waitingPermission = true; state = "1|Allow installs from Origin, then come back";
-            try { a.startActivity(new Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES, Uri.parse("package:" + a.getPackageName()))); }
-            catch (Exception e) {
-                waitingPermission = false;
-                ready = null;
-                deleteSource(f);
-                fail("this device does not let apps install updates: install the APK by hand");
-            }
-            return;
-        }
         PackageInstaller pi = null;
         int id = -1;
         try {
@@ -147,8 +171,13 @@ public final class SbUpdater {
             Log.i(TAG, "update: installer status " + st + " " + msg);
             if (st == PackageInstaller.STATUS_PENDING_USER_ACTION) {
                 Intent confirm = in.getParcelableExtra(Intent.EXTRA_INTENT);
-                if (confirm != null) { confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); cx.startActivity(confirm); }
-                state = "1|Confirm the update on screen";
+                try {   // (an exception out of a receiver ends the app: a device without the system's installer screen)
+                    if (confirm != null) { confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); cx.startActivity(confirm); }
+                    state = "1|Confirm the update on screen";
+                } catch (Exception e) {
+                    Log.w(TAG, "update: no screen to confirm it", e);
+                    fail("this device has no installer screen");
+                }
             } else if (st == PackageInstaller.STATUS_SUCCESS) {
                 state = "1|Installed: open the app again"; busy = false;
                 if (otherPkg != null) openOther(cx, otherPkg);
@@ -172,15 +201,9 @@ public final class SbUpdater {
         } catch (Exception e) { Log.w(TAG, "update: could not open " + pkg, e); }
     }
     static void onResume(Activity a) {
-        if (!waitingPermission || ready == null) return;
-        waitingPermission = false;
-        File f = ready;
-        ready = null;
-        if (Build.VERSION.SDK_INT >= 26 && !a.getPackageManager().canRequestPackageInstalls()) {
-            deleteSource(f);
-            fail("installs from this app are not allowed");
-            return;
-        }
-        new Thread(() -> install(a, f), "sb-update").start();   // (the copy into the installer is off the UI thread)
+        String[] u = asked;
+        if (u == null) return;
+        forget(a);
+        if (allowed(a)) download(a, u[0], u[1], u[2]); else fail("installs from this app are not allowed");
     }
 }

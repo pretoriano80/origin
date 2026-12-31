@@ -293,6 +293,29 @@ int main(int argc, char **argv) {
   CHECK(sp_count() == 0 && sp_current() == 0, "signed out: no profiles");
   sp_scope(2, s3, sizeof s3);
   CHECK(!has_file(dir, s3), "and no file of theirs");
+
+  /* profiles made while the account's details had not come: they keep their data and PINs once the details are here */
+  store_remove("user");
+  sp_add("Kids", "Main");
+  sp_pin_set(2, "1234");
+  sp_select(2);
+  put_lib("tt2", "Cartoon");
+  sp_select(SP_MAIN);
+  for (int i = 0; i < 2; i++) { /* (and when they come once more) */
+    cJSON *u = cJSON_Parse("{\"_id\":\"late\",\"email\":\"a@test\"}");
+    sp_keep_scope(u);
+    store_set_node("user", u);
+  }
+  CHECK(sp_pin_check(2, "1234") && !sp_pin_check(2, "1235"), "the account's name came late: the PIN still opens");
+  sp_select(2);
+  CHECK(cJSON_GetObjectItem(store_node("lib"), "tt2") != NULL, "and the profile has its own list");
+  sp_select(SP_MAIN);
+  sp_forget();
+  store_set_node("user", cJSON_Parse("{\"_id\":\"next\"}"));
+  cJSON *u = cJSON_Parse("{\"_id\":\"next\"}");
+  sp_keep_scope(u);
+  CHECK(!cJSON_GetObjectItem(u, "spOwner"), "no profiles made without a name: nothing is noted");
+  cJSON_Delete(u);
   printf("%d checks, %d failed\n", checks, fails);
   return fails != 0;
 }

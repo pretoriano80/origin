@@ -1081,6 +1081,14 @@ int main(void) {
   lib_set_eps_watched(at("tt0000090"), dv, d1, 1, 1);
   assert(!cJSON_GetObjectItem(own("tt0000090", "episode:1:1"), "at"));
   cJSON_Delete(dv);
+  /* a place taken over goes on to Nuvio (nvPlayed), and a sync that is on its way must not write over it (nvAt) */
+  double was = cJSON_GetObjectItem(at("tt0000090"), "nvAt")->valuedouble;
+  assert(places_apply("[{\"_id\":\"tt0000090\",\"type\":\"series\",\"video_id\":\"tt0000090:1:1\",\"position_ms\":600000,"
+                "\"duration_ms\":3000000,\"lastWatched\":\"2099-01-02T00:00:00.000Z\"}]") == 1);
+  const cJSON *ps = cJSON_GetObjectItem(at("tt0000090"), "state");
+  assert(cJSON_GetObjectItem(ps, "timeOffset")->valuedouble == 600000);
+  assert(cJSON_GetObjectItem(ps, "nvPlayed")->valuedouble > was);
+  assert(cJSON_GetObjectItem(at("tt0000090"), "nvAt")->valuedouble > was);
   acctKind = NULL;
   cJSON_Delete(tracking);
   tracking = NULL;

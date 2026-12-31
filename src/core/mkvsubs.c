@@ -41,6 +41,7 @@
   (2 * 1024 * 1024) /* the playhead's own lines: a high-bitrate file holds only a fraction of a second in 512 KB */
 #define SCAN_AHEAD_S 60.0
 #define SCAN_RATE 2
+#define LOST_MAX 3 /* so many times lost at one place: nothing more is to be had there */
 #define SCAN_MIN_BUFFER_S 15.0
 #define TIMEOUT_MS 15000
 #define URGENT_TIMEOUT_MS 8000 /* the lines at the playhead: a stuck read is dropped and asked again sooner */
@@ -218,6 +219,7 @@ typedef struct {
   int num, type, n, kind; /* kind 0 = not text, 1 SubRip-like text, 2 ASS */
   char codec[32], lang[16], bcp[24], name[128];
   int def, forced, sdh, encrypted, channels;
+  int unsaid; /* the file does not say the language: "eng" is only what the format makes of that */
   int dvProfile, dvEl; /* Dolby Vision (its BlockAdditionMapping): the profile (0 none), an enhancement layer */
   unsigned char *priv;
   long privLen;
@@ -272,6 +274,7 @@ typedef struct {
   int *pidx;
   long long *skey;
   int n, cap;
+  double longest; /* seconds the longest line lasts */
   AssHdr *hdr;
   int state;
   int total, done;
@@ -332,16 +335,20 @@ struct MkvSession {
   /* scan cursor */
   struct {
     int on;
-    long long pos, clStart, end, need;
+    long long pos, clStart, end, need; /* end: LLONG_MAX in a Cluster of unknown size, until what follows it is met */
     int inCl;
     long long raw;
     double ts;
   } cur;
   struct {
-    long long cl;
+    long long cl, end;
     double t;
   } *scanned;
   int nscanned, capscanned;
+  /* where the scan last lost its way, how many times running, and until when it is not tried again (under mu) */
+  long long lostAt;
+  int lostN;
+  double lostUntil;
   long long *seen;
   int nseen, capseen;
 };
@@ -584,6 +591,7 @@ static int each_track(void *c_, unsigned id, long d, long long sz, long at) {
     break;
   case ID_LANG:
     read_str(c->b, d, sz, t->lang, sizeof t->lang);
+    t->unsaid = 0;
     break;
   case ID_LANGBCP:
     read_str(c->b, d, sz, t->bcp, sizeof t->bcp);
@@ -614,12 +622,15 @@ static int each_tracks(void *c_, unsigned id, long d, long long sz, long at) {
   Track *t = &c->info->tr[c->info->ntr];
   memset(t, 0, sizeof *t);
   strcpy(t->lang, "eng");
+  t->unsaid = 1;
   t->def = 1;
   Ctx k = *c;
   k.t = t;
   each(c->b, c->n, d, d + (long)sz, each_track, &k);
-  if (t->bcp[0])
+  if (t->bcp[0]) {
     snprintf(t->lang, sizeof t->lang, "%.*s", (int)sizeof t->lang - 1, t->bcp);
+    t->unsaid = 0;
+  }
   if (!strcmp(t->lang, "und"))
     t->lang[0] = 0;
   c->info->ntr++;
@@ -925,15 +936,17 @@ static int parse_head(Info *i, cu8 *b, long n) {
 
 /* ---- Cues ---- */
 typedef struct {
+  int trk;
+  long long cl;
+  long rel;
+  long long dur;
+} CuePlace;
+typedef struct {
   Ctx c;
   long long time;
-  struct {
-    int trk;
-    long long cl;
-    long rel;
-    long long dur;
-  } p[8];
-  int np;
+  CuePlace
+      *p; /* one point's places: every track's lines that start then, as many as there are (ffmpeg writes them so) */
+  int np, capp;
   Point *pts;
   int npts, cap;
   ClusterT *cls;
@@ -968,12 +981,18 @@ static int each_cp(void *c_, unsigned id, long d, long long sz, long at) {
     return 0;
   if (id == ID_CUETIME)
     q->time = (long long)read_uint(q->c.b, d, sz);
-  else if (id == ID_CUETRACKPOS && q->np < 8) {
-    q->np++;
-    q->p[q->np - 1].trk = 0;
-    q->p[q->np - 1].cl = -1;
-    q->p[q->np - 1].rel = -1;
-    q->p[q->np - 1].dur = -1;
+  else if (id == ID_CUETRACKPOS) {
+    if (q->np == q->capp) {
+      int cap = q->capp ? q->capp * 2 : 16;
+      CuePlace *g = realloc(q->p, (size_t)cap * sizeof *g);
+      if (!g) {
+        q->oom = 1;
+        return 1; /* (no memory: the walk stops, and load_cues drops the index) */
+      }
+      q->p = g;
+      q->capp = cap;
+    }
+    q->p[q->np++] = (CuePlace){ 0, -1, -1, -1 };
     each(q->c.b, q->c.n, d, d + (long)sz, each_ctp, q);
   }
   return 0;
@@ -1085,6 +1104,7 @@ static int load_cues(MkvSession *s) {
   q.c.info = i;
   q.want = want;
   each(b, n, d, d + (long)sz, each_cues, &q);
+  free(q.p);
   free(b);
   if (q.oom) {
     free(q.pts);
@@ -1419,14 +1439,29 @@ static int text_line(const char *payload, double s, double e, Line *out) {
         continue;
       }
     }
-    if (payload[i] == '<') {
+    size_t tm = payload[i] == '<' ? strspn(payload + i + 1, "0123456789:.") : 0; /* WebVTT's "<00:00:01.500>" */
+    if (payload[i] == '<' && (isalpha((unsigned char)payload[i + 1]) || payload[i + 1] == '/' ||
+                              (tm > 4 && payload[i + 1 + tm] == '>'))) { /* ("a < b" is text, "I <3 you" too) */
       const char *z = strchr(payload + i, '>');
       if (z) {
         i = (size_t)(z - payload) + 1;
         continue;
       }
     }
-    body[o++] = payload[i++];
+    static const struct {
+      const char *name;
+      char c;
+    } ENT[] = { { "&amp;", '&' },  { "&lt;", '<' },   { "&gt;", '>' },
+                { "&quot;", '"' }, { "&#39;", '\'' }, { "&nbsp;", ' ' } };
+    size_t w = 0;
+    for (size_t k = 0; payload[i] == '&' && k < sizeof ENT / sizeof *ENT && !w; k++)
+      if (!strncasecmp(payload + i, ENT[k].name, strlen(ENT[k].name))) {
+        w = strlen(ENT[k].name);
+        body[o++] = ENT[k].c;
+      }
+    if (!w)
+      body[o++] = payload[i++];
+    i += w;
   }
   body[o] = 0;
   char *a = body;
@@ -1633,6 +1668,8 @@ static void ts_add(TState *t, Line *ln, int pidx, long long skey, char *raw) {
   memmove(t->pidx + a + 1, t->pidx + a, (t->n - a) * sizeof *t->pidx);
   memmove(t->skey + a + 1, t->skey + a, (t->n - a) * sizeof *t->skey);
   t->l[a] = *ln;
+  if (ln->e - ln->s > t->longest)
+    t->longest = ln->e - ln->s;
   t->pidx[a] = pidx;
   t->skey[a] = skey;
   if (t->rawOn) {
@@ -1698,7 +1735,7 @@ static void add_line(MkvSession *s, int i, const Block *blk) {
   Line ln;
   char *raw = NULL;
   int ok = t && blk->payload && make_line(s, t, blk, p->t, p->d, &ln, &raw);
-  mark_done(s, i, ok);
+  mark_done(s, i, blk->payload != NULL); /* (a line with no words was read as well) */
   if (ok)
     ts_add(t, &ln, i, 0, raw);
   else
@@ -1799,12 +1836,22 @@ static int pick(MkvSession *s, int *urgent) {
     else
       z = m;
   }
-  int i;
-  for (i = a; i < s->nall && s->all[i].t <= hi; i++)
+  /* what still shows, then what comes, and last the lines before the playhead that are over: after a jump into a busy
+     opening, seconds of them would keep the ones to show now waiting */
+  int i, over = -1;
+  *urgent = 1;
+  for (i = a; i < s->nall && s->all[i].t <= now; i++)
     if (!s->status[i]) {
-      *urgent = 1;
-      return i;
+      if (s->all[i].t + (s->all[i].d >= 0 ? s->all[i].d : 3) > now)
+        return i;
+      if (over < 0)
+        over = i;
     }
+  for (; i < s->nall && s->all[i].t <= hi; i++)
+    if (!s->status[i])
+      return i;
+  if (over >= 0)
+    return over;
   *urgent = 0;
   if (s->p2p || s->sel < 0 || (s->ready >= 0 && s->ready < AHEAD_S))
     return -1;
@@ -1824,7 +1871,7 @@ static int group(MkvSession *s, int i, int *g) {
   int n = 0;
   g[n++] = i;
   Point *p0 = &s->all[i];
-  for (int dir = -1; dir <= 1; dir += 2)
+  for (int dir = 1; dir >= -1; dir -= 2) /* (what comes next first: a busy film fills the group with one side) */
     for (int j = i + dir; j >= 0 && j < s->nall && n < 96; j += dir) {
       Point *p = &s->all[j];
       if (fabs(p->t - p0->t) > 30)
@@ -2044,14 +2091,14 @@ static int find_cluster_in(cu8 *b,
   }
   return -1;
 }
-static int scanned_has(MkvSession *s, long long cl) {
+static long long scanned_end(MkvSession *s, long long cl) { /* where that Cluster ends; 0: it was not read */
   for (int i = 0; i < s->nscanned; i++)
     if (s->scanned[i].cl == cl)
-      return 1;
+      return s->scanned[i].end;
   return 0;
 }
-static void scanned_add(MkvSession *s, long long cl, double t) {
-  if (scanned_has(s, cl))
+static void scanned_add(MkvSession *s, long long cl, long long end, double t) {
+  if (scanned_end(s, cl))
     return;
   if (s->nscanned == s->capscanned) {
     void *g = realloc(s->scanned, (s->capscanned ? s->capscanned * 2 : 512) * sizeof *s->scanned);
@@ -2061,6 +2108,7 @@ static void scanned_add(MkvSession *s, long long cl, double t) {
     s->capscanned = s->capscanned ? s->capscanned * 2 : 512;
   }
   s->scanned[s->nscanned].cl = cl;
+  s->scanned[s->nscanned].end = end;
   s->scanned[s->nscanned].t = t;
   s->nscanned++;
 }
@@ -2185,6 +2233,18 @@ static int scan_locate(MkvSession *s, double target) {
   s->cur.ts = -1;
   return NR_OK;
 }
+/* an element at abs that the scan cannot pass. It is located again; where that leads to the same place, later each time
+ */
+static void scan_lost(MkvSession *s, long long abs) {
+  lock(s);
+  s->cur.on = 0;
+  s->lostN = abs == s->lostAt ? s->lostN + 1 : 1;
+  s->lostAt = abs;
+  s->lostUntil = s->lostN > 1 ? mono() + fmin(5.0 * (s->lostN - 1), 60) : 0;
+  if (s->lostN == LOST_MAX)
+    fprintf(stderr, "[mkv] nothing readable at byte %lld: no lines from there on, asked again now and then\n", abs);
+  unlock(s);
+}
 /* one chunk from the cursor: the text blocks of the scanned tracks, through as many Clusters as it holds */
 static int scan_read(MkvSession *s, double hi, int urgent) {
   Info *i = &s->info;
@@ -2212,7 +2272,7 @@ static int scan_read(MkvSession *s, double hi, int urgent) {
     long long abs = start + o;
     if (s->cur.inCl && abs >= s->cur.end) {
       lock(s);
-      scanned_add(s, s->cur.clStart, s->cur.ts);
+      scanned_add(s, s->cur.clStart, s->cur.end, s->cur.ts);
       unlock(s);
       s->cur.inCl = 0;
       s->cur.ts = -1;
@@ -2226,27 +2286,34 @@ static int scan_read(MkvSession *s, double hi, int urgent) {
     long hdr = il + sl;
     long long total = hdr + sz;
     long d = o + hdr;
+    if (s->cur.inCl && s->cur.end == LLONG_MAX && id > 0xFFFFFF) {
+      s->cur.end = abs; /* only what stands beside a Cluster has an ID of four bytes: this one ended here */
+      continue;
+    }
     if (!s->cur.inCl) {
-      if (id == ID_CLUSTER && sz >= 0) {
-        if (scanned_has(s, abs))
+      if (id == ID_CLUSTER) {
+        long long end = scanned_end(s, abs);
+        if (end) {
+          total = end - abs;
           goto step; /* read before: skip it */
+        }
         s->cur.inCl = 1;
         s->cur.clStart = abs;
-        s->cur.end = abs + total;
+        s->cur.end = sz < 0 ? LLONG_MAX : abs + total; /* (unknown: a file written as a live stream) */
         s->cur.raw = -1;
         s->cur.ts = -1;
         o = d;
         continue;
       }
       if (sz < 0 || id == ID_EBML || id == ID_SEGMENT) {
-        s->cur.on = 0;
+        scan_lost(s, abs);
         free(b);
         return NR_OK;
-      } /* lost: locate again */
+      }
       goto step; /* Cues, Tags, Void... between Clusters */
     }
     if (sz < 0) {
-      s->cur.on = 0;
+      scan_lost(s, abs);
       free(b);
       return NR_OK;
     }
@@ -2757,7 +2824,7 @@ static void *session_main(void *arg) {
     unlock(s);
     if (i < 0) {
       lock(s);
-      int idle = !s->hasScan || s->scanEnd;
+      int idle = !s->hasScan || s->scanEnd || s->lostUntil > mono();
       unlock(s);
       if (idle) {
         wait_for(s, 1.0);
@@ -3005,11 +3072,19 @@ void mkv_set_pos(MkvSession *s, double t, double buffered) {
     s->backoffUntil = 0; /* (#404) the new place is read at once; a read that fails again backs off from where it was */
     s->cur.on = 0;
     s->scanEnd = 0;
+    s->lostN = 0;
+    s->lostUntil = 0;
     if (s->state == MKV_HARVESTING)
       prune(s);
     pthread_cond_signal(&s->cv);
   }
   unlock(s);
+}
+double mkv_buffered(MkvSession *s) {
+  lock(s);
+  double b = s->buffered;
+  unlock(s);
+  return b;
 }
 /* the audio tracks in the file's order, from the head already read for the subtitles (no read of their own) */
 int mkv_audio_tracks(MkvSession *s, MkvAudio *out, int max) {
@@ -3031,6 +3106,7 @@ int mkv_audio_tracks(MkvSession *s, MkvAudio *out, int max) {
       snprintf(o->codec, sizeof o->codec, "%s", t->codec);
       o->channels = t->channels ? t->channels : 2;
       o->def = t->def;
+      o->unsaid = t->unsaid;
       n++;
     }
   unlock(s);
@@ -3206,7 +3282,7 @@ int mkv_track_status(MkvSession *s, int n) {
       if (t->l[i].e >= lo && t->l[i].s <= hi)
         r = 1;
     if (!r && t->scan)
-      r = s->scanEnd || (s->cur.on && s->cur.ts > hi);
+      r = s->scanEnd || s->lostN >= LOST_MAX || (s->cur.on && s->cur.ts > hi);
     else if (!r) {
       int a = 0, z = s->nall;
       while (a < z) {
@@ -3240,6 +3316,7 @@ int mkv_chapters(MkvSession *s, MkvChapter *out, int max) {
   unlock(s);
   return r;
 }
+#define LINES_AT 16 /* the most mkv_lines_at gives */
 int mkv_lines_at(MkvSession *s, int n, double t, MkvLine *out, int max, char *buf, int cap) {
   if (!s)
     return 0;
@@ -3255,11 +3332,39 @@ int mkv_lines_at(MkvSession *s, int n, double t, MkvLine *out, int max, char *bu
       else
         z = m;
     } /* the first line starting after t */
-    int from = a - 1, look = 0;
-    for (int i = from; i >= 0 && look < 64 && k < max; i--, look++) {
+    /* Every line that still shows, however many started since: a sign that moves is a line for each frame of the film.
+       When there are more than max, the ones with no place of their own (the dialogue) go first. A line drawn in two
+       layers, a glow and its words, is one line here */
+    int ix[LINES_AT], nd = 0, np = 0, place[LINES_AT];
+    if (max > LINES_AT)
+      max = LINES_AT;
+    for (int i = a - 1; i >= 0 && nd < max && x->l[i].s + x->longest > t; i--) {
       Line *l = &x->l[i];
       if (l->e <= t || l->hidden)
         continue;
+      if (l->x >= 0 && l->y >= 0) {
+        if (np < max)
+          place[np++] = i;
+        continue;
+      }
+      int j = 0;
+      while (j < nd && (x->l[ix[j]].an != l->an || strcmp(x->l[ix[j]].t, l->t)))
+        j++;
+      if (j == nd)
+        ix[nd++] = i;
+      else if (l->layer > x->l[ix[j]].layer)
+        ix[j] = i;
+    }
+    for (int i = 0; i < np && nd < max; i++)
+      ix[nd++] = place[i];
+    for (int i = 1; i < nd; i++) /* the newest first, as they are taken below */
+      for (int j = i; j > 0 && ix[j] > ix[j - 1]; j--) {
+        int v = ix[j];
+        ix[j] = ix[j - 1];
+        ix[j - 1] = v;
+      }
+    for (int i = 0; i < nd; i++) {
+      Line *l = &x->l[ix[i]];
       int len = (int)strlen(l->t) + 1;
       if (used + len > cap)
         break;

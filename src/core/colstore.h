@@ -7,4 +7,5 @@ const ColSet *colstore(void); /* loaded on first use; empty when nothing was imp
 int colstore_import(const char *json); /* the number of collections kept; -1 (and what was there stays) when it is not
                                           an export, or holds none */
 void colstore_clear(void);
+unsigned colstore_gen(void); /* moves when the set was replaced */
 #endif

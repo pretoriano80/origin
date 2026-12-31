@@ -25,6 +25,30 @@ int text_utf8_decode(const unsigned char *s, int n, int *i) {
   (*i)++;
   return c >= 0xa0 ? (int)c : -1;
 }
+int text_utf8_count(const char *s) {
+  int n = 0;
+  for (; *s; s++)
+    n += ((unsigned char)*s & 0xc0) != 0x80;
+  return n;
+}
+int text_utf8_add(char *buf, size_t cap, int max, const char *s) {
+  size_t n = strlen(buf);
+  int len = (int)strlen(s), left = max - text_utf8_count(buf), any = 0;
+  for (int i = 0; i < len && left > 0;) {
+    int at = i, c = text_utf8_decode((const unsigned char *)s, len, &i);
+    size_t m = (size_t)(i - at);
+    if (c < ' ' || c == 0x7f || (c >= 0x80 && m == 1)) /* (nothing to type, or half a letter) */
+      continue;
+    if (n + m >= cap)
+      break;
+    memcpy(buf + n, s + at, m);
+    n += m;
+    left--;
+    any = 1;
+  }
+  buf[n] = 0;
+  return any;
+}
 
 static uint32_t upper_cp(uint32_t c, int turkish) {
   if (c >= 'a' && c <= 'z')

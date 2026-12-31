@@ -2,6 +2,7 @@
 #include "core/seekpreview.h"
 #include <libavcodec/avcodec.h>
 #include <libavformat/avformat.h>
+#include <libavutil/dict.h>
 #include <libavutil/intreadwrite.h>
 #include <math.h>
 #include <stdio.h>
@@ -21,16 +22,25 @@ typedef struct {
   SpRead read;
   void *ctx;
   int64_t pos, size;
+  int64_t next; /* where the last read ended */
+  int piece;    /* how much one read asks for: more each time while they follow each other */
 } Input;
+/* A read costs a round trip whatever its size. A key frame or a Matroska index begins with a small one; the index of a
+   long MP4 film is several MB in one piece. */
+#define PIECE_MIN (128 * 1024)
+#define PIECE_MAX (512 * 1024)
 
 static int read_bytes(void *opaque, uint8_t *dst, int len) {
   Input *in = opaque;
   if (in->size >= 0 && in->pos >= in->size)
     return AVERROR_EOF;
+  in->piece = in->pos != in->next ? PIECE_MIN : in->piece < PIECE_MAX ? 2 * in->piece : PIECE_MAX;
+  if (len > in->piece && len <= PIECE_MAX) /* (more than that is one packet's own size, read past the buffer) */
+    len = in->piece;
   int n = in->read(in->ctx, in->pos, dst, len, &in->size);
   if (n <= 0 || n > len || in->size < n || in->pos > in->size - n)
     return AVERROR_EXIT;
-  in->pos += n;
+  in->next = in->pos += n;
   return n;
 }
 static int64_t seek_bytes(void *opaque, int64_t offset, int mode) {
@@ -121,13 +131,13 @@ EXPORT SpFile *sp_open_v2(SpRead read, void *ctx) {
   /* The plugin links its own hidden FFmpeg. Bound individual allocations from container metadata. */
   av_max_alloc(24 * 1024 * 1024);
   av_log_set_level(AV_LOG_QUIET);
-  int len = 128 * 1024;
+  int len = PIECE_MAX;
   SpFile *f = av_mallocz(sizeof *f);
   unsigned char *buf = f ? av_malloc(len) : NULL;
   AVIOContext *io = NULL;
   AVFormatContext *fmt = NULL;
   if (f) {
-    f->in = (Input){ read, ctx, 0, -1 };
+    f->in = (Input){ read, ctx, 0, -1, -1, 0 };
     f->vi = -1;
   }
   if (!buf || !(io = avio_alloc_context(buf, len, 0, &f->in, read_bytes, NULL, seek_bytes)) ||
@@ -145,8 +155,14 @@ EXPORT SpFile *sp_open_v2(SpRead read, void *ctx) {
   fmt->flags |= AVFMT_FLAG_CUSTOM_IO;
   fmt->max_streams = 64;
   fmt->max_index_size = 2 << 20;
-  fmt->format_probesize = len;
-  int rc = avformat_open_input(&fmt, NULL, NULL, NULL);
+  fmt->format_probesize = PIECE_MIN;
+  /* MP4 only: the edit list makes a second index beside the first, for a shift of a few hundredths of a second; the
+     chapters' names are read from all over the file. (What Matroska does not know is left alone.) */
+  AVDictionary *opt = NULL;
+  av_dict_set(&opt, "advanced_editlist", "0", 0);
+  av_dict_set(&opt, "ignore_chapters", "1", 0);
+  int rc = avformat_open_input(&fmt, NULL, NULL, &opt);
+  av_dict_free(&opt);
   if (rc < 0) { /* (fmt is freed, io is not) */
     WHY("container not opened (error %d): not a file this reader knows, or its head could not be read", rc);
     av_freep(&io->buffer);
@@ -160,6 +176,9 @@ EXPORT SpFile *sp_open_v2(SpRead read, void *ctx) {
     if (s->codecpar->codec_type == AVMEDIA_TYPE_VIDEO && !(s->disposition & AV_DISPOSITION_ATTACHED_PIC))
       f->vi = (int)i;
   }
+  for (unsigned i = 0; i < fmt->nb_streams; i++)
+    if ((int)i != f->vi)
+      fmt->streams[i]->discard = AVDISCARD_ALL; /* (their packets would come first, and count) */
   if (f->vi < 0) {
     WHY("no video stream in %s", fmt->iformat ? fmt->iformat->name : "the container");
     goto bad;

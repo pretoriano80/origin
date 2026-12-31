@@ -3,7 +3,6 @@
    code (ui/widgets.c) and its test (tests/eptag) share it. */
 #ifndef SB_EPTAG_H
 #define SB_EPTAG_H
-#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -28,18 +27,22 @@ static inline int ep_parse(const char *videoId, int up, int upSe, int upEp, int 
   return 1;
 }
 
-/* the badge's words: "S3 E16", or "E17" for anime (numbered without seasons); empty when there is no episode to name.
-   id is the title's own id: a video id equal to it is the whole title (a film, or a series with no episode known) */
+/* the same for a title: id is the title's own, and a video id equal to it is the whole title (a film, or a series with
+   no episode known), whatever stands after its colon: "tmdb:603" is no episode 603 */
+static inline int ep_of(const char *type, const char *id, const char *videoId, int up, int upSe, int upEp, int *se,
+                        int *ep) {
+  *se = *ep = 0;
+  return strcmp(type, "movie") && strcmp(videoId, id) && ep_parse(videoId, up, upSe, upEp, se, ep);
+}
+
+/* the badge's numbers, for "S3 E16", or "E17" for anime (numbered without seasons: *se is -1); 0 when there is no
+   episode to name */
 static inline int ep_tag(const char *type, const char *id, const char *videoId, int up, int upSe, int upEp, int anime,
-                         char *out, size_t cap) {
-  int se, ep;
-  out[0] = 0;
-  if (!strcmp(type, "movie") || !strcmp(videoId, id) || !ep_parse(videoId, up, upSe, upEp, &se, &ep) || ep <= 0)
+                         int *se, int *ep) {
+  if (!ep_of(type, id, videoId, up, upSe, upEp, se, ep) || *ep <= 0)
     return 0;
   if (anime)
-    snprintf(out, cap, "E%d", ep);
-  else if (se >= 0)
-    snprintf(out, cap, "S%d E%d", se, ep);
-  return out[0] != 0;
+    *se = -1;
+  return anime || *se >= 0;
 }
 #endif

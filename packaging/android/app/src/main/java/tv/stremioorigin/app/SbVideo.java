@@ -4,6 +4,7 @@ import android.content.Context;
 import android.hardware.display.DisplayManager;
 import android.media.MediaCodecInfo.CodecProfileLevel;
 import android.media.MediaFormat;
+import android.net.Uri;
 import android.os.Handler;
 import android.os.SystemClock;
 import android.view.Display;
@@ -16,6 +17,7 @@ import androidx.media3.common.C;
 import androidx.media3.common.ColorInfo;
 import androidx.media3.common.Format;
 import androidx.media3.common.MimeTypes;
+import androidx.media3.common.ParserException;
 import androidx.media3.common.Tracks;
 import androidx.media3.common.audio.AudioProcessor;
 import androidx.media3.common.audio.BaseAudioProcessor;
@@ -36,11 +38,18 @@ import androidx.media3.exoplayer.mediacodec.MediaCodecSelector;
 import androidx.media3.exoplayer.mediacodec.MediaCodecUtil;
 import androidx.media3.exoplayer.video.MediaCodecVideoRenderer;
 import androidx.media3.exoplayer.video.VideoRendererEventListener;
+import androidx.media3.extractor.DefaultExtractorsFactory;
+import androidx.media3.extractor.Extractor;
+import androidx.media3.extractor.ExtractorsFactory;
+import androidx.media3.extractor.mkv.MatroskaExtractor;
+import androidx.media3.extractor.text.DefaultSubtitleParserFactory;
+import androidx.media3.extractor.text.SubtitleParser;
 
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 
 /* SbPlayer's renderers: Media3's own, with the one Dolby Vision fallback Media3 lacks. A Dolby Vision profile 7 film (the
    Blu-ray remuxes: an HDR10 HEVC base layer, plus an enhancement layer an HEVC decoder skips) found no decoder on a device
@@ -130,16 +139,20 @@ final class SbVideo {
        with the setting off, at 2 channels or fewer, or for PCM that isn't 16-bit (the sink hands its processors 16-bit:
        the app leaves Media3's float output off, which would skip them) */
     static final class Stereo extends BaseAudioProcessor {
-        static final float H = 0.7071f, LIMIT = 0.944f * 32767f;
+        static final float LIMIT = 0.944f * 32767f;
         // the input's channels in Android's order (FL FR FC LFE BL BR SL SR; 7 is 6.1, its back centre last): to L, to R
-        static final float[][] MIX = new float[9][];
-        static {
-            MIX[3] = new float[] { 1, 0, 0, 1, H, H };
+        static final float[][] MIX = mix(0.7071f, 0.7071f);
+        // Clearer voices: the centre 4.5 dB up, the surrounds 3 dB down
+        static final float[][] VOICES = mix(1.189f, 0.5f);
+        static float[][] mix(float C, float H) {   // the centre's part, a surround's
+            float[][] MIX = new float[9][];
+            MIX[3] = new float[] { 1, 0, 0, 1, C, C };
             MIX[4] = new float[] { 1, 0, 0, 1, H, 0, 0, H };                                  // quad: FL FR BL BR
-            MIX[5] = new float[] { 1, 0, 0, 1, H, H, H, 0, 0, H };                            // 5.0
-            MIX[6] = new float[] { 1, 0, 0, 1, H, H, 0, 0, H, 0, 0, H };                      // 5.1
-            MIX[7] = new float[] { 1, 0, 0, 1, H, H, 0, 0, H, 0, 0, H, H / 2, H / 2 };        // 6.1
-            MIX[8] = new float[] { 1, 0, 0, 1, H, H, 0, 0, H, 0, 0, H, H, 0, 0, H };          // 7.1
+            MIX[5] = new float[] { 1, 0, 0, 1, C, C, H, 0, 0, H };                            // 5.0
+            MIX[6] = new float[] { 1, 0, 0, 1, C, C, 0, 0, H, 0, 0, H };                      // 5.1
+            MIX[7] = new float[] { 1, 0, 0, 1, C, C, 0, 0, H, 0, 0, H, H / 2, H / 2 };        // 6.1
+            MIX[8] = new float[] { 1, 0, 0, 1, C, C, 0, 0, H, 0, 0, H, H, 0, 0, H };          // 7.1
+            return MIX;
         }
         float gain = 1, release;   // the limiter's gain, and its step back towards 1 per frame
         @NonNull @Override protected AudioFormat onConfigure(@NonNull AudioFormat in) {
@@ -155,7 +168,7 @@ final class SbVideo {
         // (the format in use: a new one is only configured, not yet in use, while the last drains)
         @Override public void queueInput(@NonNull ByteBuffer b) {
             int n = inputAudioFormat.channelCount, frames = b.remaining() / inputAudioFormat.bytesPerFrame;
-            float[] m = MIX[n];
+            float[] m = (SbPlayer.voices ? VOICES : MIX)[n];
             ByteBuffer out = replaceOutputBuffer(frames * outputAudioFormat.bytesPerFrame);
             for (int f = 0; f < frames; f++) {
                 float l = 0, r = 0;
@@ -292,6 +305,42 @@ final class SbVideo {
         ColorInfo ci = f.colorInfo;
         if (ci != null) b.append(", ").append(ci.toLogString());
         return b.toString();
+    }
+    /* Media3's readers, with the one thing its Matroska reader keeps to itself: how long a frame of the video lasts
+       (DefaultDuration), so the film's rate, for "Match the film's frame rate". It is told here and not in the track's
+       format: there it would also decide which decoder takes the film. One per load; fps is set before the tracks are known */
+    static final class FileRate implements ExtractorsFactory {
+        private final DefaultExtractorsFactory own = new DefaultExtractorsFactory();
+        private SubtitleParser.Factory subs = new DefaultSubtitleParserFactory();
+        private boolean transcode = true;
+        volatile float fps;
+        @Override @NonNull public ExtractorsFactory setSubtitleParserFactory(@NonNull SubtitleParser.Factory f) { subs = f; own.setSubtitleParserFactory(f); return this; }
+        @SuppressWarnings("deprecation")
+        @Override @NonNull public ExtractorsFactory experimentalSetTextTrackTranscodingEnabled(boolean on) { transcode = on; own.experimentalSetTextTrackTranscodingEnabled(on); return this; }
+        @Override @NonNull public Extractor[] createExtractors() { return mkv(own.createExtractors()); }
+        @Override @NonNull public Extractor[] createExtractors(@NonNull Uri u, @NonNull Map<String, List<String>> h) { return mkv(own.createExtractors(u, h)); }
+        private Extractor[] mkv(Extractor[] all) {
+            for (int i = 0; i < all.length; i++)
+                if (all[i].getClass() == MatroskaExtractor.class) all[i] = new Mkv(subs, transcode ? 0 : MatroskaExtractor.FLAG_EMIT_RAW_SUBTITLE_DATA);
+            return all;
+        }
+        final class Mkv extends MatroskaExtractor {
+            static final int TRACK = 0xAE, TYPE = 0x83, DURATION = 0x23E383, VIDEO = 1;
+            long type, frameNs;
+            Mkv(SubtitleParser.Factory f, int flags) { super(f, flags); }
+            @Override protected void startMasterElement(int id, long at, long size) throws ParserException {
+                if (id == TRACK) type = frameNs = 0;
+                super.startMasterElement(id, at, size);
+            }
+            @Override protected void integerElement(int id, long v) throws ParserException {
+                if (id == TYPE) type = v; else if (id == DURATION) frameNs = v;
+                super.integerElement(id, v);
+            }
+            @Override protected void endMasterElement(int id) throws ParserException {
+                if (id == TRACK && type == VIDEO && fps == 0) fps = FilmRate.known(frameNs);
+                super.endMasterElement(id);
+            }
+        }
     }
     // the surface the picture goes to: made, resized, gone (a picture with no surface shows nothing)
     static void watch(SurfaceView v) {

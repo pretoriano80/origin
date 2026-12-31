@@ -1,0 +1,12 @@
+{
+  "Show the welcome guide again": "Welkomstgids opnieuw tonen",
+  "The pages shown the first time the app opened": "De pagina’s van de eerste keer dat de app openging",
+  "Kids mode": "Kindermodus",
+  "Add a profile for the child first": "Voeg eerst een profiel voor het kind toe",
+  "Switch to the child’s profile first": "Wissel eerst naar het profiel van het kind",
+  "Set a PIN for this profile first": "Stel eerst een pincode voor dit profiel in",
+  "Kids mode needs a TMDB key": "De kindermodus heeft een TMDB-sleutel nodig",
+  "The age ratings come from TMDB. Without a key the child finds no films or series. Add it in Settings › Keys.": "De leeftijdskeuringen komen van TMDB. Zonder sleutel vindt het kind geen films of series. Voeg hem toe via Instellingen › Sleutels.",
+  "A parent needs to add a TMDB key in Settings › Keys to check ratings.": "Een ouder moet via Instellingen › Sleutels een TMDB-sleutel toevoegen om leeftijdskeuringen te controleren.",
+  "Play automatically. Change it in Settings › Autoplay": "Automatisch afspelen. Te wijzigen via Instellingen › Automatisch afspelen"
+}

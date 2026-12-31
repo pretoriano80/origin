@@ -146,6 +146,8 @@ void btr_tick(float dt) {
     B.own = 0;
     btr_release();
   } /* the player has the decoder now */
+  if (app_away())
+    return; /* (none starts behind a minimised window) */
   const Item *f = NULL;
   int cardScr = SCR == SCR_HOME || SCR == SCR_DISC || SCR == SCR_COL; /* where a card opens */
   if (cardScr && !topNav.active && screens[SCR] && screens[SCR]->focused)

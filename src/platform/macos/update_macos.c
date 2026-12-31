@@ -45,6 +45,8 @@ static struct {
   int quit, refused, manualRestart;
 } UP;
 
+static volatile int hold; /* a film is open (plat_install_hold) */
+
 static void set_why(const char *w) {
   snprintf(UP.why, sizeof UP.why, "%s", w);
 }
@@ -190,15 +192,28 @@ static void sweep_leftovers(const char *parent, const char *tmp) {
 }
 
 /* ---- the download ---- */
+#define DL_STALL_S 60 /* given up when nothing comes for this long; a slow line may take its time */
+static time_t now_s(void) {
+  struct timespec t;
+  clock_gettime(CLOCK_MONOTONIC, &t);
+  return t.tv_sec;
+}
 typedef struct {
   int fd, bad;
   long long n;
+  time_t at; /* when the last bytes came */
   SHA256_CTX sha;
 } Dl;
 static int dl_sink(const unsigned char *p, size_t n, void *ud) {
   Dl *d = ud;
-  if (!p || !n)
+  if (!p || !n) { /* (asked about once a second while nothing comes) */
+    if (now_s() - d->at > DL_STALL_S) {
+      fprintf(stderr, "[update] nothing came for %d s\n", DL_STALL_S);
+      d->bad = 1;
+    }
     return !d->bad;
+  }
+  d->at = now_s();
   while (n) {
     ssize_t w = write(d->fd, p, n);
     if (w < 0 && errno == EINTR)
@@ -255,10 +270,11 @@ static void *up_thread(void *a) {
       goto done;
     }
     sha256_init(&d.sha);
-    int st = net_stream_sync(UP.url, 20 * 60 * 1000, dl_sink, &d);
+    d.at = now_s();
+    int st = net_stream_sync(UP.url, 6 * 3600 * 1000, dl_sink, &d);
     close(d.fd);
     if (st != 200 || d.bad || d.n <= 0) {
-      fprintf(stderr, "[update] download: http %d, %lld bytes%s\n", st, d.n, d.bad ? ", write error" : "");
+      fprintf(stderr, "[update] download: http %d, %lld bytes%s\n", st, d.n, d.bad ? ", stopped" : "");
       why = "The download failed";
       goto done;
     }
@@ -356,6 +372,8 @@ static void *up_thread(void *a) {
     char *xa[] = { "/usr/bin/xattr", "-dr", "com.apple.quarantine", fresh, NULL };
     run(xa, 60); /* (a file this code wrote has none; the copy could have kept one) */
   }
+  while (__atomic_load_n(&hold, __ATOMIC_SEQ_CST)) /* the app closes right after the swap: not under a film */
+    usleep(200 * 1000);
   { /* the swap: the old app aside, the new one in */
     if (rename(UP.app, old)) {
       int e = errno;
@@ -465,6 +483,9 @@ int plat_install_start(const char *url, const char *sha256, const char *version)
   return 1;
 }
 
+void plat_install_hold(int on) {
+  __atomic_store_n(&hold, on, __ATOMIC_SEQ_CST);
+}
 int plat_install_poll(char *msg, int cap) {
   int st = __atomic_load_n(&UP.st, __ATOMIC_SEQ_CST);
   if (st < 0) {

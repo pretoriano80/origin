@@ -5,6 +5,7 @@
 #define SB_STREMIO_H
 #include "cJSON.h"
 #include "core/addons.h"
+#include "core/hproxy.h"
 
 #define CINEMETA "https://v3-cinemeta.strem.io"
 #define STREMIO_API "https://api.strem.io"
@@ -21,17 +22,19 @@ typedef struct {
                       cannot be played: videoId stays the finished episode's */
   int ep, anime;
   int video; /* a video site's (core/videos.h): VID_VIDEO or VID_CHANNEL; 0 anything else */
+  int crop; /* its poster is a wide or a square picture: cut to an upright card, never squeezed into it */
   char epName[256]; /* an episode card on a title page: its menu offers the streams */
 } Item;
 typedef struct {
   Item *items;
   int n;
-  int total; /* total: the metas in the answer (a page may hold more than kept); -1: the source did not answer */
+  int total; /* total: the metas in the answer (it may hold more than kept: total > n, also from the copy on disk); -1:
+                the source did not answer */
 } ItemList;
 
 /* url: the first page as asked (also the cache's name); path: the address before the extra part, extra: what the
    first page is asked with (a required property's first option, or none), skip: the catalog takes "skip" (pages) */
-typedef struct {
+typedef struct CatalogDef {
   char title[96], type[16], url[ADDON_URL_MAX + 256], key[48], path[ADDON_URL_MAX], extra[200];
   int skip, noAnime;
   int video; /* a catalogue of videos or their channels (core/videos.h) */
@@ -59,6 +62,7 @@ void sb_sign_in_again(const char *authKey, SbCb cb, void *ud); /* a new session 
                                                                   here kept; another account's is refused */
 int sb_logout(void);
 int sb_forget_local(void); /* this TV signs out (its kept account, addons, library), the session itself left alone */
+/* changed: 1 the list is another one now, 0 it is as it was, -1 the account could not be asked */
 void sb_sync_addons(void (*cb)(int changed, void *ud), void *ud);
 void sb_pull_library(void (*cb)(int changed, void *ud), void *ud);
 int sb_library_known(void); /* the account's own list was read here lately: a title missing from the library is missing
@@ -70,6 +74,15 @@ cJSON *sb_addons(void); /* the installed addon list (array), including those off
 cJSON *sb_addons_account(void); /* only the account's addons (what Settings lists and a sync compares) */
 int sb_addon_on(const cJSON *addon); /* not switched off on this TV ("adOn_<key>") */
 void sb_addon_key(const cJSON *addon, char *out, size_t cap); /* its manifest id, or its URL */
+/* The same addon installed twice (one for films and one for anime, two debrid accounts) has one key, and two choices
+   are needed. sb_addon_own_key: the key a choice for this installation is stored under, "<key>#<hash of its address>"
+   when the account has the addon more than once, else the key. sb_addon_is: a stored key means this one; the plain key,
+   from before there were two or from a version that knew no other, means every one of them. sb_addon_label: its name,
+   "Name (2)" for the second of the same name */
+void sb_addon_own_key(const cJSON *addon, char *out, size_t cap);
+int sb_addon_is(const cJSON *addon, const char *key);
+void sb_addon_label(const cJSON *addon, char *out, size_t cap);
+void sb_addon_switch(const cJSON *addon, char *key, size_t cap); /* the setting that switches it: "adOn_..." */
 unsigned long long sb_addon_instance_key(const cJSON *addon); /* this installation's (a hash of its URL); 0 when none */
 
 /* ---- catalogs ---- */
@@ -96,7 +109,13 @@ int sb_home_order(int at, HomeRow *out,
 void sb_home_order_set(int at, const HomeRow *l,
                        int n); /* n 0: the addons' order again. One it does not name goes last */
 const char *sb_home_addon(int at); /* the one addon it takes its catalogues from, or "" for all */
+int sb_home_addon_is(int at, const char *addonId); /* that one addon is addonId's, or one of its installations */
 void sb_home_addon_set(int at, const char *addonId);
+#define HOME_NO_ADDON "none" /* sb_home_addon: no catalogue at all, only the collections */
+/* what the viewer chose for any row of that page by its id, a collection's (core/colrows.h) too: hidden, and its place
+   in their order (-1: none). Nothing while the account rules */
+int sb_home_row_hidden(int at, const char *id);
+int sb_home_row_place(int at, const char *id);
 int sb_pinned_defs(CatalogDef *out, int max); /* the catalogs that always head Home, when their addon is installed */
 int sb_home_defs(CatalogDef *out, int max); /* the first 8: every row is asked at once */
 int sb_home_defs_all(CatalogDef *out, int max); /* all of them, up to max: the rows are asked as the focus nears */
@@ -108,6 +127,10 @@ int sb_live_defs(CatalogDef *out, int max);
    choice of the addon the Live TV tab shows ("liveAddon": sb_live_addon_id, or empty for every one) */
 int sb_live_addons(const cJSON **out, int max);
 void sb_live_addon_id(const cJSON *ad, char *out, size_t cap);
+int sb_live_addon_is(const cJSON *ad, const char *id); /* as sb_addon_is, for such an id */
+/* 0: the addons that are on have other things only (sports, channels), so there are no tabs of films and series.
+   1 with no addons at all */
+int sb_films_wanted(void);
 int sb_live_available(void);
 /* Videos: the catalogues of YouTube's channels and videos (vid_catalogue). While their tab is on (Settings > Tabs) Live
    TV leaves them out; switched off, those of the "channel" type are Live TV's again. src: the catalogue in its addon's
@@ -144,12 +167,24 @@ void sb_catalog(const CatalogDef *def, void (*cb)(ItemList *list, int cached, vo
 void sb_catalog_url(const char *url, const char *type, int n, void (*cb)(ItemList *list, int cached, void *ud),
                     void *ud);
 void sb_catalog_url_no_anime(const char *url, const char *type, int n, void (*cb)(ItemList *, int, void *), void *ud);
+/* a card an addon sends in place of its titles (its source failing, a missing key). Its id says so, or, on an id that
+   is no title's, its name, when it is all the addon answered (alone) */
+int sb_item_notice(const Item *it, int alone);
 /* a search's catalog: never cached on disk; bg: on the previews' lane; returns the request's id */
 unsigned sb_search_catalog(const char *url, const char *type, int n, int bg,
                            void (*cb)(ItemList *list, int cached, void *ud), void *ud);
+struct ColSource; /* core/collections.h (not included: its Collection is a name of the Mac's own headers too) */
+/* a stremio:///discover link's catalogue, when it is one of an installed addon's: 1 with its first page's request, and
+   as a source of a phone's list page (NULL: not wanted) */
+int sb_link_catalogue(const char *url, CatalogDef *out, struct ColSource *src);
 /* the next page of a catalog that pages: everything from item `skip` on (never cached). list NULL: the request failed
    (it can be asked again); list->n 0: the end. more: the answer's hasMore (1 / 0), -1 when it did not say */
 void sb_catalog_page(const CatalogDef *def, int skip, void (*cb)(ItemList *list, int more, void *ud), void *ud);
+/* a page an addon sends in one piece can hold thousands (a provider's live channels): SB_PAGE_ITEMS of it from its
+   from-th on; list->total is how many the page has. A catalogue without "skip" is that one page (skip 0) */
+#define SB_PAGE_ITEMS 1000
+void sb_catalog_part(const CatalogDef *def, int skip, int from, void (*cb)(ItemList *list, int more, void *ud),
+                     void *ud);
 /* every installed catalog that searches (its other properties optional), asked for q; 0 when none (Cinemeta's then) */
 int sb_source_def(const char *addonId, const char *base, const char *type, const char *catalog, const char *genre,
                   const char *title, CatalogDef *d);
@@ -196,6 +231,7 @@ const char *sb_poster_of(const Item *it, char *buf, size_t cap);
    live (no progress kept, Channel + and -, sources to choose from) is a "tv" one, or a "channel" played as itself */
 int sb_type_channel(const char *type);
 int sb_live_play(const char *type, const char *id, const char *vid); /* vid: the video playing (empty: id itself) */
+int sb_shape_crop(const Item *it, const char *shape); /* (Item.crop, from a posterShape) */
 int sb_is_channel(const Item *it); /* a channel's card: sb_type_channel, or a video site's channel */
 const char *sb_bg_small(const Item *it, char *buf, size_t cap);
 const char *sb_bg_mid(const Item *it, char *buf, size_t cap);
@@ -207,11 +243,20 @@ int sb_is_imdb(const char *id);
 void sb_meta_line(const cJSON *m, char *out, size_t cap);
 int sb_runtime_min(const char *s);
 void sb_fmt_runtime(int mn, char *out, size_t cap);
+/* "2020-01-04..." as the viewer writes a date: "Jan 4, 2020", "4 ene 2020". "" when it is none */
+void sb_fmt_date(const char *r, char *out, size_t cap);
 
 /* ---- library / Continue Watching / watched ---- */
 cJSON *lib_all(void); /* the whole library (an object keyed by id; belongs to the store) */
 cJSON *lib_get(const char *id); /* the account's item or NULL (belongs to the store) */
 int lib_has(const char *id); /* in the Library (not removed) */
+/* Nuvio: when a change was made here, ms: always later than the last one and than nvLastSync */
+double lib_change_ms(void);
+/* and its notes on a title (nothing for a Stremio account), for a change not made by the functions below: its marks
+   (key "S:E" or "film"), saved in or taken out of My List, anything at all */
+void lib_note_mark(cJSON *state, const char *key, int on);
+void lib_note_saved(cJSON *l, int saved);
+void lib_note_change(cJSON *l);
 int lib_toggle(const Item *it); /* 0: left as it was (the card of a channel whose id is no longer known: addons.h) */
 int lib_add(const Item *it); /* saved, as lib_toggle does; 0 when it already is. Not told to LibHooks */
 /* What another watched-history service wants to know of (core/wetrakr_lib.c; NULL without one). Each change is told
@@ -262,6 +307,8 @@ int lib_cw_items(ItemList *out); /* Continue Watching, newest first (all kinds):
 void lib_cw_tick(void); /* a countdown changed, or its episode aired: the rows are built again */
 int lib_cw_remove(const char *id); /* dismiss the row's card, keeping its playback progress */
 int lib_cw_dismissed(const cJSON *lit); /* dismissed from Continue Watching, and nothing of it played since */
+int lib_cw_put_back(const char *id,
+                    int only_ask); /* takes that back; 0: it was not dismissed (or is again to be seen) */
 typedef struct {
   char vid[80];
   float pct, leftMin;
@@ -274,6 +321,7 @@ int lib_cw_info_node(const cJSON *l, const Item *it, CwInfo *out);
 /* seen: a film watched (lib_movie_watched, as its badge), a series begun (an episode watched or part of one played).
    Saved to My List alone is not seen. For You and Similar leave these titles out */
 int lib_seen(const cJSON *lit);
+void sb_meta_renew(const char *type, const char *id); /* the same from its addon, whatever is in memory */
 /* a series' own answer: 2 sure, 1 the one from before its marks changed, 0 none yet (its episode list has to be read:
    lib_answers_tick does, and lib_answer_coming says whether that can be waited for). begun: an episode of it is watched
    or part played */
@@ -305,6 +353,9 @@ unsigned lib_anime_version(void);
 void lib_anime_changed(void); /* library titles may have changed kind (the anime map came in) */
 int lib_series_watched(const cJSON *lit, const cJSON *videos); /* every aired episode, the specials aside */
 void lib_set_eps_watched(cJSON *lit, const cJSON *videos, const char **epIds, int n, int on);
+/* one episode watched, when the show's list of episodes is not in hand (a download played without a network) */
+void lib_set_ep_watched(cJSON *lit, const char *vid, int season, int episode);
+double lib_watched_at(const cJSON *lit); /* when something of it was last watched: ms since 1970, 0 never */
 void lib_set_movie_watched(cJSON *lit, int on);
 void lib_ep_watched_map(const cJSON *lit, const cJSON *videos, int *outFlags); /* flags[i] per videos[i] */
 cJSON *lib_new_item(const Item *it); /* kept for its history, not in My List (removed + temp). NULL: a channel whose id
@@ -330,7 +381,7 @@ typedef enum { STREAM_CACHE_UNKNOWN, STREAM_CACHE_READY, STREAM_CACHE_PENDING } 
 typedef struct {
   char addon[96], name[256], title[512], url[SB_URL_MAX], filename[256];
   int p2p;
-  char ext[512], hdrs[512], rhdrs[256], binge[96], hash[24];
+  char ext[512], hdrs[SB_HDRS_MAX], rhdrs[256], binge[96], hash[24];
   double size;
   int notWeb, nsubs;
   unsigned long long addonKey;
@@ -366,10 +417,10 @@ unsigned sb_streams_ex(const char *type, const char *vid, StreamPartCb part, Str
 /* the addons that serve streams for this video, in the user's order; then one of them alone, by that
  * place */
 int sb_stream_addons(const char *type, const char *vid, StreamAddon *out, int max); /* out NULL: count only */
-/* Settings > Autoplay > Addon priority: the viewer's order of the stream addons that are on here, first to last. An addon
-   the order does not name follows in the account's order; two installations of one addon are one entry and stay together
-   */
-int sb_addon_prio(StreamAddon *out, int max); /* the entries (key: the addon's, not an installation's): their count */
+/* Settings > Autoplay > Addon priority: the viewer's order of the stream addons that are on here, first to last. An
+   addon the order does not name follows in the account's order; two installations of one addon are two entries,
+   together until the viewer moves one */
+int sb_addon_prio(StreamAddon *out, int max); /* the entries (key: a hash of sb_addon_own_key): their count */
 void sb_addon_prio_set(const StreamAddon *l, int n); /* n 0: the account's order again */
 int sb_addon_prio_keys(unsigned long long *keys, int max); /* every installation's sb_addon_instance_key, in that order */
 unsigned sb_streams_one(const char *type, const char *vid, int which, StreamPartCb part, StreamDoneCb done, void *ud);
@@ -386,7 +437,7 @@ void sb_forget_stream(const char *id, const char *vid); /* (the stream remembere
    preferred: the track's rank in the preferred provider's language results (0 when absent) */
 enum { SUB_STREAM = 0, SUB_ADDON = 1, SUB_FALLBACK = 2 };
 typedef struct {
-  char lang[24], name[64], url[1024];
+  char lang[24], name[64], url[SB_URL_MAX];
   int n;
   char addon[64], label[96];
   int from, order, preferred;

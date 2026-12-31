@@ -8,6 +8,7 @@
 int window_on_a_screen(int x, int y, int w, int h); /* most of it on some display (one unplugged must not strand it) */
 int mini_on(void); /* the window is the small one, or on its way there */
 void mini_set(int on);
+int mini_just_left(void); /* the window has just grown back: it moved under the pointer, nobody moved the mouse */
 void mini_tick(float aspect); /* once a frame, with the picture's shape (width / height) */
 void mini_drag(int phase); /* the mouse on the picture, 0 down, 1 moved, 2 up: the window goes with it */
 int mini_dragged(void); /* the press that just ended moved the window: it was no click */

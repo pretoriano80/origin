@@ -34,10 +34,14 @@ void touch_cutoff_retire(unsigned seen) {
 }
 
 /* ---- the scroller ---- */
+static int stillPage;
+void scroller_still(int on) {
+  stillPage = on;
+}
 void scroller_limits(Scroller *s, float min, float max) {
   /* a film opens: the page under it is drawn once more on the player's canvas, far taller than the phone's. Everything
      fits in there, and the page would come back scrolled to its top: what it had stays */
-  if (form_touch() && gfx_touch_dp() <= 0)
+  if (stillPage || (form_touch() && gfx_touch_dp() <= 0))
     return;
   s->min = min;
   s->max = max < min ? min : max;
@@ -46,6 +50,21 @@ void scroller_set(Scroller *s, float off) {
   s->off = off;
   s->vel = 0;
   s->settling = 0;
+}
+void grid_place(Scroller *s, GridPlace *g, float w, int cols, float rowH) {
+  if (cols < 1 || rowH <= 0 || (form_touch() && gfx_touch_dp() <= 0)) /* (the player's canvas, as above) */
+    return;
+  if (g->cols > 0 && fabsf(w - g->w) > 0.5f && s->off > 0) {
+    int row = (int)(s->off / g->rowH + 0.5f); /* (the first one of which most is seen) */
+    if (fabsf(s->off - g->off) > 1) /* (not moved since the last turn: the same title still, so turning back returns) */
+      g->item = row * g->cols;
+    float part = s->off / g->rowH - row;
+    scroller_set(s, (g->item / cols + part) * rowH);
+    g->off = s->off;
+  }
+  g->w = w;
+  g->cols = cols;
+  g->rowH = rowH;
 }
 void scroller_to(Scroller *s, float off) {
   if (fabsf(off - s->off) < 0.5f) {
@@ -422,6 +441,52 @@ void touch_cancel(void) {
   if (player_open())
     player_touch_cancel();
 }
+/* ---- a mouse or a keyboard joined to the phone or tablet ---- */
+#define WHEEL_DP 56.0f /* one notch */
+#define WHEEL_MAX 3.0f /* notches from one event at most */
+/* the innermost scroller at a place that has somewhere to go along that axis */
+static const Region *scroller_there(float x, float y, int vertical) {
+  for (int i = nreg - 1; i >= 0; i--) {
+    const Scroller *s = vertical ? reg[i].sy : reg[i].sx;
+    if (s && s->max > s->min && reg_has(&reg[i], x, y))
+      return &reg[i];
+  }
+  return NULL;
+}
+/* on from where it is going: notches and held keys add up while it glides */
+static void scroller_by(Scroller *s, float d) {
+  if (s->drag)
+    return;
+  float to = (s->settling ? s->settleTo : s->off) + d;
+  scroller_to(s, fminf(s->max, fmaxf(s->min, to)));
+  touch_note_moving();
+}
+int touch_wheel(float x, float y, float dx, float dy) {
+  int vertical = fabsf(dy) >= fabsf(dx);
+  float n = vertical ? -dy : dx;
+  const Region *r = scroller_there(x, y, vertical);
+  if (!r && vertical) /* over a bar: the page */
+    r = scroller_there(SB_W / 2, SB_H / 2, 1);
+  if (!r)
+    return 0;
+  if (!vertical && r->flip)
+    n = -n;
+  scroller_by(vertical ? r->sy : r->sx, fminf(WHEEL_MAX, fmaxf(-WHEEL_MAX, n)) * WHEEL_DP);
+  return 1;
+}
+int touch_scroll(float dp, float pages) {
+  const Region *r = scroller_there(SB_W / 2, SB_H / 2, 1);
+  if (r)
+    scroller_by(r->sy, dp + pages * r->h);
+  return r != NULL;
+}
+int touch_scroll_end(int last) {
+  const Region *r = scroller_there(SB_W / 2, SB_H / 2, 1);
+  if (r)
+    scroller_by(r->sy, (last ? 1 : -1) * 2 * (r->sy->max - r->sy->min));
+  return r != NULL;
+}
+
 static float holdR[4];
 void touch_hold_rect(float *x, float *y, float *w, float *h) {
   *x = holdR[0];
@@ -435,9 +500,12 @@ void touch_tick(void) {
   if (now_s() - F.t0 < HOLD_S)
     return;
   F.held = 1;
-  const Hit *h = hit_at(F.x0, F.y0);
+  touch_menu_at(F.x0, F.y0);
+}
+void touch_menu_at(float x, float y) {
+  const Hit *h = hit_at(x, y);
   if (getenv("SB_TOUCHLOG"))
-    fprintf(stderr, "[touch] long press %.0f,%.0f%s\n", F.x0, F.y0, h && h->hold ? "" : " (as a held OK)");
+    fprintf(stderr, "[touch] long press %.0f,%.0f%s\n", x, y, h && h->hold ? "" : " (as a held OK)");
   if (h && h->hold) {
     holdR[0] = h->mir ? SB_W - (h->x + h->w) : h->x; /* (where the page drew it, before the mirror) */
     holdR[1] = h->y;
@@ -447,7 +515,7 @@ void touch_tick(void) {
     h->hold(h->a, h->b);
     return;
   }
-  if (app_pointer_menu(F.x0, F.y0))
+  if (app_pointer_menu(x, y))
     plat_haptic(HAPTIC_PRESS); /* a TV page: the card's menu */
 }
 int touch_busy(void) {

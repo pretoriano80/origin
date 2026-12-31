@@ -5,6 +5,7 @@ extern Screen setScreen;
 #if SB_PRECISE_POINTER_NAV
 void settings_pointer_wheel(float x, float y, float dy);
 #endif
+int settings_typing(void); /* a line of text is being typed */
 void settings_open_about(void);
 void settings_addons_changed(void); /* an open Settings page shows the addons as they are now */
 void settings_open_keys(void); /* Settings > Keys (the TMDB key, the Trakt id) */

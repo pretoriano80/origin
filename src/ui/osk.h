@@ -18,6 +18,10 @@ void osk_open(Osk *k);
 void osk_close(Osk *k);
 /* keys: 1 handled; typed text appended to buf (cap), Backspace removes, OK on Done returns 2 */
 int osk_key(Osk *k, int key, char *buf, size_t cap);
+/* row r (0 to 3) of the alphabet the app's language is written in, at most 10 keys; NULL for one in Latin letters */
+const char *osk_alphabet(int r, int up);
+void osk_page_name(char *out, size_t cap); /* the key that opens the language's own page */
+int osk_up(void); /* a field is being typed on the drawn keys */
 void osk_tick(Osk *k, float dt);
 float osk_height(void);
 /* The system's own keyboard in place of the drawn one, where there is one for a TV (tvOS: SDL_StartTextInput opens

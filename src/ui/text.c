@@ -678,12 +678,13 @@ static unsigned frameNo;
 static Uint64 frameT0;
 /* the surface's scale can change (a phone turning, a film's canvas on a phone, a desktop window resized): lines are
    kept per scale (it is in their key), so the old ones are simply not found and age out */
+void text_scale_now(void) {
+  float g = gfx_scale();
+  if (g > 0.05f && g != sscale)
+    sscale = g;
+}
 void text_frame_begin(void) {
-  {
-    float g = gfx_scale();
-    if (g > 0.05f && g != sscale)
-      sscale = g;
-  }
+  text_scale_now();
   budgetLines = 0;
   frameNo++;
   atlas_frame();

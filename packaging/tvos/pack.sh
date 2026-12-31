@@ -21,6 +21,8 @@ rm -rf "$P"; mkdir -p "$A/Frameworks" "$OUT"
 cp "$B/Origin" "$A/Origin"
 strip -x "$A/Origin"
 cp "$IBS"/Frameworks/*.dylib "$A/Frameworks/"
+SEEK=tvos; [ "$TVOS_SLICE" = simulator ] && SEEK=tvsimulator
+bash "$ROOT/tools/build-seek-preview.sh" "$SEEK" "$A/Frameworks"   # the pictures over the seek bar (core/seekpreview.c)
 
 # what the app reads: assets, its version (update.c: appinfo.json beside the assets), the licences
 python3 "$ROOT/tools/i18n-check.py" --stage-assets "$A/assets"

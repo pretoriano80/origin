@@ -1,4 +1,5 @@
 {
  "Log out?": "Abmelden?",
- "You will need to sign in again on this device.": "Du musst dich auf diesem Gerät erneut anmelden."
+ "You will need to sign in again on this device.": "Du musst dich auf diesem Gerät erneut anmelden.",
+ "The other profiles made on this device are deleted, with their lists and watch progress. Signing in again does not bring them back.": "Die anderen Profile, die auf diesem Gerät angelegt wurden, werden mit ihren Listen und ihrem Wiedergabefortschritt gelöscht. Auch nach erneutem Anmelden kommen sie nicht zurück."
 }

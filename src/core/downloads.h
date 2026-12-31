@@ -20,7 +20,7 @@ typedef struct {
   char type[16], id[64], vid[80], title[256], label[300];
   DownloadState state;
   long long bytes, total;
-  double position;
+  double position, positionAt; /* the place reached (s), and when that was (ms since 1970; 0: not known) */
 } Download;
 
 enum { DL_ADD_FAILED = -1, DL_ADD_EXISTS, DL_ADD_OK };
@@ -34,6 +34,14 @@ int downloads_count(void);
 const Download *downloads_at(int i);
 int downloads_list(const Download **out, int max); /* all of them in one go; valid until the queue changes */
 const Download *downloads_get(int key);
+/* the file of this film or episode, whole: this profile's, NULL when it has none */
+const Download *downloads_ready(const char *id, const char *vid);
+int downloads_ready_season(const char *id, int season); /* how many of its episodes are */
+/* the downloaded episode that comes after this one: vid when the show's list of episodes says which that is ("": none),
+   NULL when there is no list (the next number of the same season) */
+const Download *downloads_next(int key, const char *vid);
+/* where it begins: the newer of its own place and the library's (libAt 0: the library has none of this video) */
+double downloads_start(const Download *d, double libSec, double libAt);
 int downloads_waiting_wifi(void);
 int downloads_busy(void); /* one is being found or transferred */
 int downloads_wifi_only(void);

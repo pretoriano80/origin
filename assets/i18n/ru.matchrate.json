@@ -1,4 +1,5 @@
 {
  "Match the film's frame rate": "Подстраивать под частоту кадров фильма",
- "The TV switches to the film's refresh rate; the screen goes black for a moment": "Телевизор переключается на частоту обновления фильма; экран на мгновение гаснет"
+ "The TV switches to the film's refresh rate; the screen goes black for a moment": "Телевизор переключается на частоту обновления фильма; экран на мгновение гаснет",
+ "The TV switches to the film's refresh rate; the screen goes black for a moment. Frame rate matching must be on in the Apple TV's own settings too (Video and Audio)": "Телевизор переключается на частоту обновления фильма; экран на мгновение гаснет. Подстройка частоты кадров должна быть включена и в настройках самой Apple TV (Видео и аудио)"
 }

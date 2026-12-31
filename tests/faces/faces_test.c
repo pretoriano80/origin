@@ -85,6 +85,14 @@ static void is(const char *what, const char *a, const char *b) {
   printf("FAIL %s: \"%s\", not \"%s\"\n", what, a, b);
   bad = 1;
 }
+#define ANN "{\"d\":[{\"id\":\"nm0000001\",\"l\":\"Ann Actor\"}]}"
+static void person(const char *what, int i, int want, const char *id) {
+  char b[16] = "";
+  int k = faces_person(i, b, sizeof b);
+  if (k != want)
+    printf("FAIL %s: %d, not %d\n", what, k, want), bad = 1;
+  is(what, b, id);
+}
 int main(void) {
   const char *K = "https://thumb.wikimedia.org/wikipedia/commons/thumb/4/48/Kurosawa.jpg/500px-Kurosawa.jpg?utm_source=x";
   const char *latin[] = { "Jane Doe", "J\xc3\xa0ne Doe" };
@@ -122,6 +130,54 @@ int main(void) {
   away = 0;
   find(late, 1);
   is("the network back", got[0], one);
+  /* who a name is: known as soon as IMDb has said it, while the photo is still looked for or cannot be had */
+  memN = diskN = 0;
+  const char *who[] = { "Ann Actor", "Nobody Known" };
+  faces_find(who, 2, face, NULL);
+  person("asked", 0, FACE_ASKING, "");
+  q[0].cb(200, (const unsigned char *)ANN, strlen(ANN), q[0].ud);
+  person("answered", 0, FACE_KNOWN, "nm0000001");
+  person("the other still asked", 1, FACE_ASKING, "");
+  q[1].cb(200, (const unsigned char *)"{\"d\":[]}", 8, q[1].ud);
+  person("nobody of that name", 1, FACE_NONE, "");
+  away = 1;
+  memmove(q, q + 2, sizeof q[0] * (size_t)(qn -= 2));
+  answers();
+  person("the photo service away", 0, FACE_KNOWN, "nm0000001");
+  /* no answer: said so, asked again, and still said so once it is given up */
+  faces_find(late, 1, NULL, NULL);
+  answers();
+  person("no answer", 0, FACE_LOST, "");
+  for (int i = 0; i < 40; i++) {
+    now += 1;
+    faces_tick();
+    answers();
+  }
+  person("given up", 0, FACE_LOST, "");
+  person("no such place", 5, FACE_LOST, "");
+  /* My List by name: a letter with a mark sorts with its plain one, a capital as a small one */
+  const char *order[] = { "Gel",
+                          "\xc4\x9eit",
+                          "Gol",
+                          "Kos",
+                          "\xc4\xb6us",
+                          "Sal",
+                          "\xc8\x98"
+                          "ef",
+                          "Tal",
+                          "\xc8\x9a"
+                          "epi",
+                          "Zab",
+                          "\xc5\xb9"
+                          "ebro",
+                          "\xc5\xbbona",
+                          "\xc5\xbduk",
+                          "zz" };
+  for (int i = 0; i + 1 < (int)(sizeof order / sizeof *order); i++)
+    if (name_cmp(order[i], order[i + 1]) >= 0 || name_cmp(order[i + 1], order[i]) <= 0) {
+      printf("FAIL %s does not come before %s\n", order[i], order[i + 1]);
+      bad = 1;
+    }
   puts(bad ? "faces: FAILED" : "faces: ok");
   return bad;
 }

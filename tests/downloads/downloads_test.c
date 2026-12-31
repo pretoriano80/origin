@@ -136,7 +136,7 @@ unsigned sb_streams(const char *type, const char *vid, StreamPartCb part, Stream
 
 /* ---- the server: a Matroska file of SIZE bytes, with ranges and an ETag; it stops after "cut" bytes when set ---- */
 enum { SIZE = 200000 };
-static int cut, lastFrom, busy;
+static int cut, lastFrom, busy, longHdr;
 static char lastUrl[64];
 static unsigned char byte_at(int i) {
   static const unsigned char magic[] = { 0x1a, 0x45, 0xdf, 0xa3 };
@@ -147,6 +147,8 @@ int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs,
   const char *r = strstr(headers, "Range: bytes=");
   int from = r && strstr(headers, "If-Range: \"v1\"") ? atoi(r + 13) : 0, sent = 0;
   lastFrom = from;
+  const char *au = strstr(headers, "Authorization: ");
+  longHdr = au ? (int)strcspn(au + 15, "\n") : 0;
   snprintf(lastUrl, sizeof lastUrl, "%s", url);
   if (busy) {
     hs("HTTP/1.1 503 Service Unavailable\r\n", ud);
@@ -223,7 +225,7 @@ static void write_index(const char *text) {
   fclose(f);
 }
 static char *read_index(void) {
-  static char b[8192];
+  static char b[16384];
   char p[600];
   snprintf(p, sizeof p, "%s/downloads/index.json", dir);
   FILE *f = fopen(p, "rb");
@@ -234,9 +236,58 @@ static char *read_index(void) {
   return b;
 }
 
+/* what a title page and the player ask: is it here, which one comes next, and where does it begin */
+static void title_page(int film) {
+  noffered = 1;
+  offered[0] = src("E 1080p", "https://x/ep.mkv");
+  int first = downloads_count();
+  static const int eps[4][2] = { { 1, 2 }, { 1, 1 }, { 1, 4 }, { 2, 1 } };
+  for (int i = 0; i < 4; i++) {
+    char vid[32];
+    snprintf(vid, sizeof vid, "tt20:%d:%d", eps[i][0], eps[i][1]);
+    Download e = item("tt20", vid, "Eight", eps[i][0], eps[i][1]);
+    CHECK(downloads_add(&e, NULL, 0) == DL_ADD_OK, "an episode is added");
+    CHECK(!downloads_ready("tt20", vid), "it is not here before its file is");
+    CHECK(settle(first + i) == DL_READY, "it is saved");
+  }
+  const Download *e1 = downloads_ready("tt20", "tt20:1:1");
+  CHECK(e1 && e1->episode == 1 && !downloads_ready("tt21", "tt20:1:1") && !downloads_ready("tt20", "tt20:1:3"),
+        "a title's file is found by title and episode");
+  CHECK(downloads_ready_season("tt20", 1) == 3 && downloads_ready_season("tt20", 2) == 1 &&
+            !downloads_ready_season("tt20", 3),
+        "a season's files are counted");
+  int k1 = e1->key, k2 = downloads_ready("tt20", "tt20:1:2")->key;
+  const Download *n = downloads_next(k1, NULL);
+  CHECK(n && n->key == k2 && !downloads_next(k2, NULL), "without the list of episodes: the next number, or none");
+  n = downloads_next(k2, "tt20:1:4");
+  CHECK(n && n->episode == 4, "with it: the one it says");
+  CHECK(!downloads_next(k2, "tt20:1:3") && !downloads_next(k2, ""), "never one that is not here, or past the last");
+  CHECK(!downloads_next(film, NULL), "nothing comes after a film");
+  nprofiles = 2, profiles[0] = 1, profiles[1] = 2, profile = 2;
+  CHECK(!downloads_ready("tt20", "tt20:1:1") && !downloads_ready_season("tt20", 1) && !downloads_next(k1, NULL) &&
+            !downloads_next(k1, "tt20:1:2"),
+        "another profile has none of them");
+  nprofiles = 0, profile = 0;
+  downloads_save_position(k1, 600);
+  downloads_shutdown();
+  downloads_count();
+  const Download *d1 = downloads_get(k1);
+  double at = d1->positionAt;
+  CHECK(d1->position == 600 && at > 1.6e12, "a place keeps when it was reached");
+  CHECK(downloads_start(d1, 0, 0) == 600, "the file's own place when the library has none");
+  CHECK(downloads_start(d1, 900, at + 1000) == 900 && downloads_start(d1, 300, at) == 300, "the library's when newer");
+  CHECK(downloads_start(d1, 0, at + 1000) == 0, "seen to the end elsewhere since: from the beginning");
+  CHECK(downloads_start(d1, 900, at - 1000) == 600, "the file's own when newer");
+  Download undated = *d1;
+  undated.positionAt = 0;
+  CHECK(downloads_start(&undated, 900, at) == 900 && downloads_start(&undated, 300, at) == 600,
+        "an older version's place has no date: the farther of the two");
+}
+
 int main(int argc, char **argv) {
   dir = argv[1];
   Stream s = src("A 1080p", "https://x/film.mkv");
+  snprintf(s.hdrs, sizeof s.hdrs, "Authorization: %01500d\nReferer: https://x/\n", 1);
 
   /* a film, cut off half way, then gone on with from where it was */
   Download film = item("tt1", "tt1", "Film", -1, 0);
@@ -257,6 +308,7 @@ int main(int argc, char **argv) {
   busy = 0;
   downloads_retry(key);
   CHECK(settle(0) == DL_READY && lastFrom == 90000 && whole(key), "it goes on from its last byte and is whole");
+  CHECK(longHdr == 1500, "asked with the addon's headers, a long one too");
   CHECK(downloads_add(&film, &s, 0) == DL_ADD_EXISTS, "the same film is not added twice");
   downloads_save_position(key, 42);
   downloads_shutdown();
@@ -392,6 +444,20 @@ int main(int argc, char **argv) {
   rmdir(p);
   downloads_retry(downloads_at(4)->key);
   CHECK(settle(4) == DL_READY, "it goes on once the list can be saved");
+
+  title_page(key);
+  downloads_shutdown();
+
+  /* saved by an older version, which cut the description inside an emoji: its source is still the same one */
+  write_index(
+      "{\"next\":90,\"items\":[{\"key\":80,\"owner\":\"stremio:u1\",\"id\":\"tt8\",\"vid\":\"tt8\",\"type\":\"movie\",\"title\":\"E\","
+      "\"season\":-1,\"state\":0,\"addon\":\"7\",\"link\":\"old\",\"name\":\"Cut\",\"description\":\"4K \xf0\x9f\"}]}");
+  memset(offered, 0, sizeof offered);
+  offered[0] = src("Cut", "https://x/new.mkv");
+  snprintf(offered[0].title, sizeof offered[0].title, "4K ");
+  downloads_count();
+  downloads_retry(downloads_at(0)->key);
+  CHECK(settle(0) == DL_READY && !strcmp(lastUrl, "https://x/new.mkv"), "a source saved with half a character");
   downloads_shutdown();
   if (!fails)
     printf("downloads: ok\n");

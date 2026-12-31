@@ -1,0 +1,12 @@
+{
+  "Show the welcome guide again": "Снова показать знакомство с приложением",
+  "The pages shown the first time the app opened": "Страницы, показанные при первом запуске приложения",
+  "Kids mode": "Детский режим",
+  "Add a profile for the child first": "Сначала добавьте профиль для ребёнка",
+  "Switch to the child’s profile first": "Сначала перейдите в профиль ребёнка",
+  "Set a PIN for this profile first": "Сначала задайте PIN для этого профиля",
+  "Kids mode needs a TMDB key": "Детскому режиму нужен ключ TMDB",
+  "The age ratings come from TMDB. Without a key the child finds no films or series. Add it in Settings › Keys.": "Возрастные рейтинги берутся из TMDB. Без ключа ребёнок не найдёт ни фильмов, ни сериалов. Добавьте его в Настройки › Ключи.",
+  "A parent needs to add a TMDB key in Settings › Keys to check ratings.": "Родителю нужно добавить ключ TMDB в Настройки › Ключи, чтобы проверять возрастные рейтинги.",
+  "Play automatically. Change it in Settings › Autoplay": "Включать автоматически. Меняется в Настройки › Автовоспроизведение"
+}

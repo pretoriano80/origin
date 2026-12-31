@@ -1,7 +1,7 @@
 /* Search on a phone: a field at the top typed on the system's keyboard (it opens when the page does, and when the
-   field is tapped; scrolling the results or Enter puts it away), the names IMDb suggests as chips, then the results
-   in a grid of posters. The search itself is the TV's (search.c: IMDb first, then every catalog that searches,
-   remembered for Backspace). A tap opens a title, a long press its card. */
+   field is tapped; Enter, scrolling the results or a touch beside them puts it away), the names IMDb suggests as chips,
+   then the results in a grid of posters. The search itself is the TV's (search.c: IMDb first, then every catalog that
+   searches, remembered for Backspace). A tap opens a title, a long press its card. */
 #include "screens/phone.h"
 #include "screens/search.h"
 #include "core/form.h"
@@ -24,6 +24,8 @@ static struct {
   Scroller page, chips;
   int typing;
   float lastOff;
+  char of[200]; /* the words and the scope the place in the results belongs to */
+  int live, finger; /* finger: one is on a result */
 } Q;
 static void kb(int on) {
   if (on && !SDL_IsTextInputActive()) {
@@ -39,6 +41,11 @@ static void field_act(int a, int b) {
   (void)b;
   kb(1);
 }
+static void page_act(int a, int b) {
+  (void)a;
+  (void)b;
+  kb(0);
+}
 static void retry_act(int a, int b) {
   (void)a;
   (void)b;
@@ -49,6 +56,8 @@ static void clear_act(int a, int b) {
   (void)a;
   (void)b;
   search_set_query("");
+  if (SDL_IsTextInputActive())
+    plat_keyboard_emptied(KB_SEARCH);
   kb(1);
   scroller_set(&Q.page, 0);
 }
@@ -90,12 +99,16 @@ static void res_hold(int i, int b) {
 
 static void enter(const void *p) {
   searchScreen.enter(p);
-  scroller_set(&Q.page, 0);
+  int same = !strcmp(Q.of, search_query()) && Q.live == search_live_only();
+  scroller_set(&Q.page, same ? Q.page.off : 0); /* (back from a title: where one was) */
   if (!search_query()[0])
     kb(1);
 }
 static void leave(void) {
   kb(0);
+  snprintf(Q.of, sizeof Q.of, "%s", search_query());
+  Q.live = search_live_only();
+  search_hold(1);
   if (searchScreen.leave)
     searchScreen.leave();
 }
@@ -116,6 +129,7 @@ static int key(int k) {
   return 0;
 }
 static void tick(float dt) {
+  search_hold(Q.page.off > 1 || Q.finger); /* (a late answer must not move what is read, or what a finger is on) */
   searchScreen.tick(dt);
   scroller_tick(&Q.page, dt);
   scroller_tick(&Q.chips, dt);
@@ -211,6 +225,8 @@ static void draw_page(void) {
   /* the results */
   float top = y;
   touch_region(0, top, SB_W, bottom - top, NULL, &Q.page);
+  if (Q.typing) /* a touch beside the results puts the keyboard away (an iPhone has no Back for it) */
+    hit_act(0, top, SB_W, bottom - top, page_act, 0, 0);
   gfx_clip_push(0, top, SB_W, bottom - top);
   int cols = (int)((SB_W - 2 * PH_M + 8) / 126);
   if (cols < 3)
@@ -219,13 +235,17 @@ static void draw_page(void) {
     cols = (int)((SB_W - 2 * PH_M + 8) / 220) < 2 ? 2 : (int)((SB_W - 2 * PH_M + 8) / 220);
   float gap = 8, cw = (SB_W - 2 * PH_M - (cols - 1) * gap) / cols, ch = live ? cw * 9 / 16 : cw * 1.5f,
         rowH = live ? ch + 8 : ch + 34;
+  static GridPlace place;
+  grid_place(&Q.page, &place, SB_W, cols, rowH);
   float gy = top + 4 - Q.page.off;
+  Q.finger = 0;
   for (int i = 0; i < l->n; i++) {
     int r = i / cols, c = i % cols;
     float x = PH_M + c * (cw + gap), yy = gy + r * rowH;
     if (yy + rowH < top || yy > bottom)
       continue;
     int pr = touch_pressed(NULL, res_tap, i, 0);
+    Q.finger |= pr;
     phone_press_scale(pr, x, yy, cw, ch);
     if (live)
       phone_wide(&l->items[i], x, yy, cw, ch);
@@ -241,7 +261,7 @@ static void draw_page(void) {
     end = draw_recent(top - Q.page.off);
   else if (!l->n) {
     int retry = search_failed() && (!live || !search_scope_none());
-    const char *m = retry                         ? T("Search is unavailable right now. Try again in a moment")
+    const char *m = retry                         ? search_failed_words()
                     : live && search_scope_none() ? search_scope_none()
                     : !*q                         ? (live ? search_scope_hint() : T("Search your addons and IMDb"))
                     : search_busy()               ? T("Searching…")

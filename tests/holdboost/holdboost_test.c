@@ -108,6 +108,7 @@ static void record_arrow(const char *icon, float x) {
 #define gfx_opacity_push(...) ((void)0)
 #define gfx_opacity_pop(...) ((void)0)
 #define notice_card(x, y, w, h) record_card(x, y, w)
+#define top_by(right, foot, a) ((void)0)
 #define text_draw(label, x, y, size, weight, color, spacing, width, align) record_label(label, x, align)
 #define icon_draw(icon, x, ...) record_arrow(icon, x)
 #define SB_W 1920

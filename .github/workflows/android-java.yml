@@ -1,0 +1,37 @@
+# The Android app's Java, its manifest and R8's rules compiled on a pull request that changes them, without the native
+# libraries (tools/ci/android-java.sh). Otherwise only the release workflow would compile them. No secrets.
+name: Android Java
+
+on:
+  pull_request:
+    paths:
+      - "packaging/android/**"
+      - "tools/ci/android-java.sh"
+      - "tools/native-versions.sh"
+      - ".github/workflows/android-java.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-java-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  java:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6
+        with:
+          distribution: temurin
+          java-version: "21"
+      - name: build-tools 37, android-37.2
+        run: |
+          echo "ANDROID_HOME=$ANDROID_SDK_ROOT" >> "$GITHUB_ENV"
+          yes | "$ANDROID_SDK_ROOT/cmdline-tools/latest/bin/sdkmanager" --install "build-tools;37.0.0" "platforms;android-37.2" > /dev/null
+      - name: Compile
+        run: bash tools/ci/android-java.sh "$RUNNER_TEMP/java"

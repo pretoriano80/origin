@@ -362,7 +362,7 @@ void torbox_removed(const char *id) {
     save();
 }
 /* played again, from anywhere and in any profile: gone on with after all */
-static void not_removed(const char *id) {
+static void not_removed(const char *id, const char *why) {
   int n = 0;
   for (int i = 0; i < nrecs; i++) {
     Rec *r = &recs[i];
@@ -372,13 +372,16 @@ static void not_removed(const char *id) {
       r->watched = 0;
     r->gone = G_NO;
     n++;
-    fprintf(stderr, "[torbox] %s is played again: %s\n", r->name, r->watched ? "it goes as watched" : "kept");
+    fprintf(stderr, "[torbox] %s is %s: %s\n", r->name, why, r->watched ? "it goes as watched" : "kept");
   }
   if (n)
     save();
 }
+void torbox_put_back(const char *id) {
+  not_removed(id, "back in Continue Watching");
+}
 void torbox_played(const Stream *s, const char *id, const char *vid, const char *name, int series, int se, int ep) {
-  not_removed(id);
+  not_removed(id, "played again");
   if (!started || !token[0] || wait_s() < 0 || !sb_stream_is_debrid_link(s) || strncmp(s->url, "http", 4))
     return;
   static Rec n;

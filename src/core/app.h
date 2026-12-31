@@ -38,6 +38,8 @@ typedef struct {
   int (*menu)(
       void); /* a desktop's right button / menu key on the focused element: what holding OK does there (1), else 0 */
   int (*edit)(int cmd); /* a text line's editing command (ui/tedit.h): 1 = taken (the line is edited here) */
+  int light; /* a sheet or a menu about a title: a link from outside closes it (a question, a PIN or a profile is not)
+              */
 } Screen;
 
 /* parameters for the title page */
@@ -45,6 +47,7 @@ typedef struct {
   Item it;
   int openStreams;
   int reopenStreams;
+  int fromStart; /* with openStreams: what is picked begins at 0, not at the saved place */
   int similar; /* a phone: the page opens at its Similar row (app_go) */
 } DetailParams;
 
@@ -76,7 +79,9 @@ int app_away_take_input_leave(void); /* 1 once, before queued input is filtered,
    leaving and may still be there when the app is back, and a half gesture must not start from it */
 int app_away_input_stale(unsigned stamp);
 int app_away_take_leave(void); /* 1 once for each transition to away */
+void app_sleeps(void); /* desktop: the computer is about to sleep (from the system, on the main thread) */
 void app_away_tick(void); /* stop private playback once, before the away loop waits */
+int app_away_ticks(void); /* 1 while away with a film or a Watch Together room in a desktop window: ticked, not drawn */
 int app_away_sound(void); /* 1 while away with the film going on as sound (Play in the background) */
 void app_register(Scr s, Screen *sc);
 void app_go(Scr s, const void *params, int noStack);
@@ -101,9 +106,12 @@ extern void (*app_play_hook)(const Stream *s, const char *type, const char *id, 
 void app_play(const Stream *s, const char *type, const char *id, const char *vid, int fromStart);
 /* the same for a stream nobody picked from a list (Resume's remembered one): a failure moves on to the next by itself */
 void app_play_auto(const Stream *s, const char *type, const char *id, const char *vid, int fromStart);
-extern int app_play_auto_pick; /* set while app_play_auto() hands the stream to the player */
+/* and for a list's own best row: the app's pick too, but made now, not remembered */
+void app_play_best(const Stream *s, const char *type, const char *id, const char *vid, int fromStart);
+extern int app_play_auto_pick; /* set while these two hand the stream to the player: 1 remembered, 2 a best row */
 void app_play_from_start(const Item *it);
-int app_opens_here(const char *url); /* a stremio:///detail link: a page of this app */
+int app_opens_here(const char *url); /* a stremio:/// link to a title, a search or an installed addon's catalogue: a
+                                        page of this app */
 void app_open_external(
     const char *url,
     const char *name); /* an addon's outside link: a stremio:///detail page here, else a code for the phone */
@@ -202,8 +210,17 @@ int app_settings_ok(void); /* the Mac menu's Settings can open now */
 void app_menu_settings(void); /* ... and opens it */
 int app_search_ok(void); /* the Mac menu's Search can open now */
 void app_menu_search(void); /* ... and opens it */
+/* the Mac menu's Go: the tabs that are on the bar now, in its order. The n-th's number for app_menu_go and its word;
+   -1 past the last */
+int app_menu_tab(int n, const char **word);
+void app_menu_go(int tab);
+/* the Dock menu's titles: the n-th of Continue Watching; 0 past the last, in Kids mode and before a profile is chosen
+ */
+int app_menu_continue(int n, char *name, int cap);
+void app_menu_resume(int n); /* its page */
 #endif
 void app_profile_pic(float x, float y, float D, float r); /* the profile in use: its picture, or colour + initial */
+void app_caret_draw(float x, float cy, uint32_t c); /* the small down caret beside it */
 int profpanel_open(void); /* the profile menu out of the picture (screens/profpanel.c); 0 when it cannot open */
 float profpanel_k(void); /* 0 closed .. 1 open: the bar leaves its picture to the menu meanwhile */
 int profpanel_is_open(void);
@@ -249,6 +266,11 @@ void app_pointer_rest(void);
 void app_pointer_system(int show); /* the TV showed / hid its cursor */
 /* what the pointer is over, for a desktop window's cursor: 0 nothing to click, 1 something to click, 2 a text field */
 int app_pointer_shape(void);
+/* a mouse or a keyboard joined to a phone or a tablet: its pages have no focus to move, so the wheel and the arrows
+   scroll them, and a right button is a long press. 1: taken (0: a film, a panel, typing: as everywhere else) */
+int app_touch_wheel(float dx, float dy, float x, float y, int shift);
+int app_touch_key(int sym, int mod, int down);
+void app_touch_menu(float x, float y);
 int app_pointer_menu(float x, float y); /* a desktop's right button: the card menu there (1), or nothing to show (0) */
 void app_menu_key(void); /* the keyboard's menu key: the focused card's menu */
 int app_ptr_pressing(void); /* the OK being handled is the pointer's button, not a key */

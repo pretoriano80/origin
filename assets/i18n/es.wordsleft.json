@@ -1,0 +1,21 @@
+{
+  "1 award": "1 premio",
+  "Connect Simkl": "Conectar Simkl",
+  "Connect Trakt": "Conectar Trakt",
+  "Share new movie and episode completions": "Comparte las películas y episodios que termines a partir de ahora",
+  "Disconnect watch history": "Desconectar el historial",
+  "Watch history connected": "Historial conectado",
+  "Reconnect watch history in Settings": "Vuelve a conectar el historial en Ajustes",
+  "Could not sync watch history": "No se pudo sincronizar el historial",
+  "Could not save disconnect. Retrying…": "No se pudo guardar la desconexión. Reintentando…",
+  "Could not save watch history credentials": "No se pudo guardar el acceso al historial",
+  "Enter this code to share completed movies and episodes from this profile": "Introduce este código para compartir las películas y episodios que termines en este perfil",
+  "Requesting sign-in code…": "Pidiendo el código de acceso…",
+  "Could not get a sign-in code": "No se pudo obtener el código de acceso",
+  "Sign-in declined": "Acceso rechazado",
+  "Code expired. Try again": "El código ha caducado. Inténtalo de nuevo",
+  "Code no longer valid. Try again": "El código ya no vale. Inténtalo de nuevo",
+  "Simkl did not grant permission to update history": "Simkl no dio permiso para actualizar el historial",
+  "OK to type, Down to search": "OK para escribir, Abajo para buscar",
+  "Press OK to search": "Pulsa OK para buscar"
+}

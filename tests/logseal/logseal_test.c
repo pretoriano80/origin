@@ -346,6 +346,23 @@ int main(int argc, char **argv) {
     free(big);
     free(many);
   }
+  /* the name of the user's own folder stays out of the line on disk and out of what is shared */
+  static const char *HOMES[][2] = {
+    { "data C:/Users/Maria Perez/AppData/Local/Origin, assets C:/Program Files/a",
+      "data C:/Users/~/AppData/Local/Origin, assets C:/Program Files/a" },
+    { "open C:\\Users\\maria\\Videos\\a.mkv", "open C:\\Users\\~\\Videos\\a.mkv" },
+    { "data /Users/maria/Library/x and /home/jos\xc3\xa9/.config", "data /Users/~/Library/x and /home/~/.config" },
+    { "file:///Users/maria/a.srt", "file:///Users/~/a.srt" },
+    { "/Users/Shared/a /Users/ /home/ x /home", "/Users/Shared/a /Users/ /home/ x /home" },
+    { "GET https://example.com/home/films/list", "GET https://example.com/home/films/list" },
+  };
+  for (size_t i = 0; i < sizeof HOMES / sizeof HOMES[0]; i++) {
+    char *l = logscrub_line(HOMES[i][0]), *s = logscrub_share(HOMES[i][0]);
+    CHECK(!strcmp(l, HOMES[i][1]), "the line: %s", l);
+    CHECK(!strcmp(s, HOMES[i][1]), "shared: %s", s);
+    free(l);
+    free(s);
+  }
   free(page);
   free(page2);
   printf(fails ? "\n%d FAILED\n" : "\nall ok\n", fails);

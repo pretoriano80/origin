@@ -12,15 +12,15 @@
      mediaId as "context" and the stream's real size/rate from videoInfo);
    - AcbAPI_initialize needs a real callback: the first ACB event jumps to it;
    - the plane's rectangle must stay inside the screen (a larger one blanks it): zoom is a source crop;
-   - the rectangle is read in the drawable's pixels, not in 1920x1080 units; on a webOS 4.4 set with a 1920x1080
-     drawable the TV still reports its full-screen window as 1280x720 and a crop to 0,0 1920x809 played sound over
-     black: a partial rectangle is only safe where its space is known (the exported window), so the background
-     trailer takes the whole screen on the ACB path;
+   - the rectangle is read in the drawable's pixels, not in 1920x1080 units; on the ACB path in the TV's display mode
+     instead, 1280x720 on some webOS 4.4 sets with a 1920x1080 drawable (a crop to 0,0 1920x809 played sound over
+     black there) and 1920x1080 on others (planespace.h); the background trailer takes the whole screen on that path;
    - "com.webos.pipeline.<id> is not running" (seen about a minute after some seeks) means the
      pipeline died: the same source is loaded again at the same moment with the same tracks;
    - errorCode 200 is "Audio Codec Not Supported": the picture goes on;
    - the TV's screen saver does not count the GL-composed video as video: its request is answered
      "no" while a film plays. */
+#include "videodata.h"
 #include "core/hproxy.h"
 #include "core/debuglog.h"
 #include "core/video.h"
@@ -38,6 +38,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <time.h>
+#include "planespace.h"
 
 #ifndef SB_APP_ID
 #define SB_APP_ID "io.github.betterstremio.origin"
@@ -96,6 +97,7 @@ static struct {
   int w, h, rate;
   long bits;
   char hdr[24], scan[24];
+  FilmColour colour; /* an HDR10 film's own values, for the ACB path (videodata.h) */
   VidTrack aud[64];
   int naud;
   VidTrack txt[24];
@@ -174,20 +176,6 @@ static int call(const char *method, const char *payload, LSFilterFunc cb, void *
   snprintf(uri, sizeof uri, "luna://com.webos.media/%s", method);
   return call_uri(uri, payload, cb, ctx);
 }
-/* the first value of key that is a number ({"currentTime":{"currentTime":8580}}: the outer one is an object) */
-static double num_of(const char *p, const char *key) {
-  size_t n = strlen(key);
-  const char *q = p;
-  while ((q = strstr(q, key))) {
-    const char *v = q + n;
-    while (*v == ' ')
-      v++;
-    if ((*v >= '0' && *v <= '9') || *v == '-' || *v == '.')
-      return atof(v);
-    q += n;
-  }
-  return -1;
-}
 static double num_in(const char *p, const char *end, const char *key) { /* the same, only inside [p, end] */
   size_t n = strlen(key);
   const char *q = p;
@@ -237,20 +225,19 @@ static SDL_Rect to_surface(int x, int y, int w, int h) {
   SDL_Rect r = { x * surfW / 1920, y * surfH / 1080, w * surfW / 1920, h * surfH / 1080 };
   return r;
 }
-/* the ACB path (webOS 3/4) reads a partial rectangle in the TV's own video space, 1280x720 on the sets measured, not in
-   the drawable's pixels: a 1920-wide rectangle there falls outside it and the picture blanks while the sound plays.
-   A full-screen one is flagged as such and is not affected. SB_PLANE=WxH overrides (development) */
+/* the ACB path (webOS 3/4) reads a partial rectangle in the TV's own video space, not in the drawable's pixels
+   (planespace.h): asked of the TV when the first one is needed. A full-screen one is flagged as such and is not
+   affected. SB_PLANE=WxH overrides (development) */
 static SDL_Rect to_plane(int x, int y, int w, int h) {
-  static int pw, ph;
-  if (!pw) {
-    const char *e = getenv("SB_PLANE");
-    if (!e || sscanf(e, "%dx%d", &pw, &ph) != 2 || pw <= 0 || ph <= 0) {
-      pw = 1280;
-      ph = 720;
-    }
-    SB_DEBUG_LOG("[video] partial rectangles in a %dx%d video space\n", pw, ph);
+  static PlaneSpace p;
+  if (!p.w) {
+    SDL_DisplayMode m = { 0 };
+    if (SDL_GetDesktopDisplayMode(0, &m))
+      m.w = m.h = 0;
+    p = webos_plane_space(getenv("SB_PLANE"), m.w, m.h);
+    SB_DEBUG_LOG("[video] partial rectangles in a %dx%d video space (display mode %dx%d)\n", p.w, p.h, m.w, m.h);
   }
-  SDL_Rect r = { x * pw / 1920, y * ph / 1080, w * pw / 1920, h * ph / 1080 };
+  SDL_Rect r = { x * p.w / 1920, y * p.h / 1080, w * p.w / 1920, h * p.h / 1080 };
   return r;
 }
 static int screensaverHeld(void) {
@@ -267,6 +254,7 @@ static void video_data_json(char *vd, size_t n, const char *mid) {
   int w, h, rate;
   long bits;
   char hdr[24], scan[24];
+  FilmColour colour;
   pthread_mutex_lock(&mu);
   w = S.w ? S.w : 1920;
   h = S.h ? S.h : 1080;
@@ -274,18 +262,11 @@ static void video_data_json(char *vd, size_t n, const char *mid) {
   bits = S.bits;
   snprintf(hdr, sizeof hdr, "%s", S.hdr[0] ? S.hdr : "none");
   snprintf(scan, sizeof scan, "%s", S.scan);
+  colour = S.colour;
   pthread_mutex_unlock(&mu);
-  if (strcasecmp(hdr, "HDR10") && strcasecmp(hdr, "DolbyVision"))
-    snprintf(hdr, sizeof hdr, "none"); /* SDR keeps the values that always played */
-  snprintf(
-      vd, n,
-      "{\"content\":\"movie\",\"context\":\"%s\",\"video\":{\"adaptive\":false,\"bitRate\":%ld,\"data3D\":{\"currentPattern\":\"2d\",\"originalPattern\":\"2d\",\"typeLR\":\"LR\"},"
-      "\"frameRate\":%d.0,\"hdrType\":\"%s\",\"height\":%d,\"width\":%d,"
-      "\"mediaSei\":{\"displayPrimariesX0\":0,\"displayPrimariesX1\":0,\"displayPrimariesX2\":0,\"displayPrimariesY0\":0,\"displayPrimariesY1\":0,\"displayPrimariesY2\":0,\"maxContentLightLevel\":0,\"maxDisplayMasteringLuminance\":0,\"maxPicAverageLightLevel\":0,\"minDisplayMasteringLuminance\":0,\"whitePointX\":0,\"whitePointY\":0},"
-      "\"mediaVui\":{\"colorPrimaries\":2,\"matrixCoeffs\":2,\"transferCharacteristics\":2,\"videoFullRangeFlag\":false},"
-      "\"hfr\":false,\"path\":\"network\",\"pixelAspectRatio\":{\"height\":1,\"width\":1},\"rotation\":\"0\",\"scanType\":\"%s\",\"specificRendering\":\"none\"}}",
-      mid, bits > 0 ? bits : 8000000L, rate, hdr, h, w,
-      strstr(scan, "inter") ? "VIDEO_INTERLACED" : "VIDEO_PROGRESSIVE");
+  int own = video_data_write(vd, n, mid, w, h, rate, bits, hdr, strstr(scan, "inter") != NULL, &colour);
+  if (strcasecmp(hdr, "none"))
+    fprintf(stderr, "[video] bind as %s, %s\n", hdr, own ? "with the film's own HDR10 values" : "no HDR10 values");
 }
 static void sleep_ms(int ms) {
   struct timespec t = { ms / 1000, (long)(ms % 1000) * 1000000L };
@@ -762,6 +743,7 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
     if ((v = num_of(p, "\"bitRate\":")) > 0)
       S.bits = (long)v;
     str_in(p, NULL, "\"hdrType\":\"", S.hdr, sizeof S.hdr);
+    film_colour_read(&S.colour, p);
     str_in(p, NULL, "\"scanType\":\"", S.scan, sizeof S.scan);
   }
   if (strstr(p, "loadCompleted")) {
@@ -843,14 +825,13 @@ static bool on_event(LSHandle *h, LSMessage *m, void *ctx) {
   }
   {
     double v = num_of(p, "\"currentTime\":");
-    int wait =
-        seekWait && SDL_GetTicks() - seekWaitAt < 8000; /* (a seek on its way: the old place may still be reported) */
+    int wait = (seekWait &&
+                SDL_GetTicks() - seekWaitAt < 8000) || /* (a seek on its way: the old place may still be reported) */
+               (resume.on && !timed.on && resume.at > 1); /* (loaded again: its first reports are of its beginning) */
     if (v >= 0 && seekTarget < 0 && !wait) {
-      v /= 1000.0;
+      v = v / 1000.0 + (timed.on ? timed.off : 0);
       if (hold && S.st != VID_BUFFERING && lastCT >= 0 && v - lastCT > 0.05 && v - lastCT < 2)
         hold = 0; /* the picture runs again (moving on as playback does, not a jump) */
-      if (timed.on)
-        v += timed.off;
       lastCT = v;
       S.clockSeen = 1;
       S.pos = v;
@@ -1432,11 +1413,19 @@ void video_seek_now(double sec, int exact) {
   Uint32 t = SDL_GetTicks(), next = seekSentAt + 350;
   seekAt = seekSent && !SDL_TICKS_PASSED(t, next) ? next : t;
 }
+/* the tracks to come back with, when the load before this one never got as far as choosing them */
+static void resume_tracks(int *aud, int *txt) {
+  if (!resume.on)
+    return;
+  *aud = resume.aud;
+  *txt = resume.txt;
+}
 static void seek_now(double sec) {
   if (timed.on) { /* the stream starts again from there, with the tracks it had */
     pthread_mutex_lock(&mu);
     int aud = S.curAud, txt = S.curTxt, requireMute = S.muteGate;
     pthread_mutex_unlock(&mu);
+    resume_tracks(&aud, &txt);
     timed.off = sec;
     snprintf(url, sizeof url, "%s?t=%.3f", timed.base, sec);
     SB_DEBUG_LOG("[video] the stream again from %.0f s\n", sec);
@@ -1582,6 +1571,8 @@ void video_select_audio(int idx) {
   S.curAud = idx; /* a pick clears the refusal, even of the same index: the TV reports a track it hides (TrueHD) as the
                      first listed one */
   pthread_mutex_unlock(&mu);
+  if (resume.on)
+    resume.aud = idx; /* (picked while the film is loaded again) */
   if (!mid[0])
     return;
   char b[192];
@@ -1714,7 +1705,7 @@ void video_pump(void) {
   }
   int bind = 0, again = 0, died = 0;
   unsigned sess = 0;
-  double pos = 0;
+  double pos = 0, dur = 0;
   int aud = 0, txt = -1, loaded = 0, requireMute = 0;
   pthread_mutex_lock(&mu);
   sess = session;
@@ -1732,7 +1723,8 @@ void video_pump(void) {
   if (S.died) {
     S.died = 0;
     died = 1;
-    pos = S.pos;
+    pos = resume.on && resume.at > 1 ? resume.at : S.pos;
+    dur = S.dur;
     aud = S.curAud;
     txt = S.curTxt;
     requireMute = S.muteGate;
@@ -1745,16 +1737,37 @@ void video_pump(void) {
     apply_plane();
   if (died && url[0]) {
     fprintf(stderr, "[video] the pipeline died: loading the same source again at %.0f s\n", pos);
+    if (timed.on) {
+      seek_now(pos);
+      return;
+    }
+    resume_tracks(&aud, &txt);
     resume.on = 1;
     resume.at = pos;
     resume.aud = aud;
     resume.txt = txt;
     start_load(requireMute);
+    pthread_mutex_lock(&mu);
+    if (!S.error) { /* the place stays where it was, on the bar and for a jump counted from it */
+      S.pos = pos;
+      S.dur = dur;
+      posAt = SDL_GetTicks() / 1000.0;
+      hold_on();
+    }
+    pthread_mutex_unlock(&mu);
     return;
   }
   if (txtPending != -2 && loaded && !resume.on)
     video_select_text(txtPending);
   if (resume.on && loaded) { /* tracks first, then the position: a track change restarts the decode */
+    if (seekTarget >= 0 && !timed.on) { /* a jump asked meanwhile: there, not to the old place first */
+      resume.at = seekTarget;
+      seekTarget = -1;
+    }
+    if (resume.at > 1) { /* (from here on the reports of the new load's own beginning are not the place) */
+      seekWait = 1;
+      seekWaitAt = SDL_GetTicks();
+    }
     resume.on = 0;
     if (resume.aud > 0)
       video_select_audio(resume.aud);
@@ -1764,7 +1777,8 @@ void video_pump(void) {
       seek_now(resume.at);
     }
   }
-  if (seekTarget >= 0 && SDL_TICKS_PASSED(SDL_GetTicks(), seekAt)) {
+  /* (a load on its way takes it) */
+  if (seekTarget >= 0 && (!resume.on || timed.on) && SDL_TICKS_PASSED(SDL_GetTicks(), seekAt)) {
     double t = seekTarget;
     seekTarget = -1;
     seek_now(t);

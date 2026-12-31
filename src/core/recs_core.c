@@ -26,6 +26,15 @@ double recs_seed_weight(double ageDays, double frac, int marked, int isSeries, i
 int recs_tried(double frac, int marked, int isSeries) {
   return !isSeries && !marked && frac < 0.20;
 }
+int recs_seed_slot(const double *w, int n, double nw) {
+  if (n < RECS_MAX_SEEDS)
+    return n;
+  int lo = 0;
+  for (int i = 1; i < n; i++)
+    if (w[i] < w[lo])
+      lo = i;
+  return w[lo] < nw ? lo : -1;
+}
 
 int recs_key(int tmdb, char kind) {
   return kind == 't' ? -tmdb : tmdb;
@@ -51,6 +60,35 @@ static const char *jstr(const cJSON *o, const char *k) {
 static double jnum(const cJSON *o, const char *k) {
   const cJSON *v = cJSON_GetObjectItemCaseSensitive(o, k);
   return cJSON_IsNumber(v) ? v->valuedouble : 0;
+}
+
+int recs_pause_note(cJSON *pauses, int on, const char *now) {
+  int n = cJSON_GetArraySize(pauses);
+  cJSON *last = n ? cJSON_GetArrayItem(pauses, n - 1) : NULL;
+  int open = last && !jstr(last, "to")[0];
+  if (!cJSON_IsArray(pauses) || !on == !open)
+    return 0;
+  if (!on)
+    return cJSON_AddStringToObject(last, "to", now) != NULL;
+  cJSON *p = cJSON_CreateObject();
+  if (!p || !cJSON_AddStringToObject(p, "from", now) || !cJSON_AddItemToArray(pauses, p)) {
+    cJSON_Delete(p);
+    return 0;
+  }
+  for (; n >= RECS_PAUSES; n--)
+    cJSON_DeleteItemFromArray(pauses, 0);
+  return 1;
+}
+int recs_pause_in(const cJSON *pauses, const char *when) {
+  if (!when || strlen(when) < 19) /* (a day alone says too little) */
+    return 0;
+  const cJSON *p;
+  cJSON_ArrayForEach(p, pauses) {
+    const char *from = jstr(p, "from"), *to = jstr(p, "to");
+    if (from[0] && strncmp(when, from, 19) >= 0 && (!to[0] || strncmp(when, to, 19) <= 0))
+      return 1;
+  }
+  return 0;
 }
 
 int recs_parse(const cJSON *res, char kind, RecCand *out, int max) {

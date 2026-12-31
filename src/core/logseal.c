@@ -149,6 +149,45 @@ static char *pass_email(const char *s, const char *rep) {
   return b_done(&b);
 }
 
+/* the name of the user's own folder ("/Users/<name>/", "C:\\Users\\<name>\\", "/home/<name>/"), often a real name, as
+   "~": the length of what stays before the name, or 0 when no such folder starts at s */
+static size_t home_at(const char *s, size_t *name) {
+  static const char *DIRS[] = { "Users", "home" };
+  if (s[0] != '/' && s[0] != '\\')
+    return 0;
+  for (size_t d = 0; d < sizeof DIRS / sizeof DIRS[0]; d++) {
+    size_t l = strlen(DIRS[d]);
+    if (strncmp(s + 1, DIRS[d], l) || (s[1 + l] != '/' && s[1 + l] != '\\'))
+      continue;
+    const char *n = s + l + 2;
+    *name = strcspn(n, "/\\\"<>|:*?\r\n\t");
+    if (!*name || *n == ' ' || *name > 100 || (n[*name] != '/' && n[*name] != '\\') ||
+        (*name == 6 && !strncmp(n, "Shared", 6)))
+      return 0;
+    return l + 2;
+  }
+  return 0;
+}
+static char *pass_home(const char *s) {
+  Buf b = { 0 };
+  size_t i = 0, n = strlen(s);
+  while (i < n) {
+    size_t name,
+        keep = !i || !(is_word((unsigned char)s[i - 1]) || s[i - 1] == '.' || s[i - 1] == '-') /* (not in a link) */
+                   ? home_at(s + i, &name)
+                   : 0;
+    if (keep) {
+      b_put(&b, s + i, keep);
+      b_str(&b, "~");
+      i += keep + name;
+      continue;
+    }
+    b_put(&b, s + i, 1);
+    i++;
+  }
+  return b_done(&b);
+}
+
 /* ---- the app log line (kept on the TV) ---- */
 char *logscrub_line(const char *line) {
   size_t n = strlen(line);
@@ -215,6 +254,11 @@ char *logscrub_line(const char *line) {
   }
   {
     char *t = pass_email(s, "<email>");
+    free(s);
+    s = t;
+  }
+  if (s) {
+    char *t = pass_home(s);
     free(s);
     s = t;
   }
@@ -444,7 +488,7 @@ static char *pass_tokens(const char *s) {
   return b_done(&b);
 }
 char *logscrub_share(const char *text) {
-  char *(*passes[])(const char *) = { pass_keys, pass_links, NULL, pass_ip, pass_hash, pass_tokens };
+  char *(*passes[])(const char *) = { pass_keys, pass_links, NULL, pass_home, pass_ip, pass_hash, pass_tokens };
   char *s = text ? strdup(text) : NULL;
   for (size_t p = 0; s && p < sizeof passes / sizeof passes[0]; p++) {
     char *t = passes[p] ? passes[p](s) : pass_email(s, "[email]");

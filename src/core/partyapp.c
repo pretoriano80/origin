@@ -1,3 +1,4 @@
+#include "core/utf8fit.h"
 #include "core/partyapp.h"
 #include "core/kidslock.h"
 #include "core/app.h"
@@ -114,7 +115,7 @@ static void env_identity(void *ud, PartyIdentity *id) {
   memset(id, 0, sizeof *id);
   device_id(id->deviceId, sizeof id->deviceId);
   const char *nm = nv_profile_name();
-  snprintf(id->name, sizeof id->name, "%s", nm && *nm ? nm : "Origin");
+  utf8_fit(id->name, sizeof id->name, nm && *nm ? nm : "Origin");
   id->profileIndex = nv_profile_current();
   NvProfile p;
   for (int i = 0; i < nv_profile_count(); i++)
@@ -124,7 +125,7 @@ static void env_identity(void *ud, PartyIdentity *id) {
 static int env_local(void *ud, PartyLocal *l) {
   (void)ud;
   player_party_local(l);
-  l->background = app_away();
+  l->background = app_away() && !app_away_ticks();
   return 1;
 }
 static void env_set_paused(void *ud, int paused) {
@@ -178,6 +179,9 @@ static void env_event(void *ud, const PartyEvent *e) {
     break;
   case PE_CAUGHT_UP:
     toast(T("Back with the party"), 2500, NULL);
+    break;
+  case PE_HOST_AWAY:
+    toast(T("The host is away. Press Play to go on without them"), 6000, NULL);
     break;
   case PE_NOTICE:
     if (e->action == PN_PAUSED)

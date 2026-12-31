@@ -10,8 +10,8 @@ on.
 ## What a reader can see
 
 Before sealing, the app removes sign-in details and tokens (`authKey`, `token`, `password`, bearer values, long token-like
-runs), the query, fragment and credentials of every link, path parts of a link that look like keys, email addresses and IP
-addresses, and shortens info hashes (`src/core/logseal.c`, `logscrub_share`). What stays is what a bug report needs and can
+runs), the query, fragment and credentials of every link, path parts of a link that look like keys, email addresses, IP
+addresses and the name of the user's own folder on a computer (`C:/Users/~/…`), and shortens info hashes (`src/core/logseal.c`, `logscrub_share`). What stays is what a bug report needs and can
 still say something about the user: device and system details, titles and ids the user opened, the host names and plain
 paths of the addons and servers they use, and error messages. Treat a log as private: read it to fix the bug, do not repost
 it, and do not paste its lines in public issues unless they are needed and free of anything personal.

@@ -1,4 +1,5 @@
 {
  "Log out?": "Выйти из аккаунта?",
- "You will need to sign in again on this device.": "На этом устройстве придётся войти снова."
+ "You will need to sign in again on this device.": "На этом устройстве придётся войти снова.",
+ "The other profiles made on this device are deleted, with their lists and watch progress. Signing in again does not bring them back.": "Другие профили, созданные на этом устройстве, будут удалены вместе со списками и прогрессом просмотра. Повторный вход их не вернёт."
 }

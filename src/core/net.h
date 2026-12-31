@@ -55,6 +55,9 @@ unsigned net_delivered(void); /* how many it has delivered: a resting loop draws
 /* inside a callback: the JSON body, already parsed on the network worker (else parsed now); the caller owns the tree */
 struct cJSON *net_json(const unsigned char *body);
 void net_json_free(struct cJSON *j); /* a parsed answer freed off the drawing thread */
+/* inside a net_get callback: for how many seconds the answer's Cache-Control says it holds; 0: ask again each time
+   (no-cache, no-store); -1: it does not say */
+long net_answer_age(void);
 int net_pending(void);
 /* TMDB through an ISP block (net.c, "ISP blocks"; TMDB's hosts alone): 0 nothing seen, 1 this network's DNS answer for
    a TMDB host did not connect and a DNS-over-HTTPS answer is used, 2 a TMDB host does not answer at all for now
@@ -111,6 +114,17 @@ int net_stream_sync(const char *url, int timeoutMs, NetSink sink, void *ud);
  */
 typedef void (*NetHdrSink)(const char *line, void *ud);
 int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec);
+/* The cookies of one stream (the stream proxy), in memory only: what its answers and their redirects set goes along
+   with its later requests, by each cookie's own domain, path, Secure and date. headers: the addon's own request headers
+   for url; a Cookie there goes with every request to url's host, whatever the answers set, and to no other. The caller
+   has one reference and gives it back with net_jar_unref; any thread */
+typedef struct NetJar NetJar;
+NetJar *net_jar_new(const char *url, const char *headers);
+NetJar *net_jar_ref(NetJar *j);
+void net_jar_unref(NetJar *j);
+/* net_pipe_sync with those cookies (jar NULL: none kept) */
+int net_pipe_jar(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec,
+                 NetJar *jar);
 
 /* Ranged reads on one kept-alive connection (worker threads only: it blocks). net_range_get reads
    [start, start+len) into *out (malloc'd, *got bytes; a short read returns what came) and the file's
@@ -150,7 +164,7 @@ void net_ws_close(NetWs *w);
 
 /* A raw connection for a protocol other than HTTP (Usenet's NNTP, core/nntp.c): libcurl connects, with TLS when asked
    (the app's certificates, the host name checked), then only carries bytes. Worker threads only: it blocks. why: the
-   reason when it fails. net_sock_recv: the bytes read (0: the server closed), -1 on an error or after timeoutMs with
+   reason when it fails. net_sock_recv: the bytes read (0: the server closed), -1 on an error, -2 after timeoutMs with
    nothing; net_sock_send: 1 when all of it went */
 typedef struct NetSock NetSock;
 NetSock *net_sock_open(const char *host, int port, int tls, int timeoutMs, char *why, size_t whyCap);

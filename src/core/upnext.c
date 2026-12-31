@@ -8,6 +8,9 @@
 #include <strings.h>
 #include <zlib.h>
 
+double sb_video_number(const cJSON *v, double none) {
+  return js_num(v, "episode", js_num(v, "number", none));
+}
 int sb_video_is_tba(const cJSON *v) {
   const char *n = js_str(v, "name", js_str(v, "title", "")); /* ("title" is the protocol's own word) */
   while (*n == ' ')
@@ -411,7 +414,7 @@ static int scan_run(Scan *s, long *work, time_t now) {
         }
       } else if (!strcmp(js_str(s->vn, "id", ""), s->cur)) {
         s->cs = js_num(s->vn, "season", -1);
-        s->ce = js_num(s->vn, "episode", 0);
+        s->ce = sb_video_number(s->vn, 0);
         s->curDone = s->flags[s->k] || (to > 0 && d > 0 && to > d * 0.96);
       }
       s->vn = s->vn->next;
@@ -424,7 +427,7 @@ static int scan_run(Scan *s, long *work, time_t now) {
     if (!spend(work, 1))
       return 0;
     const cJSON *v = s->vn;
-    double se = js_num(v, "season", -1), ep = js_num(v, "episode", 0);
+    double se = js_num(v, "season", -1), ep = sb_video_number(v, 0);
     int seen = s->flags[s->k];
     time_t released;
     s->vn = v->next;

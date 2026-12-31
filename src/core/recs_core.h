@@ -75,6 +75,9 @@ int recs_is_anime(const RecCand *c);
 int recs_tried(double fracWatched, int markedWatched, int isSeries);
 /* a seed's weight from what the library says */
 double recs_seed_weight(double ageDays, double fracWatched, int markedWatched, int isSeries, int episodesWatched);
+/* where a title of weight nw goes among the n <= RECS_MAX_SEEDS kept so far: n while there is room, then the place of
+   the weakest when that one weighs less, -1 for none. The library is not in any order: all of it has to be looked at */
+int recs_seed_slot(const double *w, int n, double nw);
 /* one key for a TMDB id and its kind (movie and tv ids overlap) */
 int recs_key(int tmdb, char kind);
 /* a TMDB result array (/recommendations, /similar, /discover, /trending) into candidates; kind 0 = read
@@ -82,6 +85,13 @@ int recs_key(int tmdb, char kind);
 int recs_parse(const cJSON *results, char kind, RecCand *out, int max);
 /* "2026-03-14" -> days since 1970 (0 when unreadable) */
 long recs_days(const char *ymd);
+/* "Pause history": pauses is the list of its stretches, oldest first, [{ "from": time, "to": time }], the times as the
+   library writes them ("2026-03-14T20:15:00.000Z"); no "to": still on. note: the list brought up to date at a change
+   (on: the switch as it is now), 1 when it changed; the newest RECS_PAUSES stay. in: a title last watched at `when`
+   was watched in one of them */
+#define RECS_PAUSES 24
+int recs_pause_note(cJSON *pauses, int on, const char *now);
+int recs_pause_in(const cJSON *pauses, const char *when);
 
 /* merges the seeds' lists, scores, drops excluded / adult / duplicate titles, and sorts best first.
    Diversity: within the first 20, at most 4 come from the same best seed. Returns the count in out. */

@@ -2,11 +2,13 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "core/cutoff.h"
 
 static struct {
   int loaded, seeking;
-  double t;
+  double t, buf;
 } S;
+static CutOff cut;
 static struct {
   int on;
   double off, dur;
@@ -37,6 +39,7 @@ int main(void) {
   assert(commands == 0 && video_time() == 10);
   S.loaded = 1;
   pump();
+  assert(cut.jump == 10); /* (what a jump that breaks off goes on from) */
   assert(commands == 1 && sent == 10 && !strcmp(flags, "absolute+exact"));
   assert(video_time() == 10 && S.seeking);
   S.t = 10;

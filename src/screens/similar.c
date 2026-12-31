@@ -2,6 +2,8 @@
    the most notable first, from Wikidata (cast, director, writer, with their IMDb ids; ranked by how many wikis
    cover each). */
 #include "screens/similar.h"
+#include "screens/faces.h"
+#include "screens/detail.h"
 #include "core/keys.h"
 #include "core/i18n.h"
 #include "core/json.h"
@@ -18,6 +20,8 @@
 #include "core/recs_core.h"
 #include "core/recs.h"
 #include "core/upnext.h"
+#include "core/applink.h"
+#include "core/videos.h"
 #include "core/store.h"
 #include <stdlib.h>
 #include <time.h>
@@ -30,6 +34,8 @@ static struct {
   int idx;
   char title[300];
   int loading, empty, person;
+  int failed; /* no list came, or no answer for a person's page; said, with Try again */
+  int naming; /* the person's IMDb id is still being looked up (faces.c) */
   char personLang[16];
   double loadT0;
   struct {
@@ -55,21 +61,29 @@ static int inlineRow;
 static int sim_active(void) {
   return SCR == (inlineRow ? SCR_DETAIL : SCR_SIM);
 }
-#define MAXPT 48
+#define MAXPT 1000 /* as See All's */
 typedef struct {
   char id[16], type[8], name[128];
 } PT;
 typedef struct {
   char who[16], lang[16];
   int n;
-  PT t[MAXPT];
+  PT *t;
 } PersonMem;
 static PersonMem pmem[8];
 static int pmemN;
+static void person_lost(void) {
+  G.loading = 0;
+  G.failed = 1;
+}
 static void person_show(const PersonMem *m) {
   itemlist_clear(&G.items);
-  G.items.items = calloc(MAXPT, sizeof(Item));
+  G.items.items = calloc((size_t)m->n + 1, sizeof(Item));
   G.items.n = 0;
+  if (!G.items.items) {
+    person_lost();
+    return;
+  }
   for (int i = 0; i < m->n; i++) {
     Item *it = &G.items.items[G.items.n++];
     snprintf(it->id, sizeof it->id, "%s", m->t[i].id);
@@ -91,17 +105,27 @@ static void on_person(int st, const unsigned char *body, size_t len, void *ud) {
   const cJSON *b = js_arr(js_obj(j, "results"), "bindings");
   if (!b) {
     net_json_free(j);
-    G.loading = 0;
-    G.empty = 1;
+    person_lost();
+    return;
+  }
+  int most = cJSON_GetArraySize(b);
+  if (most > MAXPT)
+    most = MAXPT;
+  PT *pt = calloc((size_t)most + 1, sizeof *pt);
+  if (!pt) {
+    net_json_free(j);
+    person_lost();
     return;
   }
   PersonMem *m = &pmem[pmemN++ % 8];
+  free(m->t);
   memset(m, 0, sizeof *m);
+  m->t = pt;
   snprintf(m->who, sizeof m->who, "%s", G.p.it.id);
   snprintf(m->lang, sizeof m->lang, "%s", G.personLang);
   const cJSON *r;
   cJSON_ArrayForEach(r, b) {
-    if (m->n >= MAXPT)
+    if (m->n >= most)
       break;
     const char *tt = js_str(js_obj(r, "imdb"), "value", ""), *nm = js_str(js_obj(r, "lab"), "value", "");
     if (!*tt || !*nm)
@@ -114,7 +138,30 @@ static void on_person(int st, const unsigned char *body, size_t len, void *ud) {
   net_json_free(j);
   person_show(m);
 }
+static void person_load(void);
+/* opened before the title page knew who it is: the id is asked by name, and taken as soon as it is there */
+static void person_naming(void) {
+  char id[sizeof G.p.it.id];
+  int k = faces_person(0, id, sizeof id);
+  if (k == FACE_KNOWN) {
+    snprintf(G.p.it.id, sizeof G.p.it.id, "%s", id);
+    G.naming = G.failed = 0;
+    G.loading = 1;
+    person_load();
+  } else if (k == FACE_NONE) {
+    G.naming = G.failed = G.loading = 0;
+    G.empty = 1;
+  } else if (k == FACE_LOST)
+    person_lost();
+}
 static void person_load(void) {
+  if (!G.p.it.id[0]) {
+    const char *who = G.p.it.name;
+    G.naming = 1;
+    faces_find(&who, 1, NULL, NULL);
+    person_naming();
+    return;
+  }
   const char *lang = i18n_lang();
   if (strlen(lang) >= sizeof G.personLang || strspn(lang, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-") != strlen(lang))
     lang = "en";
@@ -147,8 +194,8 @@ static void person_load(void) {
       "?f wikibase:sitelinks ?sl . OPTIONAL { ?f wdt:P577 ?d . BIND(YEAR(?d) AS ?yy) } "
       "OPTIONAL { ?f rdfs:label ?local . FILTER(LCASE(LANG(?local)) = LCASE(\"%s\")) } "
       "OPTIONAL { ?f rdfs:label ?base . FILTER(LANG(?base) = \"%.2s\") } "
-      "OPTIONAL { ?f rdfs:label ?en . FILTER(LANG(?en) = \"en\") } } GROUP BY ?imdb ORDER BY DESC(?pop) LIMIT 60",
-      id, FILM, SER, lang, lang);
+      "OPTIONAL { ?f rdfs:label ?en . FILTER(LANG(?en) = \"en\") } } GROUP BY ?imdb ORDER BY DESC(?pop) LIMIT %d",
+      id, FILM, SER, lang, lang, MAXPT);
   char u[5200] = "https://query.wikidata.org/sparql?format=json&query=";
   size_t o = strlen(u);
   for (const char *s = q; *s && o + 4 < sizeof u; s++) {
@@ -192,7 +239,7 @@ static char (*disTT)[16]; /* the same as IMDb ids, as far as Home's id file know
 static int nDisTT;
 static struct {
   unsigned gen;
-  int on, base, ng, answered; /* answered: a bit per genre list that has come */
+  int on, base, ng, answered, bad; /* a bit per genre list: it has come; it could not be had */
   char ge[3][128];
   ItemList l[3];
 } FB;
@@ -273,12 +320,7 @@ static int sim_dismissed(int key) {
 /* left out: the title, one already in the list, one put away as "Not interested" (key: its TMDB key, 0 = look it up
    among the ids met this session, or by its IMDb id in Home's id file), a film seen, a series begun (an episode watched or part played;
    being in My List is not) */
-static int sim_skip(const char *id, int upto, int key) {
-  if (!id[0] || !strcmp(id, G.p.it.id))
-    return 1;
-  for (int i = 0; i < upto; i++)
-    if (!strcmp(G.items.items[i].id, id))
-      return 1;
+static int title_dismissed(const char *id, int key) { /* "Not interested" */
   if (!key)
     for (int i = 0; i < 256 && !key; i++)
       if (simIds[i].tt[0] && !strcmp(simIds[i].tt, id))
@@ -288,7 +330,15 @@ static int sim_skip(const char *id, int upto, int key) {
   for (int i = 0; i < nDisTT; i++)
     if (!strcmp(disTT[i], id))
       return 1;
-  return lib_seen(lib_get(id));
+  return 0;
+}
+static int sim_skip(const char *id, int upto, int key) {
+  if (!id[0] || !strcmp(id, G.p.it.id))
+    return 1;
+  for (int i = 0; i < upto; i++)
+    if (!strcmp(G.items.items[i].id, id))
+      return 1;
+  return title_dismissed(id, key) || lib_seen(lib_get(id));
 }
 static void sim_shown(void) { /* the first cards in: the grid fades up */
   if (G.loading) {
@@ -341,6 +391,7 @@ static void fb_merge(void) {
     G.idx = G.items.n ? G.items.n - 1 : 0;
   if (G.items.n || FB.answered == (1 << nl) - 1)
     sim_shown(); /* ("Nothing found" only once every list has answered) */
+  G.failed = G.empty && FB.bad;
 }
 static void on_fb(ItemList *l, int cached, void *ud) {
   uintptr_t u = (uintptr_t)ud;
@@ -358,6 +409,10 @@ static void on_fb(ItemList *l, int cached, void *ud) {
     FB.l[s].total = -1;
   }
   (void)cached;
+  if (!FB.l[s].n && FB.l[s].total == -1)
+    FB.bad |= 1 << s;
+  else
+    FB.bad &= ~(1 << s);
   FB.answered |= 1 << s; /* (a kept answer may be all that comes: it counts; a fresh one after it replaces it) */
   fb_merge();
 }
@@ -446,6 +501,7 @@ static int tm_load_saved(void) {
     sim_shown(); /* (fewer than 6 left for this profile: the genre lists fill up after them, see on_meta) */
   return 1;
 }
+static int linksIn; /* how many of the list are the details' own links (links_first) */
 static void tm_finish(void) {
   if (TM.done)
     return;
@@ -453,7 +509,7 @@ static void tm_finish(void) {
   TM.on = 0;
   tm_cancel();
   tm_save();
-  if (G.items.n < 6)
+  if (G.items.n - linksIn < 6)
     fb_start(); /* too few: the genre lists after them */
   else
     sim_shown();
@@ -701,6 +757,78 @@ static void tm_start(void) {
   if (strncmp(G.p.it.id, "tt", 2) || !tmdb_has_key() || !(TM.ask = tmdb_request(p, on_find, (void *)(uintptr_t)TM.gen)))
     tm_fail();
 }
+/* -- the titles its details link to (stremio:///detail/...): a season kept as a title of its own, the films of its
+   collection. The addon says they belong together: before the others, watched or not -- */
+#define LINKS_MAX 12
+static void on_link(cJSON *m, void *ud) {
+  uintptr_t u = (uintptr_t)ud;
+  if (!m || (unsigned)u != (G.gen & 0xfffffffu) || !sim_active())
+    return;
+  const char *id = js_str(m, "id", "");
+  for (int i = 0; i < G.items.n && i < LINKS_MAX; i++) {
+    Item *it = &G.items.items[i];
+    if (strcmp(it->id, id))
+      continue;
+    if (js_str(m, "poster", "")[0])
+      snprintf(it->poster, sizeof it->poster, "%s", js_str(m, "poster", ""));
+    if (!it->background[0])
+      snprintf(it->background, sizeof it->background, "%s", js_str(m, "background", ""));
+  }
+}
+static void links_first(const cJSON *m) {
+  const cJSON *l;
+  if (linksIn)
+    return;
+  Item *in = calloc(LINKS_MAX, sizeof *in), *to = NULL;
+  int n = 0;
+  if (!in)
+    return;
+  cJSON_ArrayForEach(l, js_arr(m, "links")) {
+    Item *it = &in[n];
+    const char *nm = js_str(l, "name", "");
+    if (n == LINKS_MAX || !*nm || !applink_title(js_str(l, "url", ""), it) || !strcmp(it->id, G.p.it.id) ||
+        vid_kind(it->type, it->id, NULL))
+      continue;
+    int dup = 0;
+    for (int i = 0; i < n; i++)
+      dup |= !strcmp(in[i].id, it->id);
+    if (dup || title_dismissed(it->id, 0))
+      continue;
+    it->videoId[0] = 0; /* (the title's page: which episode is the viewer's place in it) */
+    snprintf(it->name, sizeof it->name, "%s", nm);
+    if (tt_ok(it->id))
+      snprintf(it->poster, sizeof it->poster, "https://images.metahub.space/poster/small/%s/img", it->id);
+    n++;
+  }
+  sim_ready();
+  if (n && G.items.items && (to = calloc(SIM_MAX + 1, sizeof *to))) {
+    linksIn = n;
+    char was[64] = "";
+    if (G.idx > 0 && G.idx < G.items.n)
+      snprintf(was, sizeof was, "%s", G.items.items[G.idx].id); /* the title under the focus stays under it */
+    int k = n;
+    memcpy(to, in, (size_t)n * sizeof *to);
+    for (int i = 0; i < G.items.n && k < SIM_MAX; i++) {
+      int dup = 0;
+      for (int j = 0; j < n; j++)
+        dup |= !strcmp(in[j].id, G.items.items[i].id);
+      if (!dup)
+        to[k++] = G.items.items[i];
+    }
+    free(G.items.items);
+    G.items.items = to;
+    G.items.n = k;
+    for (int i = 0; was[0] && i < k; i++)
+      if (!strcmp(to[i].id, was))
+        G.idx = i;
+    sim_shown();
+    unsigned gen = G.gen;
+    for (int i = 0; i < n && gen == G.gen; i++)
+      if (!in[i].poster[0])
+        sb_meta(in[i].type, in[i].id, on_link, (void *)(uintptr_t)(G.gen & 0xfffffffu));
+  }
+  free(in);
+}
 static void on_meta(cJSON *m, void *ud) {
   if ((unsigned)(uintptr_t)ud != G.gen || !sim_active())
     return;
@@ -733,10 +861,11 @@ static void on_meta(cJSON *m, void *ud) {
     *d = 0;
     FB.ng++;
   }
+  links_first(m);
   if (TM.on || FB.on)
     return; /* (a second answer: the lists are on their way) */
   if (TM.done) { /* the kept list: too few of it left for this profile, the genre lists after them */
-    if (G.items.n < 6)
+    if (G.items.n - linksIn < 6)
       fb_start();
     return;
   }
@@ -750,10 +879,11 @@ static void start(const void *pp, const cJSON *meta) {
   tm_free();
   fb_free();
   itemlist_clear(&G.items);
+  linksIn = 0;
   G.idx = 0;
   G.loading = 1;
   G.loadT0 = app_now();
-  G.empty = 0;
+  G.empty = G.failed = G.naming = 0;
   G.ring.shown = 0;
   tween_set(&G.gridY, 0);
   G.person = !strcmp(G.p.it.type, "person");
@@ -827,13 +957,23 @@ static void open_it(const Item *it) {
   p.it = *it;
   app_go(SCR_DETAIL, &p, 0);
 }
+static void again(int i, int b) {
+  (void)i;
+  (void)b;
+  if (G.failed)
+    start(NULL, NULL);
+}
 static int key(int k) {
   want[0] = 0; /* (the viewer has chosen where to be) */
   if (k == K_BACK && nvisit)
     nvisit--;
+  if (k == K_BACK && G.person)
+    detail_back_from(G.p.it.name);
   if (!G.items.n) {
     if (k == K_UP)
       topnav_focus();
+    else if (k == K_OK)
+      again(0, 0);
     return k != K_BACK;
   }
   int i0 = G.idx;
@@ -894,6 +1034,10 @@ void sim_row_tick(void) {
 static void tick(float dt) {
   check_timeout();
   focus_keep();
+  if (G.naming) {
+    faces_tick();
+    person_naming();
+  }
   logos_ahead();
   timer_tick(&G.ring.pop, dt);
   tween_tick(&G.gridY, dt);
@@ -973,9 +1117,20 @@ static void draw(void) {
       gfx_opacity_pop();
     }
   } /* the stroke enters and leaves at the line's ends */
-  if (G.empty && !G.loading)
-    text_draw(T("Nothing found."), rtl ? SB_W - 48 - 40 : 48 + 40, 40, 27, 400, WHITE_A(191), 0, 0,
-              rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  if (G.empty && !G.loading && !G.failed)
+    text_draw(G.person ? T("No films found for this person") : T("Nothing found."), rtl ? SB_W - 48 - 40 : 48 + 40, 40,
+              27, 400, WHITE_A(191), 0, 0, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+  if (G.failed && !G.loading) {
+    const char *b = T("Try again");
+    float bw = text_width(b, 26, 600, 0) + 56, bh = 60, bx = rtl ? SB_W - 48 - 40 - bw : 48 + 40;
+    int on = !topNav.active;
+    text_draw(G.person ? T("Could not load this person’s films") : T("Could not load similar titles"),
+              rtl ? SB_W - 48 - 40 : 48 + 40, 40, 27, 400, WHITE_A(191), 0, 0, rtl ? ALIGN_RIGHT : ALIGN_LEFT);
+    gfx_rrect(bx, 96, bw, bh, bh / 2, on ? ACC : WHITE_A(26));
+    text_draw(b, bx + bw / 2, 96 + (bh - text_line_height(26)) / 2, 26, 600, on ? ACC_FG : WHITE_A(230), 0, 0,
+              ALIGN_CENTER);
+    hit_add(bx, 96, bw, bh, sim_focus, again, 0, 0);
+  }
   /* the cards; the focused one last, over its neighbours as it grows */
   int fi = !topNav.active && G.idx < G.items.n ? G.idx : -1;
   float hp = app_hold_progress();

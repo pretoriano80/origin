@@ -26,6 +26,9 @@ typedef struct {
 } LogoLook;
 unsigned logo_tint(const Palette *p);
 void logo_look(const unsigned char *px, int w, int h, LogoLook *out);
+/* a black logo on a clear ground, which the app's dark pages would hide, made white in place. 1 when it was one: all of
+   it black or dark grey, no colour in it */
+int logo_ink(unsigned char *px, int w, int h);
 void rgb2hsl(float r, float g, float b, float *h, float *s, float *l);
 unsigned hsl2rgb(float h, float s, float l); /* 0xffRRGGBB */
 #endif

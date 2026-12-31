@@ -8,7 +8,7 @@
 static struct {
   int open, closing, failed, live, awayHeld, startBack, sbDone;
   double sbHeld, rbHeld;
-  LoadWatch nl;
+  LoadWatch nl, altWait;
   struct {
     int conv;
     double convT0;
@@ -115,11 +115,13 @@ int main(void) {
   start_video();
   clk = 100;
   lw_reset(&P.nl);
+  P.altWait.t0 = clk;
   assert(!lw_tick(&P.nl, clk, 1, 0, 0));
   player_away();
   clk += LW_MAX_S + 10;
   player_back();
   assert(!lw_tick(&P.nl, clk, 1, 0, 0));
+  assert(!P.altWait.t0); /* (and so does the wait before the second address) */
   assert(lw_tick(&P.nl, clk + LW_MAX_S + 1, 1, 0, 0)); /* (still given up when nothing comes) */
 
   open_film(); /* its stream is found while away */

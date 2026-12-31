@@ -674,6 +674,7 @@ static void to_layout(SDL_Window *win, int mx, int my, float *x, float *y) {
   *x = vw > 0 ? (mx * kx - vx) * SB_W / vw : 0;
   *y = vh > 0 ? (my * ky - vy) * SB_H / vh : 0;
 }
+#define FILM_MS 33
 #if SB_TV_IDLE
 /* A TV left alone (webOS, Tizen, Android TV, Apple TV): after 30 s with nothing pressed, no film or trailer, no slide
    coming, no picture on its way and no screensaver, the loop draws every 33 ms instead of every frame, as a Mac window
@@ -1204,6 +1205,19 @@ int main(int argc, char **argv) {
         app_menu_search();
       else if (pm == PM_CLOSE && player_open()) /* (Command+W: the film; mac_ui.m hides the app when none is open) */
         player_close();
+      else if (pm == PM_NEXT_EP || pm == PM_PREV_EP)
+        player_cast(pm == PM_NEXT_EP ? 5 : 6, 0);
+      else if (pm == PM_PLAY || pm == PM_BACKW || pm == PM_FORW) { /* as the media keys: with a list open too */
+        int k = pm == PM_PLAY ? K_PLAYPAUSE : pm == PM_BACKW ? K_REW : K_FF;
+        player_key(k, 1);
+        player_key(k, 0);
+      } else if (pm > PM_PLAY && pm <= PM_MINI) { /* what the keyboard's letters do over the film */
+        char k[2] = { "     ][mp"[pm - PM_PLAY], 0 };
+        player_desk_text(k);
+      } else if (pm >= PM_CONTINUE)
+        app_menu_resume(pm - PM_CONTINUE);
+      else if (pm >= PM_TAB)
+        app_menu_go(pm - PM_TAB);
     }
 #endif
     if (app_away_take_input_leave())
@@ -1286,6 +1300,20 @@ int main(int argc, char **argv) {
             continue;
         }
 #endif
+        if (form_touch() && app_touch_key(e.key.keysym.sym, e.key.keysym.mod, e.type == SDL_KEYDOWN))
+          continue; /* a keyboard joined to a tablet: it scrolls the page */
+        if (e.type == SDL_KEYDOWN && profiles_pin_up() && !SDL_IsTextInputActive()) {
+          /* a remote's number keys (a keyboard that types sends its digits as text) */
+          SDL_Keycode ks = e.key.keysym.sym;
+          char d[2] = { ks >= SDLK_0 && ks <= SDLK_9         ? (char)('0' + ks - SDLK_0)
+                        : ks == SDLK_KP_0                    ? '0'
+                        : ks >= SDLK_KP_1 && ks <= SDLK_KP_9 ? (char)('1' + ks - SDLK_KP_1)
+                                                             : 0 };
+          if (d[0]) {
+            app_text(d);
+            continue;
+          }
+        }
         int k = plat_map_key(&e.key);
 #if !SB_WINDOWED && !SB_NO_SELF_QUIT /* (the Apple TV remote's Menu comes as Escape: there it only goes back) */
         if (k == K_BACK && e.key.keysym.sym == SDLK_ESCAPE && e.type == SDL_KEYDOWN && SCR == SCR_LOGIN)
@@ -1400,10 +1428,8 @@ int main(int argc, char **argv) {
         else if (e.type == SDL_MOUSEBUTTONUP && e.button.button == SDL_BUTTON_LEFT && mouseFinger) {
           mouseFinger = 0;
           touch_up(x, y);
-        } else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_RIGHT) {
-          app_key(K_BACK, 1, 0);
-          app_key(K_BACK, 0, 0);
-        }
+        } else if (e.type == SDL_MOUSEBUTTONDOWN && e.button.button == SDL_BUTTON_RIGHT)
+          app_touch_menu(x, y); /* the card's menu, as a long press; not Back: a stray one would leave the page */
       } else if (script && (e.type == SDL_MOUSEMOTION || e.type == SDL_MOUSEBUTTONDOWN || e.type == SDL_MOUSEBUTTONUP ||
                             e.type == SDL_MOUSEWHEEL)) {
       } /* a scripted run: the real mouse stays out */
@@ -1460,6 +1486,14 @@ int main(int argc, char **argv) {
         if (e.button.button == SDL_BUTTON_LEFT)
           app_pointer_button(e.type == SDL_MOUSEBUTTONDOWN, x, y);
       } else if (e.type == SDL_MOUSEWHEEL) {
+#if SDL_VERSION_ATLEAST(2, 26, 0)
+        if (form_touch()) { /* a mouse or a trackpad joined to a tablet: the page under it scrolls */
+          float tx, ty;
+          to_layout(win, e.wheel.mouseX, e.wheel.mouseY, &tx, &ty);
+          if (app_touch_wheel(e.wheel.preciseX, e.wheel.preciseY, tx, ty, (SDL_GetModState() & KMOD_SHIFT) != 0))
+            continue;
+        }
+#endif
 #if SB_WINDOWED
         float wx = e.wheel.preciseX, wy = e.wheel.preciseY;
 #if !SB_WHEEL_SYSTEM_DIRECTION
@@ -1540,6 +1574,26 @@ int main(int argc, char **argv) {
         desktop_rate(win);
 #endif
     }
+#if SB_WINDOWED
+    { /* the events of the time away were dropped: a screen unplugged then may have changed the window's size (or its
+         density), and the monitor's rate */
+      static int wasAway;
+      int away = app_away(), gw, gh;
+      if (wasAway && !away) {
+        GL_SIZE(win, &gw, &gh);
+        if (gw > 0 && gh > 0 && (gw != dw || gh != dh)) {
+          fprintf(stderr, "[win] resized while away: drawable %dx%d, drawing %dx%d\n", gw, gh, dw, dh);
+          dw = gw;
+          dh = gh;
+          gfx_resize(dw, dh);
+          applog_display(dw, dh, memMb);
+          form_safe_refresh();
+        }
+        desktop_rate(win);
+      }
+      wasAway = away;
+    }
+#endif
     if (!app_away())
       touch_cutoff_retire(cutoffSeen); /* the queue is read: later touches are new, whatever the clock says */
 #if SB_REMOTE_PAD
@@ -1586,7 +1640,7 @@ int main(int argc, char **argv) {
       app_away_set(0); /* SAM can answer before focus loss; SDL focus is the final webOS backstop */
     sync_away_tick();
 #endif
-    if (app_away()) {
+    if (app_away() && !app_away_ticks()) {
 #if SB_WATCH_NEXT
       watchnext_tick(1); /* (the film's last place: SDL stops this thread soon) */
 #endif
@@ -1604,6 +1658,13 @@ int main(int argc, char **argv) {
       castlink_tick(0);
       if (player_open())
         video_pump();
+#if SB_APPLE_MEM_WARNING
+      if (player_open()) { /* (picture in picture, the sound alone: the guard below does not run while away) */
+        int left = plat_mem_left_mb(), low = left >= 0 && left < 180;
+        if (low || plat_mem_warned())
+          video_memory_short(low);
+      }
+#endif
       static Uint32 awayLog; /* once a minute: a TV left in the back for hours must not fill the kept log */
       if (!awayLog || SDL_GetTicks() - awayLog >= 60000) {
         awayLog = SDL_GetTicks() | 1;
@@ -1629,7 +1690,7 @@ int main(int argc, char **argv) {
 #if SB_WINDOWED
     if (plat_text_input() && !SDL_IsTextInputActive())
       SDL_StartTextInput(); /* (the sign-in page stops it when a field closes) */
-    if (!curHid && player_open() && SDL_GetTicks() - ptrMovedAt > 2500) {
+    if (!curHid && !app_away() && player_open() && SDL_GetTicks() - ptrMovedAt > 2500) {
       curHid = 1;
       SDL_ShowCursor(SDL_DISABLE);
       app_pointer_system(0);
@@ -1691,6 +1752,9 @@ int main(int argc, char **argv) {
     }
 #endif
     Uint64 now = SDL_GetPerformanceCounter();
+#if !SB_VIDEO_UNDER
+    Uint64 before = last;
+#endif
     float dt = (float)((double)(now - last) * 1000.0 / (double)SDL_GetPerformanceFrequency());
     last = now;
     {
@@ -1802,7 +1866,7 @@ int main(int argc, char **argv) {
        nothing pressed for 1.5 s; a window once it has been left alone for DEEP_IDLE_S, 30 s (on battery
        DEEP_IDLE_BATTERY_S, 10 s: the idle rate above) with no slide coming and no screensaver. Both with no film, or a
        paused one left alone, and no notice on the screen. A TV and a scripted run draw every frame */
-    int covered = 0;
+    int covered = app_away_ticks(); /* (a minimised or hidden desktop window with a film: as a covered one) */
     if (!script && !shot && !stress_on()) {
       static Uint32 lastDraw;
       static unsigned seen, moves;
@@ -1811,7 +1875,7 @@ int main(int argc, char **argv) {
       /* a Mac window nobody can see (covered, on another Space, the display asleep) draws nothing at all, but still
          ticks (below, about 13 times a second): the film plays on and is heard, its place is saved, the next episode
          starts, a P2P stream is paced and a Watch Together room is followed; one frame as soon as some of it shows */
-      if (!(SDL_GetWindowFlags(win) & SDL_WINDOW_HIDDEN) && plat_window_occluded(win)) {
+      if (!covered && !(SDL_GetWindowFlags(win) & SDL_WINDOW_HIDDEN) && plat_window_occluded(win)) {
         static Uint32 hidLog;
         if (!hidLog || SDL_GetTicks() - hidLog >= 60000) {
           hidLog = SDL_GetTicks() | 1;
@@ -1848,6 +1912,24 @@ int main(int argc, char **argv) {
         SDL_WaitEventTimeout(NULL, since > 400 ? (int)(500 - since) : 100);
         continue;
       }
+#if !SB_VIDEO_UNDER
+      /* A film whose picture is on a plane of its own: the app's frame over it is empty, or has the same line of
+         subtitles, 60 or 120 times a second for two hours. One every 33 ms is enough for a line to come on time. The
+         controls, a notice, anything that moves or a finger bring the full rate back */
+      static int filmSlow;
+      int alone = player_alone() && app_idle() > 3 && anim_moves == moves && !app_toast_on() && !touch_busy() &&
+                  !gfx_fading() && !text_pending();
+      if (alone != filmSlow) {
+        filmSlow = alone;
+        fprintf(stderr, "[pace] %s\n",
+                alone ? "a film with nothing over it: a frame every 33 ms" : "every frame again");
+      }
+      if (alone && since < FILM_MS && !winWake) {
+        last = before; /* (nothing has moved: the next drawn frame gets this time too) */
+        SDL_WaitEventTimeout(NULL, (int)(FILM_MS - since));
+        continue;
+      }
+#endif
       seen = net_delivered();
       moves = anim_moves;
       winWake = 0;
@@ -1886,6 +1968,7 @@ int main(int argc, char **argv) {
     }
     Uint32 tA = SDL_GetTicks();
     gfx_begin(player_live() ? RGBA(0, 0, 0, 0) : PAGE); /* the video plane shows through the transparent window */
+    Uint32 tFirst = SDL_GetTicks() - tA; /* a frame's first GL calls: some drivers wait there for a free buffer */
     {
       static int bench = -2, benchCalls = 0;
       if (bench == -2) {
@@ -1960,9 +2043,10 @@ int main(int argc, char **argv) {
       }
     }
     Uint32 tB = SDL_GetTicks();
-    static double accTick, accDraw, accEnd, accPump;
+    static double accTick, accDraw, accFirst, accEnd, accPump;
     accTick += tA - tCpu0;
     accDraw += tB - tA;
+    accFirst += tFirst;
     static int statsOn = -1;
     if (statsOn < 0)
       statsOn = getenv("SB_STATS") != NULL;
@@ -2141,9 +2225,9 @@ int main(int argc, char **argv) {
         if (tot > (nerdLog ? 26.0 : 15.0) && logN++ < 20)
           fprintf(
               stderr,
-              "[slow] f%d %s %.0f ms: pumps %.0f (events %u net %u pictures %u) tick %u draw %u end %u evict %u gpu %.1f swap %u | %d calls %d quads\n",
-              frame, stress_screen(), tot, accPreFrame, tEv, tNet, tImg, tA - tCpu0, tB - tA, tC - tB, tCpu1 - tC, gpu,
-              tSwap - tCpu1, gfx_draw_calls(), gfx_quads());
+              "[slow] f%d %s %.0f ms: pumps %.0f (events %u net %u pictures %u) tick %u draw %u (first %u) end %u evict %u gpu %.1f swap %u | %d calls %d quads\n",
+              frame, stress_screen(), tot, accPreFrame, tEv, tNet, tImg, tA - tCpu0, tB - tA, tFirst, tC - tB,
+              tCpu1 - tC, gpu, tSwap - tCpu1, gfx_draw_calls(), gfx_quads());
       }
     }
     nerds_frame((float)(tCpu1 - tCpu0), gfx_draw_calls(), gfx_quads());
@@ -2195,10 +2279,10 @@ int main(int argc, char **argv) {
       }
       fprintf(
           stderr,
-          "[frame] %d drawn, %d fps, %d MB of pictures, cpu %.1f ms (pumps %.1f tick %.1f draw %.1f flush %.1f evict %.1f), swap %.1f ms, %d calls %d quads\n",
+          "[frame] %d drawn, %d fps, %d MB of pictures, cpu %.1f ms (pumps %.1f tick %.1f draw %.1f (first %.1f) flush %.1f evict %.1f), swap %.1f ms, %d calls %d quads\n",
           frame, fps, img_used_mb(), accN ? accCpu / accN : 0, accN ? accPre / accN : 0, accN ? accTick / accN : 0,
-          accN ? accDraw / accN : 0, accN ? accEnd / accN : 0, accN ? accPump / accN : 0, accN ? accSwap / accN : 0,
-          gfx_draw_calls(), gfx_quads());
+          accN ? accDraw / accN : 0, accN ? accFirst / accN : 0, accN ? accEnd / accN : 0, accN ? accPump / accN : 0,
+          accN ? accSwap / accN : 0, gfx_draw_calls(), gfx_quads());
       {
         char pr[256];
         pace_report(pr, sizeof pr);
@@ -2222,7 +2306,7 @@ int main(int argc, char **argv) {
             "[frame] gl flushes %.1f ms per frame; text: lines %.1f ms, widths %.1f ms, %d rasterised, %d shaped, %d lookups (per frame over %d)\n",
             accN ? gfx_flush_ms(1) / accN : 0, accN ? lm / accN : 0, accN ? wm / accN : 0, r, sh, lk, accN);
       }
-      accCpu = accSwap = accPre = accTick = accDraw = accEnd = accPump = 0;
+      accCpu = accSwap = accPre = accTick = accDraw = accFirst = accEnd = accPump = 0;
       accN = 0;
 #if !SB_PREVIEW
       if (getenv("SB_PROF"))
@@ -2263,6 +2347,16 @@ int main(int argc, char **argv) {
           lvl = 1;
         if (trimming || (fr >= 0 && fr < 35))
           lvl = 2; /* (a 641 MB TV runs with 70-120 MB free on its own: only real shortage counts) */
+#if SB_APPLE_MEM_WARNING
+        /* near the app's own limit: the pictures go, then the film's buffer, which is the most that can go in a film */
+        int left = plat_mem_left_mb();
+        if (left >= 0 && left < 300 && lvl < 1)
+          lvl = 1;
+        if (left >= 0 && left < 180)
+          lvl = 2;
+        if (warning || (left >= 0 && left < 180))
+          video_memory_short(left >= 0 && left < 180);
+#endif
         int film = player_open() && !player_page_under();
         if (lvl >= 2) {
           img_release_unused(4);

@@ -13,5 +13,5 @@ cc -std=c11 -D_GNU_SOURCE -ffunction-sections -fdata-sections -O1 -g ${SB_ASAN:+
   "$ROOT/src/core/wetrakr_history_reconcile.c" "$ROOT/src/core/wetrakr_history_resolver.c" \
   "$ROOT/src/core/wetrakr_progress.c" "$ROOT/src/core/wetrakr_sync_state.c" \
   "$ROOT/src/core/stremio.c" "$ROOT/src/core/videos.c" "$ROOT/src/core/addons.c" "$ROOT/src/core/upnext.c" \
-  "$ROOT/src/core/reltime.c" "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lz -lm -o "$OUT/wetrakr_lib_test"
+  "$ROOT/src/core/reltime.c" "$ROOT/tests/services/none.c" "$ROOT/third_party/cjson/cJSON.c" "$dead_strip" -lz -lm -o "$OUT/wetrakr_lib_test"
 "$OUT/wetrakr_lib_test"

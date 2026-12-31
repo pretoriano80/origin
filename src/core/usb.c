@@ -62,6 +62,8 @@ static UsbDrive cur;
 static int have, on;
 static unsigned serial; /* under mu */
 static char key[128]; /* main thread */
+static char ids[16][96]; /* under mu: the drives that can be used, and which of them the viewer switched on */
+static int idOn[16], nids;
 
 static int
 same_dev_as_parent(const char *p) { /* a mount point left behind (an empty folder) is on its parent's device */
@@ -376,7 +378,18 @@ static void log_sources(int ncand) {
   }
 }
 #endif
-/* one look: the writable drive with the most room, or none */
+/* 2: the drive the cache is on now, 1: another one that was switched on, 0: neither */
+static int wanted(const char *id, const char *inUse) {
+  int w = 0;
+  pthread_mutex_lock(&mu);
+  if (on && !strcmp(id, inUse))
+    w = 2;
+  for (int i = 0; i < nids && !w; i++)
+    w = idOn[i] && !strcmp(ids[i], id);
+  pthread_mutex_unlock(&mu);
+  return w;
+}
+/* one look: the writable drive that is switched on, else the one with the most room, or none */
 static int look(UsbDrive *best, const UsbDrive *prev, int hadPrev) {
   Cand c[16];
   int n = 0;
@@ -391,7 +404,8 @@ static int look(UsbDrive *best, const UsbDrive *prev, int hadPrev) {
   const char *dev = getenv("SB_USB_DIR");
   if (dev && *dev)
     n = add(c, n, 16, dev, NULL, NULL, NULL); /* development: a folder (or a disk image's volume) as the drive */
-  int found = 0;
+  int found = 0, bestWant = 0, nseen = 0;
+  char idsNow[16][96] = { { 0 } };
   for (int i = 0; i < n; i++) {
     int devDir = dev && !strcmp(c[i].path, dev);
     struct statvfs v;
@@ -436,8 +450,6 @@ static int look(UsbDrive *best, const UsbDrive *prev, int hadPrev) {
         fprintf(stderr, "[usb] %ld MB free, less than %d MB, not used\n", fr, MIN_FREE_MB);
       continue;
     }
-    if (found && fr <= best->freeMb)
-      continue;
     UsbDrive d;
     memset(&d, 0, sizeof d);
     snprintf(d.mnt, sizeof d.mnt, "%s", c[i].path);
@@ -449,6 +461,10 @@ static int look(UsbDrive *best, const UsbDrive *prev, int hadPrev) {
       snprintf(d.id, sizeof d.id, "%s", c[i].uuid);
     else
       snprintf(d.id, sizeof d.id, "%s-%ld", d.fs, tot); /* no UUID in view: its type and size */
+    snprintf(idsNow[nseen++], sizeof idsNow[0], "%s", d.id);
+    int want = wanted(d.id, hadPrev ? prev->id : "");
+    if (found && !usb_better(want, fr, bestWant, best->freeMb))
+      continue;
     if (hadPrev && !strcmp(prev->mnt, d.mnt) && !strcmp(prev->id, d.id))
       d.punch = prev->punch; /* the same drive: probed already */
     else if (!probe(d.mnt, &d.punch, devDir)) {
@@ -457,6 +473,7 @@ static int look(UsbDrive *best, const UsbDrive *prev, int hadPrev) {
       continue;
     }
     *best = d;
+    bestWant = want;
     found = 1;
   }
 #ifdef __linux__
@@ -467,6 +484,11 @@ static int look(UsbDrive *best, const UsbDrive *prev, int hadPrev) {
   nsaid = nsaying;
   int u = found ? 0 : jail;
   pthread_mutex_lock(&mu);
+  if (nseen != nids || memcmp(ids, idsNow, (size_t)nseen * sizeof ids[0])) {
+    memset(idOn, 0, sizeof idOn);
+    memcpy(ids, idsNow, sizeof ids);
+    nids = nseen;
+  }
   if (u != unreach)
     serial++;
   unreach = u;
@@ -588,13 +610,38 @@ void usb_pump(void) {
     seen = s;
     UsbDrive d;
     int h = usb_drive(&d);
+    if (ask && (!h || strcmp(askedFor, d.id)))
+      ask = 0; /* another drive now: what waits to be asked was about the one before */
     if (h)
       snprintf(key, sizeof key, "usbCache_%s", d.id);
     else
       key[0] = 0;
     int dev = getenv("SB_USB_ON") != NULL; /* development: the drive counts as switched on, nothing stored */
     int want = h && (dev || !strcmp(store_get(key, "false"), "true"));
+    char at[16][96];
+    int nat, sw[16] = { 0 }, more = 0,
+             other = 0; /* other: another drive is switched on, it is used from the next look */
     pthread_mutex_lock(&mu);
+    nat = nids;
+    memcpy(at, ids, sizeof at);
+    pthread_mutex_unlock(&mu);
+    for (int i = 0; i < nat; i++) { /* (the store is read here only: the watcher is another thread) */
+      char k[128];
+      snprintf(k, sizeof k, "usbCache_%s", at[i]);
+      sw[i] = !strcmp(store_get(k, "false"), "true");
+      snprintf(k, sizeof k, "debridCache_%s", at[i]);
+      sw[i] |= strcmp(store_get(k, "off"), "off") != 0; /* (what the player keeps of Debrid films is there too) */
+      snprintf(k, sizeof k, "usbCache_%s", at[i]);
+      other |= sw[i] && strcmp(k, key);
+    }
+    pthread_mutex_lock(&mu);
+    if (nat == nids && !memcmp(at, ids, sizeof at)) {
+      for (int i = 0; i < nat; i++)
+        more |= sw[i] && !idOn[i];
+      memcpy(idOn, sw, sizeof idOn);
+      if (more)
+        pthread_cond_signal(&wake); /* one more is switched on: look again now */
+    }
     if (want != on) {
       on = want;
       serial++;
@@ -605,12 +652,12 @@ void usb_pump(void) {
       ask = 0;
       askedFor[0] = 0;
       update_notice_cancel(open_usb_setting);
-    } else if (!dev && !store_get(key, NULL) && strcmp(askedFor, d.id)) {
+    } else if (!dev && !other && !store_get(key, NULL) && strcmp(askedFor, d.id)) {
       ask = 1;
       snprintf(askedFor, sizeof askedFor, "%s", d.id);
       fprintf(stderr, "[usb] first notice for the selected drive queued\n");
     } /* never answered: asked once while it stays */
-    else if (!dev && strcmp(askedFor, d.id)) {
+    else if (!dev && !other && strcmp(askedFor, d.id)) {
       snprintf(askedFor, sizeof askedFor, "%s", d.id);
       fprintf(stderr, "[usb] already answered for the selected drive\n");
     }
@@ -624,6 +671,8 @@ void usb_pump(void) {
   }
   if (ask && calm()) {
     ask = 0;
+    if (key[0])
+      store_set(key, "false"); /* asked once and not at every start: the switch stays in Settings */
     fprintf(stderr, "[usb] notice: use the drive for P2P streams?\n");
     update_notice(T("USB drive found"), T("Set up"), open_usb_setting);
   }

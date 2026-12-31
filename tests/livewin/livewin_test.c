@@ -106,6 +106,29 @@ int main(void) {
     livewin_tick(&w, 0, 900, 700 + fmod(t, 6), 0, 0, DT);
   OK(w.on && !w.file);
 
+  /* of another type than a channel: a broadcast whose end moves on in steps, one whose places count from its window's
+     start, a recording, the same at half and at double speed, and one that was moved in and paused */
+  for (int k = 0; k < 6; k++) {
+    AirWatch a;
+    memset(&a, 0, sizeof a);
+    int is = 0;
+    double pos = k == 0 ? 50 : 0, sp = k == 3 ? 0.5 : k == 4 ? 2 : 1;
+    for (double t = 0; t < 60 && !is; t += DT) {
+      int away = k == 5 && t > 10 && t < 20;
+      if (!away)
+        pos += DT * sp;
+      if (k == 5 && t > 25 && t < 25 + 2 * DT)
+        pos += 300;
+      double hi = k == 0 ? 62 + 10 * floor(t / 10) : k == 1 ? 900 : 1500, at = k == 1 ? 860 + fmod(t, 6) : pos;
+      is = livewin_air(&a, hi, at, away, k == 5 && t > 25 && t < 26, DT);
+      OK(is == 0 || t > AIR_LOOK - 1);
+    }
+    OK(is == (k < 2 ? 1 : -1));
+  }
+  AirWatch none = { 0, 0 };
+  for (double t = 0; t < 60; t += DT)
+    OK(livewin_air(&none, 0, t, 0, 0, DT) == 0);
+
   OK(live_url_is_file("http://h/a/film.MP4?t=1"));
   OK(live_url_is_file("http://h/a/film.mkv|User-Agent=x"));
   OK(!live_url_is_file("http://h/live/u/p/12.ts"));

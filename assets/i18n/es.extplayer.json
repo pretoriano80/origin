@@ -1,6 +1,6 @@
 {
  "Player": "Reproductor",
  "Another app": "Otra app",
- "Another app: each stream opens in a video player you pick, such as VLC, MX Player, Nova or Vimu": "Otra app: cada stream se abre en el reproductor de vídeo que elijas, como VLC, MX Player, Nova o Vimu",
+ "Another app: each stream opens in a video player you pick, such as VLC, MX Player, Nova or Vimu": "Otra app: cada fuente se abre en el reproductor de vídeo que elijas, como VLC, MX Player, Nova o Vimu",
  "No other video player is installed: it plays here": "No hay otro reproductor de vídeo instalado: se reproduce aquí"
 }

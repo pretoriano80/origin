@@ -18,12 +18,16 @@
 
 namespace {
 struct Stream { std::string id, url, error; std::uint64_t request = 0; bool ready = false; };
-struct Torrent { std::string engineId, error; std::uint64_t addRequest = 0; bool metadata = false; std::vector<sbe_file> files; std::map<std::uint32_t, Stream> streams; };
+struct Torrent { std::string engineId, error; std::uint64_t addRequest = 0; bool metadata = false; std::string waiting; std::chrono::steady_clock::time_point since; std::vector<sbe_file> files; std::map<std::uint32_t, Stream> streams; };
 
 nuvio_engine *engine = nullptr;
 std::mutex mu;
 std::map<std::string, Torrent> torrents;          // info hash -> torrent
 std::map<std::uint64_t, std::string> addRequests;  // add request -> info hash
+// The engine lets a torrent go in the background, and an add of the same one meanwhile is answered with the old one,
+// which then goes: the film would wait for ever. So such an open waits (Torrent::waiting, its magnet) until it is gone.
+std::map<std::string, std::uint64_t> leaving;      // info hash -> remove request
+std::map<std::uint64_t, std::string> dropped;      // add request -> info hash: closed before the engine had added it
 std::atomic_bool stopping{false};
 std::thread events;
 std::string lastError;
@@ -32,7 +36,40 @@ std::string lower(std::string s) { for (auto &c : s) c = (char)std::tolower((uns
 Torrent *by_engine_id(const std::string &id) {
   for (auto &kv : torrents) if (kv.second.engineId == id) return &kv.second;
   auto it = torrents.find(lower(id).substr(0, 40));
-  return it == torrents.end() ? nullptr : &it->second;
+  return it == torrents.end() || !it->second.waiting.empty() ? nullptr : &it->second; // (a waiting one: the event is the old one's)
+}
+int add(const std::string &key, Torrent &t, const char *magnet) {
+  nuvio_engine_torrent_request q; nuvio_engine_torrent_request_init(&q); q.magnet_uri = magnet; q.source_type = NUVIO_ENGINE_TORRENT_SOURCE_MAGNET;
+  std::uint64_t rid = 0;
+  nuvio_engine_status st = nuvio_engine_add_torrent(engine, &q, &rid);
+  if (st != NUVIO_ENGINE_STATUS_OK) { lastError = nuvio_engine_status_message(st); return -1; }
+  t.addRequest = rid; addRequests[rid] = key;
+  return 0;
+}
+void let_go(const std::string &key, const std::string &engineId) {
+  std::uint64_t rid = 0;
+  if (nuvio_engine_remove_torrent(engine, engineId.c_str(), &rid) == NUVIO_ENGINE_STATUS_OK) leaving[key] = rid;
+}
+void gone(const std::string &key) { // the engine no longer has it: an open that waited for that goes ahead
+  leaving.erase(key);
+  auto it = torrents.find(key); if (it == torrents.end() || it->second.waiting.empty()) return;
+  std::string magnet; magnet.swap(it->second.waiting);
+  if (add(key, it->second, magnet.c_str())) it->second.error = lastError;
+}
+std::string left_by(std::uint64_t request) { // whose remove request it was, or ""
+  if (request) for (auto &kv : leaving) if (kv.second == request) return kv.first;
+  return "";
+}
+void waited_enough() { // (an event can be lost: no open waits for more than 10 s)
+  auto now = std::chrono::steady_clock::now(); std::string key;
+  for (auto &kv : torrents) if (!kv.second.waiting.empty() && now - kv.second.since > std::chrono::seconds(10)) key = kv.first;
+  if (!key.empty()) gone(key);
+}
+// The small file the engine keeps for each torrent could not be written or read (a full disk, a damaged file): the
+// torrent itself plays without it
+bool only_state(const char *m) {
+  for (const char *s : {"failed to persist", "failed to create torrent state", "failed to remove persisted", "ignored persisted"}) if (!std::strncmp(m, s, std::strlen(s))) return true;
+  return false;
 }
 void refresh_files(Torrent &t) {
   std::size_t n = 0;
@@ -72,14 +109,20 @@ template <class F> void guard(const char *where, F f) noexcept { try { f(); } ca
 
 void event_loop() {
   while (!stopping.load()) { nuvio_engine_event e; nuvio_engine_event_init(&e); try {
-    if (nuvio_engine_poll_event(engine, &e) != NUVIO_ENGINE_STATUS_OK) { std::this_thread::sleep_for(std::chrono::milliseconds(30)); continue; } // the app looks once a frame at most
+    if (nuvio_engine_poll_event(engine, &e) != NUVIO_ENGINE_STATUS_OK) { { std::lock_guard<std::mutex> lock(mu); waited_enough(); } std::this_thread::sleep_for(std::chrono::milliseconds(30)); continue; } // the app looks once a frame at most
     std::lock_guard<std::mutex> lock(mu);
     e.torrent_id[sizeof e.torrent_id - 1] = 0; e.message[sizeof e.message - 1] = 0; e.stream_id[sizeof e.stream_id - 1] = 0; e.stream_url[sizeof e.stream_url - 1] = 0;
     std::string tid = e.torrent_id;
     Torrent *t = nullptr;
     auto r = addRequests.find(e.request_id);
     switch (e.type) {
-    case NUVIO_ENGINE_EVENT_TORRENT_ADDED: if (r != addRequests.end()) torrents[r->second].engineId = tid; break;
+    case NUVIO_ENGINE_EVENT_TORRENT_ADDED: if (r != addRequests.end()) torrents[r->second].engineId = tid;
+      else if (auto d = dropped.find(e.request_id); d != dropped.end()) { std::string key = d->second; dropped.erase(d); let_go(key, tid); }
+      break;
+    case NUVIO_ENGINE_EVENT_TORRENT_REMOVED: {
+      std::string key = left_by(e.request_id); if (key.empty()) key = lower(tid).substr(0, 40);
+      if (leaving.count(key)) gone(key);
+      break; }
     case NUVIO_ENGINE_EVENT_TORRENT_METADATA_READY:
       t = by_engine_id(tid); if (!t && r != addRequests.end()) t = &torrents[r->second];
       if (t) { if (t->engineId.empty()) t->engineId = tid; refresh_files(*t); }
@@ -94,6 +137,9 @@ void event_loop() {
       { static std::string last; static auto lastT = std::chrono::steady_clock::time_point{}; auto now = std::chrono::steady_clock::now();
         if (last != e.message || now - lastT > std::chrono::seconds(10)) { last = e.message; lastT = now; // into the app's log (a storage error, a move that failed), once per 10 s when it repeats
           std::fprintf(stderr, "[p2p] engine: %s%s%s\n", tid.c_str(), tid.empty() ? "" : ": ", e.message); } }
+      if (only_state(e.message)) break; // (one that is being removed is still on its way out)
+      if (std::string key = left_by(e.request_id); !key.empty()) { gone(key); break; } // (there was nothing left to remove)
+      dropped.erase(e.request_id);
       t = by_engine_id(tid); if (!t && r != addRequests.end()) t = &torrents[r->second];
       if (t) { bool streamErr = false; for (auto &s : t->streams) if (s.second.request == e.request_id && !s.second.ready) { s.second.error = e.message; streamErr = true; } if (!streamErr) t->error = e.message; }
       break; }
@@ -125,7 +171,7 @@ void stop_impl() {
   if (!engine) return;
   stopping = true; if (events.joinable()) events.join();
   nuvio_engine_destroy(engine); engine = nullptr;
-  std::lock_guard<std::mutex> lock(mu); torrents.clear(); addRequests.clear();
+  std::lock_guard<std::mutex> lock(mu); torrents.clear(); addRequests.clear(); leaving.clear(); dropped.clear();
 }
 int open_impl(const char *magnet, const char *ih) {
   if (!engine) return -1;
@@ -133,11 +179,13 @@ int open_impl(const char *magnet, const char *ih) {
   std::string key = lower(ih);
   auto it = torrents.find(key);
   if (it != torrents.end() && it->second.error.empty()) return 0;   // added already (or being added)
-  nuvio_engine_torrent_request q; nuvio_engine_torrent_request_init(&q); q.magnet_uri = magnet; q.source_type = NUVIO_ENGINE_TORRENT_SOURCE_MAGNET;
-  std::uint64_t rid = 0;
-  nuvio_engine_status st = nuvio_engine_add_torrent(engine, &q, &rid);
-  if (st != NUVIO_ENGINE_STATUS_OK) { lastError = nuvio_engine_status_message(st); return -1; }
-  Torrent t; t.addRequest = rid; torrents[key] = t; addRequests[rid] = key;
+  Torrent t;
+  for (auto d = dropped.begin(); d != dropped.end(); ++d) if (d->second == key) { // closed a moment ago and still being added: the same one goes on
+    t.addRequest = d->first; addRequests[d->first] = key; dropped.erase(d); torrents[key] = t; return 0;
+  }
+  if (leaving.count(key)) { t.waiting = magnet; t.since = std::chrono::steady_clock::now(); }
+  else if (add(key, t, magnet)) return -1;
+  torrents[key] = t;
   return 0;
 }
 int files_impl(const char *ih, sbe_file *out, int max) {
@@ -187,7 +235,9 @@ void limits_impl(uint64_t down, uint64_t up) { if (engine) nuvio_engine_set_rate
 void remove_one_impl(const char *ih) {
   std::lock_guard<std::mutex> lock(mu);
   auto it = torrents.find(lower(ih)); if (it == torrents.end()) return;
-  if (engine && !it->second.engineId.empty()) { std::uint64_t rid = 0; nuvio_engine_remove_torrent(engine, it->second.engineId.c_str(), &rid); }
+  Torrent &t = it->second;
+  if (engine && !t.engineId.empty()) let_go(it->first, t.engineId);
+  else if (engine && t.waiting.empty() && t.error.empty()) dropped[t.addRequest] = it->first;
   addRequests.erase(it->second.addRequest); torrents.erase(it);
 }
 void remove_all_impl() {

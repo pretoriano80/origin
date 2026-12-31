@@ -28,6 +28,13 @@
 #define WANT_MAX 4096
 #define WORKERS_MAX 16
 #define WAIT_S 60 /* a part that has not come in this long: the read fails */
+#define READ_MS 30000 /* a server that sends nothing for this long: the connection is given up */
+#define NEXT_MS 8000 /* the same while another server is left to ask */
+#define QUIET_S 10 /* it is asked after the others for this long, twice as long each time, up to a minute */
+/* parts no server has (any more) while it plays: zeros in their place, a short glitch, up to one part in HOLES_IN (3 in
+   a short file) and never more than HOLES_RUN one after the other. With more it cannot be watched */
+#define HOLES_IN 100
+#define HOLES_RUN 8
 #define SAMPLES 8 /* parts asked for (STAT) across the file before it plays: a release with holes fails at once */
 /* a file's first bytes, kept beside the cache: what it is, and a RAR volume's headers */
 #define HEAD_KEEP 1024
@@ -108,7 +115,7 @@ enum { P_NONE = 0, P_LOADING, P_READY, P_BAD };
 typedef struct {
   unsigned char *d;
   int len, file;
-  unsigned char st, fails;
+  unsigned char st, fails, filled; /* filled: missing, and zeros were sent in its place */
   unsigned short pins;
   int pos; /* its place in the stream (Job.seq), -1 when the stream does not use it */
   unsigned long long used;
@@ -124,6 +131,8 @@ typedef struct Job {
   int good[MAX_SERVERS]; /* it took the sign-in once: a later refusal is about the number of connections */
   int why[MAX_SERVERS]; /* why it is paused (NNTP_*) */
   double pause[MAX_SERVERS], step[MAX_SERVERS]; /* no new connection before this time; the wait that led to it */
+  int quietN[MAX_SERVERS]; /* how many times in a row it sent nothing */
+  double quietTo[MAX_SERVERS]; /* until then it is asked after the others */
   PConn *idle[MAX_SERVERS];
   Nzb z;
   UFile *f;
@@ -135,7 +144,7 @@ typedef struct Job {
   int *seq, nseq; /* the stream's parts in the order it plays them (a release's files are listed in any order) */
   long long total, kept, budget;
   unsigned long long clock;
-  int ahead, workers, ready;
+  int ahead, workers, ready, holes; /* holes: how many parts are filled */
   int want[WANT_MAX], wantN;
   int cur[MAX_CURSORS]; /* where each player's request reads: a place in seq; -1 unused */
   char name[128];
@@ -165,13 +174,16 @@ static double now_s(void) {
   clock_gettime(CLOCK_MONOTONIC, &t);
   return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
 }
+static void conns_close(PConn *c) {
+  for (PConn *n; c; c = n) {
+    n = c->next;
+    nntp_close(c->c);
+    free(c);
+  }
+}
 static void job_free(Job *j) {
   for (int s = 0; s < MAX_SERVERS; s++)
-    for (PConn *c = j->idle[s], *n; c; c = n) {
-      n = c->next;
-      nntp_close(c->c);
-      free(c);
-    }
+    conns_close(j->idle[s]);
   for (int i = 0; i < j->np; i++)
     free(j->p[i].d);
   free(j->p);
@@ -218,7 +230,54 @@ static void job_kill(Job *j) { /* (gmu held) */
 }
 
 /* ---- connections: up to each server's count, kept open between parts ---- */
-static PConn *pool_get(Job *j, int s, int *err) {
+/* server s sent nothing for as long as it was waited for: the others go first for a while. Its other connections are
+   likely in the same state (a network that changed, a computer that slept): new ones are opened when it is asked again
+ */
+static void server_quiet(Job *j, int s) {
+  pthread_mutex_lock(&j->mu);
+  double now = now_s();
+  if (now >= j->quietTo[s] - 1) { /* (once for all that waited at the same time) */
+    int k = j->quietN[s] < 3 ? j->quietN[s] : 3;
+    double t = QUIET_S << k;
+    j->quietTo[s] = now + (t > 60 ? 60 : t);
+    j->quietN[s]++;
+  }
+  PConn *l = j->idle[s];
+  j->idle[s] = NULL;
+  for (PConn *c = l; c; c = c->next)
+    j->open[s]--;
+  pthread_cond_broadcast(&j->cv);
+  pthread_mutex_unlock(&j->mu);
+  conns_close(l);
+}
+static void server_answered(Job *j, int s) {
+  pthread_mutex_lock(&j->mu);
+  j->quietN[s] = 0;
+  j->quietTo[s] = 0;
+  pthread_mutex_unlock(&j->mu);
+}
+/* the servers in the order they are asked now: as set, the quiet ones after the others, those that refused the sign-in
+   last. How many can be asked. A quiet one whose time is over has its place again, for one part: the others do not wait
+   for it as well, until it answers */
+static int server_order(Job *j, int *ord) {
+  int n = 0, can = 0;
+  pthread_mutex_lock(&j->mu);
+  double now = now_s();
+  int group[MAX_SERVERS];
+  for (int s = 0; s < j->nsv; s++) {
+    group[s] = j->limit[s] <= 0 ? 2 : now < j->quietTo[s];
+    can += group[s] < 2;
+    if (!group[s] && j->quietN[s])
+      j->quietTo[s] = now + NEXT_MS / 1000;
+  }
+  for (int g = 0; g < 3; g++)
+    for (int s = 0; s < j->nsv; s++)
+      if (group[s] == g)
+        ord[n++] = s;
+  pthread_mutex_unlock(&j->mu);
+  return can;
+}
+static PConn *pool_get(Job *j, int s, int waitMs, int *err) {
   pthread_mutex_lock(&j->mu);
   for (;;) {
     if (j->dead) {
@@ -231,6 +290,7 @@ static PConn *pool_get(Job *j, int s, int *err) {
       j->idle[s] = c->next;
       if (now_s() - c->at < IDLE_S) {
         pthread_mutex_unlock(&j->mu);
+        nntp_wait(c->c, waitMs);
         return c;
       }
       j->open[s]--; /* (after a pause: closed, and a new one opened in its place) */
@@ -258,7 +318,7 @@ static PConn *pool_get(Job *j, int s, int *err) {
   j->open[s]++;
   pthread_mutex_unlock(&j->mu);
   char why[200], lb[200];
-  NntpConn *nc = nntp_open(&j->sv[s], err, why, sizeof why);
+  NntpConn *nc = nntp_open(&j->sv[s], waitMs, &j->dead, err, why, sizeof why);
   PConn *c = nc ? calloc(1, sizeof *c) : NULL;
   if (c) {
     c->c = nc;
@@ -292,6 +352,8 @@ static PConn *pool_get(Job *j, int s, int *err) {
   }
   pthread_cond_broadcast(&j->cv);
   pthread_mutex_unlock(&j->mu);
+  if (*err == NNTP_QUIET)
+    server_quiet(j, s);
   return NULL;
 }
 static void pool_put(Job *j, int s, PConn *c, int keep) {
@@ -317,12 +379,14 @@ static int fetch_part(Job *j, int g, unsigned char **out, int *outLen, YencInfo 
   const UFile *f = &j->f[j->p[g].file];
   const NzbSeg *sg = &j->z.files[f->nz].segs[g - f->base];
   int fail = 0, missing = 0, refused = 0; /* fail: a server that could not be reached, or did not answer properly */
+  int ord[MAX_SERVERS], can = server_order(j, ord);
   *asked = 0;
-  for (int s = 0; s < j->nsv; s++) {
+  for (int i = 0; i < j->nsv; i++) {
+    int s = ord[i], next = i + 1 < can; /* next: another one can be asked after it, so it gets less time */
     int last = NNTP_MISSING;
     for (int t = 0; t < TRIES; t++) {
       int err;
-      PConn *c = pool_get(j, s, &err);
+      PConn *c = pool_get(j, s, next ? NEXT_MS : READ_MS, &err);
       if (!c) {
         last = err;
         break;
@@ -332,6 +396,10 @@ static int fetch_part(Job *j, int g, unsigned char **out, int *outLen, YencInfo 
       size_t bl;
       int r = nntp_body(c->c, sg->msgid, &body, &bl);
       pool_put(j, s, c, r == NNTP_OK || r == NNTP_MISSING);
+      if (r == NNTP_OK || r == NNTP_MISSING)
+        server_answered(j, s);
+      else if (r == NNTP_QUIET)
+        server_quiet(j, s);
       if (r == NNTP_OK) {
         unsigned char *d = malloc(bl + 1);
         size_t dl = 0;
@@ -348,7 +416,7 @@ static int fetch_part(Job *j, int g, unsigned char **out, int *outLen, YencInfo 
         break;
       }
       last = r;
-      if (r == NNTP_MISSING || r == NNTP_AUTH || j->dead)
+      if (r == NNTP_MISSING || r == NNTP_AUTH || (r == NNTP_QUIET && next) || j->dead)
         break;
     }
     if (last == NNTP_MISSING)
@@ -421,11 +489,13 @@ static int make_room(Job *j, int urgent) {
   }
   return 1;
 }
+static long long part_len(const UFile *f, long long k) { /* (once the file's first part came) */
+  return k < f->n - 1 ? f->part : f->size - f->part * (f->n - 1);
+}
 static int expect_ok(const UFile *f, int k, const YencInfo *yi, int len) {
   if (!f->part)
     return 1; /* (the file's first part, or one read before it: nothing to check against yet) */
-  long long len0 = k < f->n - 1 ? f->part : f->size - f->part * (f->n - 1);
-  return len == len0 && (!yi->begin || yi->begin - 1 == (long long)k * f->part);
+  return len == part_len(f, k) && (!yi->begin || yi->begin - 1 == (long long)k * f->part);
 }
 static void wait_until(Job *j, double at) { /* (mu held) */
   double left;
@@ -617,15 +687,19 @@ static void want_first_parts(Job *j, const int *files, int n) {
 static int part_exists(Job *j, int g) {
   const UFile *f = &j->f[j->p[g].file];
   const char *id = j->z.files[f->nz].segs[g - f->base].msgid;
-  int fail = 0;
-  for (int s = 0; s < j->nsv; s++) {
-    int r = NNTP_NET;
+  int fail = 0, ord[MAX_SERVERS], can = server_order(j, ord);
+  for (int i = 0; i < j->nsv; i++) {
+    int s = ord[i], next = i + 1 < can, r = NNTP_NET;
     for (int t = 0; t < TRIES && r != NNTP_OK && r != NNTP_MISSING && !j->dead; t++) { /* (a connection may be stale) */
-      PConn *c = pool_get(j, s, &r);
+      PConn *c = pool_get(j, s, next ? NEXT_MS : READ_MS, &r);
       if (!c)
         break;
       r = nntp_stat(c->c, id);
       pool_put(j, s, c, r == NNTP_OK || r == NNTP_MISSING);
+      if (r == NNTP_QUIET)
+        server_quiet(j, s);
+      if (r == NNTP_QUIET && next)
+        break;
     }
     if (r == NNTP_OK)
       return r;
@@ -994,13 +1068,14 @@ static void *resolve_main(void *a) {
     int ok = 0, e = NNTP_NET, first = 0;
     for (int s = 0; s < j->nsv && !ok; s++) {
       int ce;
-      PConn *c = pool_get(j, s, &ce);
+      int waitMs = s + 1 < j->nsv ? NEXT_MS : READ_MS;
+      PConn *c = pool_get(j, s, waitMs, &ce);
       for (int t = 0; t < BUSY_TRIES && !c && ce == NNTP_BUSY && !j->dead; t++) {
         /* the account's connections are all in use: often the last stream's, which are being closed */
         pthread_mutex_lock(&j->mu);
         wait_until(j, j->pause[s]);
         pthread_mutex_unlock(&j->mu);
-        c = pool_get(j, s, &ce);
+        c = pool_get(j, s, waitMs, &ce);
       }
       if (c) {
         pool_put(j, s, c, 1);
@@ -1268,7 +1343,7 @@ void usenet_resolve(const char *url, const char *extra, UsenetCb cb, void *ud) {
     if (!jobs[i])
       slot = i;
   if (!err && slot < 0)
-    err = E_NET; /* (four streams still closing: not seen in practice) */
+    err = E_NET; /* (never: the streams before it gave their places back above) */
   if (err) {
     res.ready = 1;
     res.tok = tok;
@@ -1355,8 +1430,10 @@ void usenet_player_closed(void) {
   resolvingNow = 0;
   statusKey = "";
   for (int i = 0; i < 4; i++)
-    if (jobs[i] && !jobs[i]->dead)
+    if (jobs[i]) { /* (its place is free at once: its threads may still wait for an NZB, and end on their own) */
       job_kill(jobs[i]);
+      jobs[i] = NULL;
+    }
   pthread_mutex_unlock(&gmu);
 }
 
@@ -1396,6 +1473,34 @@ static void cursor_drop(Job *j, int ci) {
   j->cur[ci] = -1;
   pthread_cond_broadcast(&j->cv);
   pthread_mutex_unlock(&j->mu);
+}
+/* part g will not come: 1 when that is because no server has it and there are few such parts, so zeros go in its place
+ */
+static int hole_ok(Job *j, int g) {
+  pthread_mutex_lock(&j->mu);
+  Part *p = &j->p[g];
+  int most = j->nseq / HOLES_IN > 3 ? j->nseq / HOLES_IN : 3, run = 0;
+  int ok = !j->dead && p->st == P_BAD && !p->fails;
+  for (int at = p->pos; ok && at >= 0 && run <= HOLES_RUN && j->p[j->seq[at]].st == P_BAD; at--)
+    run++;
+  ok = ok && run <= HOLES_RUN && (p->filled || j->holes < most);
+  if (ok && !p->filled) {
+    p->filled = 1;
+    j->holes++;
+    fprintf(stderr, "[usenet] part %d of %d in the stream is missing: zeros in its place (%d so far, %d at most)\n",
+            p->pos + 1, j->nseq, j->holes, most);
+  }
+  pthread_mutex_unlock(&j->mu);
+  return ok;
+}
+static int send_zeros(int (*snd)(void *ctx, const void *p, size_t n), void *ctx, long long n) {
+  static const unsigned char z[16384];
+  for (long long k; n > 0; n -= k) {
+    k = n < (long long)sizeof z ? n : (long long)sizeof z;
+    if (!snd(ctx, z, (size_t)k))
+      return 0;
+  }
+  return 1;
 }
 void usenet_serve(const char *req, int (*snd)(void *ctx, const void *p, size_t n), void *ctx) {
   char method[8] = "", path[256] = "";
@@ -1475,18 +1580,20 @@ void usenet_serve(const char *req, int (*snd)(void *ctx, const void *p, size_t n
     const UFile *f = &j->f[pc->file];
     long long off = pc->off + (pos - pc->at), kk = off / f->part, within = off - kk * f->part;
     int g = f->base + (int)kk;
-    if (kk >= f->n || !get_part(j, g, ci)) {
+    int got = kk < f->n && get_part(j, g, ci);
+    if (!got && (kk >= f->n || !hole_ok(j, g))) {
       fprintf(stderr, "[usenet] part %lld of %d did not come: the stream stops at %lld of %lld\n", kk + 1, f->n, pos,
               total);
       break;
     }
-    long long n = j->p[g].len - within, left = pc->at + pc->len - pos;
+    long long n = (got ? j->p[g].len : part_len(f, kk)) - within, left = pc->at + pc->len - pos;
     if (n > left)
       n = left;
     if (n > b - pos + 1)
       n = b - pos + 1;
-    int sent = n > 0 && snd(ctx, j->p[g].d + within, (size_t)n);
-    unpin(j, g);
+    int sent = n > 0 && (got ? snd(ctx, j->p[g].d + within, (size_t)n) : send_zeros(snd, ctx, n));
+    if (got)
+      unpin(j, g);
     if (!sent)
       break;
     pos += n;

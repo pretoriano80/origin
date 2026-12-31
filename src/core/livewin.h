@@ -71,6 +71,28 @@ static inline void livewin_tick(LiveWin *w, double lo, double hi, double t, int 
     w->held = w->behind = 0;
   }
 }
+/* Something of another type than a channel (a match of a sports addon, "events"): a broadcast or a recording? What is
+   left of a recording runs out second by second while it plays; of a broadcast it stays about the same, give or take a
+   segment. 1: a broadcast, -1: a recording, 0: not known yet. still: no time counts now (paused, loading); moved: it
+   was moved in, or plays at another speed, so the look begins again */
+#define AIR_LOOK 30.0
+typedef struct {
+  double left, play;
+} AirWatch;
+static inline int livewin_air(AirWatch *w, double hi, double t, int still, int moved, double dt) {
+  if (moved || !(hi > 0)) {
+    w->play = 0;
+    return 0;
+  }
+  if (still)
+    return 0;
+  if (!(w->play > 0))
+    w->left = hi - t;
+  w->play += dt;
+  if (w->play < AIR_LOOK)
+    return 0;
+  return w->left - (hi - t) < 14 ? 1 : -1; /* (half speed takes 15 off a recording) */
+}
 /* where live is in the window */
 static inline double livewin_edge(const LiveWin *w) {
   double e = w->hi - (w->gap > 1 ? w->gap : 1);

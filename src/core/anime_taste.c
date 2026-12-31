@@ -1,7 +1,7 @@
 #include "core/anime_taste.h"
-#include "core/isotime.h"
 #include "core/anilist.h"
 #include "core/anime_map.h"
+#include "core/isodate.h"
 #include "core/json.h"
 #include <math.h>
 #include <stdint.h>
@@ -152,7 +152,7 @@ void anime_taste_begin(void) {
     const cJSON *st = js_obj(it, "state");
     double to = js_num(st, "timeOffset", 0), d = js_num(st, "duration", 0);
     int done = js_num(st, "timesWatched", 0) > 0 || js_bool(st, "flaggedWatched", 0);
-    double at = iso_time_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"));
+    double at = sb_iso_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"));
     double days = at > 0 ? (now - at) / 86400000.0 : 90;
     float rec = (float)exp(-days / 60.0);
     if (rec < 0.12f)

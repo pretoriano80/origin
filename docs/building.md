@@ -85,7 +85,7 @@ The IPK takes the engine from `ENGINE`, then from `build/webos`, then from `orig
 
 ## Seek previews
 
-Android, webOS and Windows packaging builds the separate libseekpreview library with the target compiler.
+Android, webOS, Windows, macOS, iOS and tvOS packaging builds the separate libseekpreview library with the target compiler.
 The sound converter and seek decoder share FFmpeg 7.1.1 and its verified archive in
 `$ORIGIN_BUILD/src`. A failed download or checksum tries the MacPorts mirror, which can be
 overridden with `FFMPEG_MIRROR` (the directory containing the archive). Builds use separate
@@ -97,10 +97,11 @@ assembler. On x86 and for Windows, install NASM or YASM for the external assembl
 slower).
 The app supplies the input through its own HTTP range reader.
 
-A film stays open between previews: its container and index are read once (`sp_open_v2`, ahead of the first seek when the
-setting is on), and each picture then reads its own key frame. The app asks the library how much memory a picture of the film
-takes (`sp_need_v2`) and shows none when that would leave the device less than 50 MB. Measured on a Mac, the most one picture
-took:
+A film stays open between previews: its container and index are read once (`sp_open_v2`, ahead of the first seek when
+the setting is on), and each picture then reads its own key frame. The index of a two-hour MP4 film is 4 to 8 MB and
+takes 18 to 30 MB of memory; at most 16 MB of it are read, and reading stops when less than 50 MB would be left. The app
+asks the library how much memory a picture of the film takes (`sp_need_v2`) and shows none when that would leave the
+device less than 50 MB. Measured on a Mac, the most one picture took:
 
 | Film | Memory |
 | --- | --- |

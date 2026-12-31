@@ -6,6 +6,7 @@
 #include "screens/player.h"
 #include "screens/detail.h"
 #include "screens/faces.h"
+#include "screens/profiles.h"
 #include "screens/similar.h"
 #include "core/form.h"
 #include "platform/plat.h"
@@ -33,6 +34,16 @@ typedef struct {
   const cJSON **eps;
   int neps;
 } Season;
+/* a story opened out. The text module wraps 12 lines at most, so it is drawn in pieces of that many, one under the
+   other; where each starts is kept while the text, the width and the letters' size stay the same */
+#define STORY_PIECES 16
+typedef struct {
+  unsigned key;
+  float w, lh;
+  int n, lines;
+  int nl[STORY_PIECES];
+  size_t from[STORY_PIECES + 1];
+} Story;
 static struct {
   DetailParams p;
   cJSON *meta;
@@ -47,7 +58,12 @@ static struct {
   const cJSON *const *vids;
   int nvids;
   Scroller page, seasons;
+  float placeW, placePart; /* the window's width when last drawn, and how much of the episode under the bar is gone */
+  int placeEp; /* that episode, -1: the page is not down to them */
   int descOpen, locDone, failed;
+  char epOpen[128]; /* the episode whose whole story is shown */
+  int epTurn; /* the episode whose story is to open or close, counted from 1 */
+  Story story, epStory;
   int seasonDownload, unwatchedOnly, downloadQuality;
   TmdbWait tw;
   Scroller castRow, related;
@@ -256,7 +272,7 @@ static void ep_label(const cJSON *v, char *out, size_t cap) {
   }
   int s = (int)js_num(v, "season", 0), e = (int)js_num(v, "episode", js_num(v, "number", 0));
   const char *n = js_str(v, "name", js_str(v, "title", ""));
-  snprintf(out, cap, "S%d · E%d%s%s", s, e, *n ? "  ·  " : "", n);
+  snprintf(out, cap, "%s%s%s", Tep(s, e, " · "), *n ? "  ·  " : "", n);
 }
 static const cJSON *video_of(const char *vid) {
   const cJSON *v;
@@ -323,12 +339,18 @@ static void queue_season_act(int a, int b) {
 static const cJSON *resume_state(void) { /* a live channel has nothing to resume */
   return is_tv() ? NULL : js_obj(lib_get(ID()), "state");
 }
+static const Download *ready(const char *vid) { /* its file is here */
+  return kids_active() ? NULL : downloads_ready(ID(), vid);
+}
 static void play_vid(const char *vid) {
   const cJSON *v = is_series() ? video_of(vid) : NULL;
   if (v && unreleased(v)) {
     toast(T("This episode has not aired yet"), 2200, NULL);
     return;
   }
+  const Download *file = ready(vid); /* (another source: Streams, or a long press on the episode) */
+  if (file && player_play_download(file->key))
+    return;
   const cJSON *st = resume_state();
   Stream r;
   if (st && js_num(st, "timeOffset", 0) > 60000 && (!is_series() || !strcmp(js_str(st, "video_id", ""), vid)) &&
@@ -477,6 +499,79 @@ static void season_act(int i, int b) {
     D.si = i;
   }
 }
+/* its height */
+static float story_fit(Story *t, const char *s, float w, int px, float lh) {
+  unsigned key = 2166136261u;
+  for (const char *p = s; *p; p++)
+    key = (key ^ (unsigned char)*p) * 16777619u;
+  float own = text_line_height(px); /* (a larger Text size: its lines are further apart) */
+  if (own > lh)
+    lh = own;
+  if (t->n && t->key == key && t->w == w && t->lh == lh)
+    return t->lines * t->lh;
+  memset(t, 0, sizeof *t);
+  t->key = key;
+  t->w = w;
+  t->lh = lh;
+  while (t->n < STORY_PIECES && s[t->from[t->n]]) {
+    size_t next = 0;
+    int nl = text_wrap_page(s + t->from[t->n], w, 12, px, 400, 0, &next);
+    if (nl <= 0 || !next)
+      break;
+    t->nl[t->n] = nl;
+    t->lines += nl;
+    t->from[t->n + 1] = t->from[t->n] + next;
+    t->n++;
+  }
+  return t->lines * t->lh;
+}
+static void story_draw(const Story *t, const char *s, float x, float y, int px, uint32_t color, float bottom) {
+  static char piece[TEXT_PAGE_WINDOW + 1];
+  for (int i = 0; i < t->n; y += t->nl[i++] * t->lh) {
+    size_t len = t->from[i + 1] - t->from[i];
+    if (y >= bottom || y + t->nl[i] * t->lh <= 0 || len >= sizeof piece)
+      continue;
+    memcpy(piece, s + t->from[i], len);
+    while (len && (piece[len - 1] == ' ' || piece[len - 1] == '\n'))
+      len--; /* (a break at its end is no line of it) */
+    piece[len] = 0;
+    text_draw_wrapped(piece + strspn(piece, " \n"), x, y, t->w, 12, px, 400, color, 0, ALIGN_LEFT, t->lh);
+  }
+}
+static void ep_story(int s, int e) {
+  if (s >= D.ns || e >= D.s[s].neps)
+    return;
+  D.epTurn = e + 1;
+}
+static const char *ep_words(const cJSON *v) {
+  return js_str(v, "overview", js_str(v, "description", ""));
+}
+/* the room an episode's line takes, th its picture's height */
+static float ep_row_h(const cJSON *v, float th) {
+  const char *ov = ep_words(v);
+  if (!*ov)
+    return th + 18;
+  float full = strcmp(D.epOpen, js_str(v, "id", "")) ? 0 : story_fit(&D.epStory, ov, CW - 22, PH_TX_SMALL + 1, 18);
+  return th + 24 + (full > 36 ? full : 36);
+}
+/* a story opens or closes: its episode stays where it is on the screen, or comes back into view when its line begins
+   above it; the stories opened out over it do not push it away. y: the first line; returns where that is now */
+static float ep_turn(const Season *s, float y, float th, float above) {
+  int k = D.epTurn - 1;
+  D.epTurn = 0;
+  if (k >= s->neps)
+    return y;
+  float was = y, now = y;
+  for (int e = 0; e < k; e++)
+    was += ep_row_h(s->eps[e], th);
+  const char *id = js_str(s->eps[k], "id", "");
+  snprintf(D.epOpen, sizeof D.epOpen, "%s", strcmp(D.epOpen, id) ? id : "");
+  for (int e = 0; e < k; e++)
+    now += ep_row_h(s->eps[e], th);
+  float d = now - (was < above ? above : was);
+  scroller_set(&D.page, D.page.off + d);
+  return y - d;
+}
 static void ep_tap(int s, int e) {
   if (s < D.ns && e < D.s[s].neps)
     play_vid(js_str(D.s[s].eps[e], "id", ""));
@@ -507,11 +602,14 @@ static void enter(const void *pp) {
   scroller_set(&D.castRow, 0);
   scroller_set(&D.related, 0);
   D.descOpen = 0;
+  D.epOpen[0] = 0;
+  D.epTurn = 0;
   D.failed = 0;
   D.locDone = 0;
   memset(&D.tw, 0, sizeof D.tw);
   D.seasonDownload = D.unwatchedOnly = D.downloadQuality = 0;
   scroller_set(&D.page, 0);
+  D.placeW = 0;
   scroller_set(&D.seasons, 0);
   sb_meta(D.p.it.type, ID(), on_meta, (void *)(uintptr_t)D.gen);
   if (D.p.openStreams) {
@@ -589,7 +687,11 @@ static float facts_draw(float y) {
       snprintf(yr, sizeof yr, "%d", (int)js_num(D.meta, "year", 0));
     else
       snprintf(yr, sizeof yr, "%s", js_str(D.meta, "year", ""));
-    snprintf(rt, sizeof rt, "%s", js_str(D.meta, "runtime", ""));
+    int mn = sb_runtime_min(js_str(D.meta, "runtime", ""));
+    if (mn > 0)
+      sb_fmt_runtime(mn, rt, sizeof rt);
+    else
+      snprintf(rt, sizeof rt, "%s", js_str(D.meta, "runtime", ""));
     const cJSON *r = cJSON_GetObjectItemCaseSensitive(D.meta, "imdbRating");
     if (cJSON_IsNumber(r))
       snprintf(ir, sizeof ir, "%.1f", r->valuedouble);
@@ -617,22 +719,28 @@ static float facts_draw(float y) {
       x = CL;
       y += 30;
     }
-    imdb_chip(ir, x, y);
+    x += imdb_chip(ir, x, y) + 8;
   }
-  return y + (*yr || *rt || *ir ? 32 : 0);
+  int here = !is_series() && ready(film_vid());
+  if (here) {
+    float w = 24 + text_width(T("Downloaded"), PH_TX_SMALL, 700, 0) + 16;
+    if (x + w > x1 && x > CL) {
+      x = CL;
+      y += 30;
+    }
+    gfx_rrect(x, y, w, 24, 6, WHITE_A(28));
+    icon_draw("ph_download", x + 7, y + 4, 16, PH_TXT);
+    text_draw(T("Downloaded"), x + 28, y + 12 - text_line_height(PH_TX_SMALL) / 2.0f, PH_TX_SMALL, 700, PH_TXT, 0, 0,
+              ALIGN_LEFT);
+  }
+  return y + (*yr || *rt || *ir || here ? 32 : 0);
 }
 /* a labelled action: its icon above its name, the whole tile 56 dp high */
 static void action_tile(const char *icon, const char *label, float x, float y, float w, int on, HitFn act) {
   int pr = touch_pressed(NULL, act, 0, 0);
   gfx_rrect(x, y, w, 56, 12, on ? WHITE_A(46) : pr ? WHITE_A(60) : WHITE_A(26));
   icon_draw(icon, x + w / 2 - 11, y + 8, 22, pr ? WHITE_A(150) : PH_TXT);
-  /* the name keeps its size when it fits; when it does not (four tiles on a narrow phone, "Up to date" in a long
-     language) it shrinks, down to 9 dp, before it is cut with an ellipsis */
-  int px = PH_TX_SMALL - 1;
-  while (px > 9 && text_width(label, px, 600, 0) > w - 8)
-    px--;
-  text_draw(label, x + w / 2, y + 36 + (PH_TX_SMALL - 1 - px) / 2, px, 600, pr ? WHITE_A(150) : PH_TXT2, 0, w - 8,
-            ALIGN_CENTER);
+  phone_icon_name(label, x + w / 2, y + 36, w - 4, PH_TX_SMALL - 1, 600, pr ? WHITE_A(150) : PH_TXT2);
   hit_act(x, y, w, 56, act, 0, 0);
 }
 static float episodes_draw(float y, float bottom) {
@@ -675,7 +783,8 @@ static float episodes_draw(float y, float bottom) {
     y += 34;
   }
   Season *s = &D.s[D.si];
-  if (downloads_enabled() && s->neps && strcmp(D.p.it.type, "channel")) {
+  if (downloads_enabled() && s->neps && strcmp(D.p.it.type, "channel") &&
+      downloads_ready_season(ID(), s->n) < s->neps) {
     float w = CW;
     float actionWidth = phone_is_tablet() && w > 320 ? 320 : w;
     phone_button(T(D.seasonDownload ? "Cancel season download" : "Download season"), NULL, CL, y, actionWidth, 44, 0,
@@ -696,10 +805,30 @@ static float episodes_draw(float y, float bottom) {
       y += (2 / columns) * 50 + 54;
     }
   }
-  float tw = SB_W >= 600 ? 200 : 136, th = tw * 9 / 16, rowH = th + 16 + 44;
+  float tw = SB_W >= 600 ? 200 : 136, th = tw * 9 / 16;
   const char *cur = js_str(js_obj(lib_get(ID()), "state"), "video_id", "");
+  /* the window has another width (a tablet turned): the episodes have another height, and the one under the bar stays
+     there. Not on the player's canvas, as in scroller_limits */
+  float line = phone_top_inset() + PH_TOPBAR, turnTo = -1;
+  int real = gfx_touch_dp() > 0, turned = real && D.placeW > 0 && fabsf(D.placeW - SB_W) > 0.5f, was = D.placeEp;
+  if (real) {
+    D.placeW = SB_W;
+    if (!turned)
+      D.placeEp = -1;
+  }
+  if (D.epTurn)
+    y = ep_turn(s, y, th, phone_top_inset() + PH_TOPBAR + 8);
   for (int e = 0; e < s->neps; e++) {
     const cJSON *v = s->eps[e];
+    const char *ov = ep_words(v);
+    int open = *ov && !strcmp(D.epOpen, js_str(v, "id", ""));
+    float rowH = ep_row_h(v, th), ovH = rowH - th - 24;
+    if (turned && e == was)
+      turnTo = y + D.page.off + D.placePart * rowH - line;
+    else if (real && !turned && D.placeEp < 0 && y <= line && y + rowH > line) {
+      D.placeEp = e;
+      D.placePart = (line - y) / rowH;
+    }
     if (y + rowH > 0 && y < bottom) {
       int pr = touch_pressed(NULL, ep_tap, D.si, e);
       if (pr)
@@ -731,24 +860,35 @@ static float episodes_draw(float y, float bottom) {
         gfx_circle(CL + tw - 12, y + 12, 9, BLACK_A(170));
         icon_draw("check", CL + tw - 19, y + 5, 14, WHITE_A(240));
       }
+      if (ready(js_str(v, "id", ""))) {
+        gfx_circle(CL + 12, y + 12, 9, BLACK_A(170));
+        icon_draw("ph_download", CL + 5, y + 5, 14, WHITE_A(240));
+      }
       char t[300];
       int num = (int)js_num(v, "episode", js_num(v, "number", e + 1));
       snprintf(t, sizeof t, "%d. %s", num, js_str(v, "name", js_str(v, "title", "")));
       float tx = CL + tw + 12, tww = CL + CW - tx;
       text_draw_wrapped(t, tx, y + 2, tww, 2, PH_TX_BODY, 700, PH_TXT, 0, ALIGN_LEFT, 19);
-      char rel[32] = "";
-      const char *r = js_str(v, "released", js_str(v, "firstAired", ""));
-      if (strlen(r) >= 10)
-        snprintf(rel, sizeof rel, "%.10s", r);
+      char rel[64];
+      sb_fmt_date(js_str(v, "released", js_str(v, "firstAired", "")), rel, sizeof rel);
       if (rel[0])
         text_draw(rel, tx, y + 44, PH_TX_SMALL, 500, PH_TXT2, 0, tww, ALIGN_LEFT);
-      const char *ov = js_str(v, "overview", js_str(v, "description", ""));
-      if (*ov)
-        text_draw_wrapped(ov, CL, y + th + 8, CW, 2, PH_TX_SMALL + 1, 400, PH_TXT2, 0, ALIGN_LEFT, 18);
+      /* a story of more than two lines: a tap on it shows the rest, and hides it again */
+      int cut = *ov && (open || text_wrap_count(ov, CW, 3, PH_TX_SMALL + 1, 400, 0) > 2);
+      if (open)
+        story_draw(&D.epStory, ov, CL, y + th + 8, PH_TX_SMALL + 1, PH_TXT2, bottom);
+      else if (*ov)
+        text_draw_wrapped(ov, CL, y + th + 8, CW - (cut ? 22 : 0), 2, PH_TX_SMALL + 1, 400, PH_TXT2, 0, ALIGN_LEFT, 18);
       hit_add_hold(CL - 6, y - 6, CW + 12, rowH - 4, NULL, ep_tap, ep_hold, D.si, e);
+      if (cut) {
+        icon_draw(open ? "k_up" : "k_down", CL + CW - 16, y + th + 8 + ovH - 17, 16, PH_TXT2);
+        hit_add_hold(CL - 6, y + th + 2, CW + 12, rowH - th - 12, NULL, ep_story, ep_hold, D.si, e);
+      }
     }
-    y += *js_str(v, "overview", js_str(v, "description", "")) ? rowH : th + 18;
+    y += rowH;
   }
+  if (turnTo >= 0)
+    scroller_set(&D.page, turnTo);
   return y;
 }
 /* a channel has no backdrop: its tile, as the rows draw it (logo on the plate, the name in the band) */
@@ -820,7 +960,7 @@ static float title_actions(float y) {
   int inlib = lib_has(ID());
   action_tile(inlib ? "check" : "plus", T("My List"), CL, y, tw4, inlib, mylist_act);
   action_tile("trailer", T("Trailer"), CL + (tw4 + 8), y, tw4, 0, trailer_act);
-  action_tile(seen ? "eye" : "eyeOff", T(upToDate ? "Up to date" : "Watched"), CL + 2 * (tw4 + 8), y, tw4, seen,
+  action_tile(seen ? "eye" : "eyeOff", upToDate ? T("Up to date") : Tn("Watched", 1), CL + 2 * (tw4 + 8), y, tw4, seen,
               watched_act);
   action_tile("p_src", T("Streams"), CL + 3 * (tw4 + 8), y, tw4, 0, list_streams_act);
   return y + 56 + 18;
@@ -911,8 +1051,8 @@ static void draw_page(void) {
         st && js_num(st, "timeOffset", 0) > 60000 && (!is_series() || !strcmp(js_str(st, "video_id", ""), vid));
     if (is_series() && has) {
       const cJSON *v = video_of(vid);
-      snprintf(pl, sizeof pl, "%s S%d:E%d", T(resume ? "Resume" : "Play"), (int)js_num(v, "season", 0),
-               (int)js_num(v, "episode", js_num(v, "number", 0)));
+      snprintf(pl, sizeof pl, "%s %s", T(resume ? "Resume" : "Play"),
+               Tep((int)js_num(v, "season", 0), (int)js_num(v, "episode", js_num(v, "number", 0)), ":"));
     } else
       snprintf(pl, sizeof pl, "%s", T(resume ? "Resume" : "Play"));
     gfx_opacity_push(has || !D.meta ? 1 : 0.4f);
@@ -935,11 +1075,15 @@ static void draw_page(void) {
       ph_text(CL, y, CW, 3, PH_TX_BODY, 21, ALIGN_LEFT);
       y += 80;
     } else if (*desc) {
-      int all = text_wrap_count(desc, CW, 20, PH_TX_BODY, 400, 0), lines = D.descOpen ? 20 : 3,
-          n = text_wrap_count(desc, CW, lines, PH_TX_BODY, 400, 0);
-      text_draw_wrapped(desc, CL, y, CW, lines, PH_TX_BODY, 400, RGBA(0xf2, 0xf1, 0xf6, 215), 0, ALIGN_LEFT, 21);
-      hit_act(CL, y, CW, n * 21, more_act, 0, 0);
-      y += n * 21;
+      int all = text_wrap_count(desc, CW, 4, PH_TX_BODY, 400, 0);
+      uint32_t col = RGBA(0xf2, 0xf1, 0xf6, 215);
+      float h = D.descOpen ? story_fit(&D.story, desc, CW, PH_TX_BODY, 21) : (all > 3 ? 3 : all) * 21;
+      if (D.descOpen)
+        story_draw(&D.story, desc, CL, y, PH_TX_BODY, col, bottom);
+      else
+        text_draw_wrapped(desc, CL, y, CW, 3, PH_TX_BODY, 400, col, 0, ALIGN_LEFT, 21);
+      hit_act(CL, y, CW, h, more_act, 0, 0);
+      y += h;
       if (all > 3) { /* the way to the rest, and back */
         const char *ml = T(D.descOpen ? "Show less" : "Show more");
         text_draw(ml, CL, y + 14 - text_line_height(PH_TX_BODY) / 2.0f, PH_TX_BODY, 700, ACC | 0xff000000u, 0, CW,

@@ -8,6 +8,7 @@
 #include "core/tmdb.h"
 #include "core/trailerloc.h"
 #include "core/trailer_youtube.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -47,7 +48,7 @@ typedef struct {
 } Memo;
 static Memo imdbCache[MEMO_N], imdbFail[MEMO_N], ytCache[MEMO_N], ytFail[MEMO_N], ytCap[MEMO_N], cineYt[MEMO_N],
     trCache[MEMO_N],
-    locCache[MEMO_N]; /* locCache: "tt…|es" -> {key, name} of TMDB's trailer in that language, or null */
+    locCache[MEMO_N]; /* locCache: "tt…|es" -> [{key, name}] TMDB's trailers in that language, best first */
 static cJSON *memo_get(Memo *m, const char *key, double maxAge) {
   double t = now_s();
   for (int i = 0; i < MEMO_N; i++)
@@ -176,15 +177,18 @@ typedef struct Job {
   int got;
   cJSON *imdbList, *caps; /* IMDb and the captioned YouTube cuts, asked side by side */
   int imdbTry;
+  int imdbLost; /* its request failed */
   double imdbRetryAt;
   int capsLeft, capsFired;
   double capsCapAt;
-  int cineTi;
+  int cineTi, cineLost; /* cineLost: one of its requests failed */
   char loc[3], locRegion[3]; /* the language TMDB is asked for a trailer in ("" = none: IMDb as ever) */
-  char locName[64], own[20]; /* own: the YouTube id of the one the title's metadata marks in that language */
+  TrailerLoc locs[TRAILERLOC_MAX]; /* the trailers in that language, best first, tried in turn */
+  int nlocs, locAt, own; /* own: they are the ones the title's metadata marks, and not TMDB's */
   int locPhase, locOnly; /* 1 while TMDB / the video is being asked; 0 once answered or given up; locOnly: no IMDb */
-  double locCapAt;
+  double locCapAt, locEnd; /* the one being tried, and all of them */
   unsigned locReq; /* the TMDB request in flight for it */
+  cJSON *spare; /* an answer in another language than the viewer's, for when nothing else is found */
   struct Job *next;
 } Job;
 static Job *jobs;
@@ -200,6 +204,7 @@ static void job_unref(Job *j) {
   cJSON_Delete(j->imdbList);
   cJSON_Delete(j->caps);
   cJSON_Delete(j->out);
+  cJSON_Delete(j->spare);
   free(j);
 }
 static void deliver(Job *j) {
@@ -256,6 +261,11 @@ static void send(Job *j, cJSON *o) {
     cJSON_Delete(o);
     return;
   }
+  if (j->spare && !*js_str(o, "url", "")) {
+    cJSON_Delete(o);
+    o = j->spare;
+    j->spare = NULL;
+  }
   j->sent = 1;
   if (*js_str(o, "url", ""))
     memo_put(trCache, j->key, cJSON_Duplicate(o, 1)); /* pressing Trailer again is instant */
@@ -264,6 +274,49 @@ static void send(Job *j, cJSON *o) {
   j->out = o;
   j->deliver = 1;
   j->refs++; /* delivered on the next tick: never inside trailer_find */
+}
+
+static int has_url(const cJSON *v, char u[][2048], int n) {
+  static const char *const K[] = { "url", "hls", "master", "full", "hi", "lo" };
+  for (int k = 0; k < 6; k++)
+    for (int i = 0; i < n; i++)
+      if (u[i][0] && !strcmp(js_str(v, K[k], ""), u[i]))
+        return 1;
+  return 0;
+}
+int trailer_refused(const char *url) {
+  char u[4][2048] = { { 0 } };
+  int more = 0;
+  cpy(u[0], sizeof u[0], url);
+  for (int i = 0; i < MEMO_N; i++) /* the kept answer, and the video's other addresses */
+    if (trCache[i].v && has_url(trCache[i].v, u, 1)) {
+      cpy(u[1], sizeof u[1], js_str(trCache[i].v, "url", ""));
+      cpy(u[2], sizeof u[2], js_str(trCache[i].v, "hls", ""));
+      cpy(u[3], sizeof u[3], js_str(trCache[i].v, "master", ""));
+      cJSON_Delete(trCache[i].v);
+      trCache[i].v = NULL;
+    }
+  for (int i = 0; i < MEMO_N; i++)
+    if (ytCache[i].v && has_url(ytCache[i].v, u, 4)) { /* (for a few minutes, as one that gives no address) */
+      memo_put(ytFail, ytCache[i].key, cJSON_CreateTrue());
+      cJSON_Delete(ytCache[i].v);
+      ytCache[i].v = NULL;
+      more = 1; /* (IMDb's, or that there is none is said) */
+    }
+  for (int i = 0; i < MEMO_N; i++) {
+    cJSON *l = imdbCache[i].v;
+    for (int k = cJSON_GetArraySize(l) - 1; k >= 0; k--)
+      if (has_url(cJSON_GetArrayItem(l, k), u, 4)) {
+        cJSON_DeleteItemFromArray(l, k);
+        more |= cJSON_GetArraySize(l) > 0;
+      }
+    if (l && !cJSON_GetArraySize(l)) { /* none left there: YouTube's, for the next ten minutes */
+      memo_put(imdbFail, imdbCache[i].key, cJSON_CreateTrue());
+      cJSON_Delete(l);
+      imdbCache[i].v = NULL;
+    }
+  }
+  return more;
 }
 
 /* ---- the best variant of an HLS master ----------------------------------------------------------- */
@@ -703,6 +756,8 @@ static void on_imdb(int st, const unsigned char *body, size_t len, void *ud) {
     memo_del(imdbFail, j->imdb);
   } else if (js_obj(js_obj(r, "data"), "title"))
     memo_put(imdbFail, j->imdb, cJSON_CreateTrue()); /* a real "no videos", not a failed request */
+  else if (!js_obj(r, "data"))
+    j->imdbLost = 1; /* (no answer, or an error page) */
   SB_DEBUG_LOG("[trailer] imdb %s -> %d video(s)%s%s\n", j->imdb, n, n ? " best=" : "",
           n ? js_str(cJSON_GetArrayItem(list, 0), "name", "") : "");
   cJSON_Delete(r);
@@ -846,7 +901,7 @@ static void on_yt_url(Job *j, const char *vid, const char *url, const char *err)
     return;
   }
   if (!*url) {
-    reply(j, err_obj(*err ? err : "unavailable"));
+    reply(j, err_obj(j->imdbLost ? "failed" : *err ? err : "unavailable"));
     return;
   }
   reply_youtube(j, vid, url, "Trailer");
@@ -879,7 +934,8 @@ static void decide(Job *j) {
     return;
   }
   if (!j->nyt) {
-    reply(j, err_obj("unavailable"));
+    reply(j,
+          err_obj(j->imdbLost || j->cineLost ? "failed" : "unavailable")); /* (nobody answered: not the same as none) */
     return;
   }
   j->ytAt = 0;
@@ -925,6 +981,7 @@ static void on_cine(int st, const unsigned char *body, size_t len, void *ud) {
   j->nyt = 0;
   add_ids(j, js_arr(m, "trailers"));
   add_ids(j, js_arr(m, "trailerStreams"));
+  j->cineLost |= st != 404 && (st != 200 || !r);
   cJSON_Delete(r);
   if (j->nyt) {
     cJSON *ids = cJSON_CreateArray();
@@ -939,6 +996,8 @@ static void on_cine(int st, const unsigned char *body, size_t len, void *ud) {
 static void cine_next(Job *j) {
   static const char *types[] = { "movie", "series" };
   if (j->cineTi >= 2) {
+    if (!j->cineLost)
+      memo_put(cineYt, j->imdb, cJSON_CreateArray()); /* (an answer, even "none"; a failed request is not kept) */
     with_yt(j);
     return;
   }
@@ -953,6 +1012,8 @@ static void cinemeta_yt(Job *j) {
     return;
   }
   const cJSON *c = memo_get(cineYt, j->imdb, 1e12), *s;
+  if (c && !cJSON_GetArraySize(c))
+    c = memo_get(cineYt, j->imdb, 24 * 3600); /* (none: asked again after a day) */
   if (c) {
     j->nyt = 0;
     cJSON_ArrayForEach(s, c)
@@ -969,6 +1030,9 @@ static void cinemeta_yt(Job *j) {
    fallback), else IMDb's as ever. Never a reason to wait: no key, no network, no such
    video, an unresolved one or more than 6 s all end in the usual lookup. The answer for a title is kept a day.
    ---------------- */
+#define LOC_WAIT 6.0
+#define LOC_NEXT_WAIT 4.0 /* the least each trailer after the first gets, */
+#define LOC_END 12.0 /* and all of them together: the usual lookup still has its time then */
 #define LOC_PREVIEW_WAIT 2.5 /* a Home preview waits this long for the localized trailer, then IMDb's plays */
 int trailer_lang(char two[3], char region[3]) {
   return trailerloc_code(store_get("trailerLang", "auto"), audiolang_auto(), store_get("defaultAudioTrack", "eng"),
@@ -1020,8 +1084,11 @@ static void on_loc_url(Job *j, const char *vid, const char *url, const char *err
   if (!j->locPhase)
     return; /* given up meanwhile: the usual lookup is running */
   if (!*url) {
-    if (j->own[0]) { /* the addon's does not play: TMDB may know another */
-      j->own[0] = 0;
+    if (++j->locAt < j->nlocs && !j->cancelled) { /* taken down, or closed to this country: the next one */
+      if (!j->locOnly)
+        j->locCapAt = fmin(fmax(j->locCapAt, now_s() + LOC_NEXT_WAIT), j->locEnd);
+      yt_resolve(j, j->locs[j->locAt].key, on_loc_url);
+    } else if (j->own) { /* the addon's do not play: TMDB may know another */
       loc_tmdb(j);
     } else
       loc_giveup(j);
@@ -1029,10 +1096,18 @@ static void on_loc_url(Job *j, const char *vid, const char *url, const char *err
   }
   j->locPhase = 0;
   fprintf(stderr, "[trailer] %s -> a trailer in %s\n", j->imdb, j->loc);
-  reply_youtube(j, vid, url, j->locName[0] ? j->locName : "Trailer");
+  const char *name = j->locs[j->locAt].name;
+  reply_youtube(j, vid, url, *name ? name : "Trailer");
 }
 static void loc_key(const Job *j, char *out, size_t cap) {
   snprintf(out, cap, "%s|%s%s%s", j->imdb, j->loc, j->locRegion[0] ? "-" : "", j->locRegion);
+}
+static void loc_try(Job *j) { /* those in locs, from the first */
+  j->locAt = 0;
+  if (j->nlocs)
+    yt_resolve(j, j->locs[0].key, on_loc_url);
+  else
+    loc_giveup(j);
 }
 static void on_loc_videos(int st, const unsigned char *body, size_t len, void *ud) {
   (void)len;
@@ -1040,25 +1115,22 @@ static void on_loc_videos(int st, const unsigned char *body, size_t len, void *u
   j->locReq = 0;
   if (j->locPhase) {
     cJSON *r = st == 200 ? net_json(body) : NULL;
-    char vid[20], nm[64], k[40];
-    int ok = trailerloc_pick(js_arr(r, "results"), j->loc, j->locRegion, vid, nm);
+    char k[40];
+    j->nlocs = trailerloc_pick(js_arr(r, "results"), j->loc, j->locRegion, j->locs, TRAILERLOC_MAX);
     if (r) {
-      cJSON *e = NULL;
-      if (ok) {
-        e = cJSON_CreateObject();
-        cJSON_AddStringToObject(e, "key", vid);
-        cJSON_AddStringToObject(e, "name", nm);
+      cJSON *l = cJSON_CreateArray();
+      for (int i = 0; i < j->nlocs; i++) {
+        cJSON *e = cJSON_CreateObject();
+        cJSON_AddStringToObject(e, "key", j->locs[i].key);
+        cJSON_AddStringToObject(e, "name", j->locs[i].name);
+        cJSON_AddItemToArray(l, e);
       }
       loc_key(j, k, sizeof k);
-      memo_put(locCache, k, e ? e : cJSON_CreateNull()); /* (an answer, even "none"; a failed request is not kept) */
+      memo_put(locCache, k, l); /* (an answer, even "none"; a failed request is not kept) */
     }
     net_json_free(r);
-    fprintf(stderr, "[trailer] %s: TMDB %s a %s trailer\n", j->imdb, ok ? "has" : "has no", j->loc);
-    if (ok) {
-      snprintf(j->locName, sizeof j->locName, "%s", nm);
-      yt_resolve(j, vid, on_loc_url);
-    } else
-      loc_giveup(j);
+    fprintf(stderr, "[trailer] %s: TMDB has %d trailer(s) in %s\n", j->imdb, j->nlocs, j->loc);
+    loc_try(j);
   }
   job_unref(j);
 }
@@ -1080,7 +1152,7 @@ static void on_loc_find(int st, const unsigned char *body, size_t len, void *ud)
       if (r) {
         char k[40];
         loc_key(j, k, sizeof k);
-        memo_put(locCache, k, cJSON_CreateNull()); /* TMDB does not know the title */
+        memo_put(locCache, k, cJSON_CreateArray()); /* TMDB does not know the title */
       }
       loc_giveup(j);
     }
@@ -1090,27 +1162,29 @@ static void on_loc_find(int st, const unsigned char *body, size_t len, void *ud)
 }
 static void loc_begin(Job *j) {
   j->locPhase = 1;
-  j->locCapAt = now_s() + (j->locOnly ? LOC_PREVIEW_WAIT : 6.0);
-  if (j->own[0])
-    yt_resolve(j, j->own, on_loc_url); /* (locName is its name) */
+  j->locCapAt = now_s() + (j->locOnly ? LOC_PREVIEW_WAIT : LOC_WAIT);
+  j->locEnd = now_s() + LOC_END;
+  if (j->own)
+    loc_try(j);
   else
     loc_tmdb(j);
 }
 static void loc_tmdb(Job *j) {
   char k[40], p[160];
+  j->own = j->nlocs = 0;
   if (!valid_tt(j->imdb, 5, 10) || !tmdb_has_key()) {
     loc_giveup(j);
     return;
   }
   loc_key(j, k, sizeof k);
-  const cJSON *c = memo_get(locCache, k, 24 * 3600);
+  const cJSON *c = memo_get(locCache, k, 24 * 3600), *v;
   if (c) {
-    const char *vid = js_str(c, "key", "");
-    if (*vid) {
-      snprintf(j->locName, sizeof j->locName, "%s", js_str(c, "name", ""));
-      yt_resolve(j, vid, on_loc_url);
-    } else
-      loc_giveup(j);
+    cJSON_ArrayForEach(v, c)
+      if (j->nlocs < TRAILERLOC_MAX) {
+        cpy(j->locs[j->nlocs].key, sizeof j->locs[0].key, js_str(v, "key", ""));
+        cpy(j->locs[j->nlocs++].name, sizeof j->locs[0].name, js_str(v, "name", ""));
+      }
+    loc_try(j);
     return;
   }
   snprintf(p, sizeof p, "/find/%s?external_source=imdb_id", j->imdb);
@@ -1436,13 +1510,13 @@ static unsigned find_job(const cJSON *meta, const char *imdbId, const char *type
   cpy(j->type, sizeof j->type, type);
   int wanted = trailer_lang(j->loc, j->locRegion);
   if (wanted)
-    trailerloc_own(meta, j->loc, j->locRegion, j->own, j->locName);
-  if (!wanted || (!j->own[0] && !(valid_tt(j->imdb, 5, 10) && tmdb_has_key())))
+    j->own = j->nlocs = trailerloc_own(meta, j->loc, j->locRegion, j->locs, TRAILERLOC_MAX);
+  if (!wanted || (!j->own && !(valid_tt(j->imdb, 5, 10) && tmdb_has_key())))
     j->loc[0] = j->locRegion[0] = 0; /* nobody to ask for one */
   snprintf(j->fallbackKey, sizeof j->fallbackKey, "%s|%s|%d", j->imdb, ytIds ? ytIds : "", j->lq);
   if (j->loc[0]) /* (what is kept under it is a trailer in that language, never the fallback) */
     snprintf(j->key, sizeof j->key, "%s|%d|%s%s%s|%s|loc", j->imdb, j->lq, j->loc, j->locRegion[0] ? "-" : "",
-             j->locRegion, j->own);
+             j->locRegion, j->own ? j->locs[0].key : "");
   else
     cpy(j->key, sizeof j->key, j->fallbackKey);
   j->deadline =
@@ -1468,43 +1542,52 @@ static unsigned find_job(const cJSON *meta, const char *imdbId, const char *type
 unsigned trailer_find(const char *imdbId, const char *ytIds, int lowQuality, TrailerCb cb, void *ud) {
   return find_job(NULL, imdbId, NULL, ytIds, lowQuality, 0, cb, ud);
 }
+/* an addon's trailer given as a plain video address (a stream with a url, not a YouTube id): played as it is */
+static cJSON *direct_obj(const cJSON *t) {
+  const char *u = js_str(t, "url", "");
+  cJSON *o = cJSON_CreateObject();
+  int hls = strstr(u, ".m3u8") != NULL;
+  cJSON_AddStringToObject(o, hls ? "hls" : "url", u);
+  if (hls)
+    cJSON_AddStringToObject(o, "url", u);
+  cJSON_AddStringToObject(o, "name", js_str(t, "title", js_str(t, "name", "Trailer")));
+  cJSON_AddStringToObject(o, "source", "addon");
+  return o;
+}
+static unsigned direct_job(const cJSON *t, const char *id, TrailerCb cb, void *ud) {
+  Job *j = calloc(1, sizeof *j);
+  j->tok = nextTok++;
+  j->cb = cb;
+  j->ud = ud;
+  j->sent = 1;
+  j->deliver = 1;
+  j->refs = 1;
+  j->next = jobs;
+  jobs = j;
+  j->out = direct_obj(t);
+  SB_DEBUG_LOG("[trailer] %s -> the addon's own address\n", id ? id : "");
+  return j->tok;
+}
 unsigned trailer_find_loc(const cJSON *meta, const char *imdbId, const char *type, int lowQuality, TrailerCb cb,
                           void *ud) {
+  char two[3], region[3];
+  int fits;
+  const cJSON *t = trailer_lang(two, region) ? trailerloc_direct(meta, two, region, 0, &fits) : NULL;
+  if (t && fits == TRAILERLOC_IN) /* (a preview is loaded as an MP4) */
+    return direct_job(t, imdbId, cb, ud);
   return find_job(meta, imdbId, type, NULL, lowQuality, 1, cb, ud);
 }
 unsigned trailer_find_meta(const cJSON *meta, const char *id, int lowQuality, TrailerCb cb, void *ud) {
-  /* an addon's trailer given as a plain video address (a stream with a url, not a YouTube id): played as it is */
-  {
-    const cJSON *ts = js_arr(meta, "trailerStreams"), *t;
-    if (ts)
-      cJSON_ArrayForEach(t, ts) {
-        const char *u = js_str(t, "url", "");
-        if (strncmp(u, "http://", 7) && strncmp(u, "https://", 8))
-          continue;
-        Job *j = calloc(1, sizeof *j);
-        j->tok = nextTok++;
-        j->cb = cb;
-        j->ud = ud;
-        j->sent = 1;
-        j->deliver = 1;
-        j->refs = 1;
-        j->next = jobs;
-        jobs = j;
-        cJSON *o = cJSON_CreateObject();
-        int hls = strstr(u, ".m3u8") != NULL;
-        cJSON_AddStringToObject(o, hls ? "hls" : "url", u);
-        if (hls)
-          cJSON_AddStringToObject(o, "url", u);
-        cJSON_AddStringToObject(o, "name", js_str(t, "title", js_str(t, "name", "Trailer")));
-        cJSON_AddStringToObject(o, "source", "addon");
-        j->out = o;
-        SB_DEBUG_LOG("[trailer] %s -> the addon's own address\n", id ? id : "");
-        return j->tok;
-      }
-  }
+  char two[3] = "", region[3] = "";
+  int fits;
+  trailer_lang(two, region);
+  const cJSON *direct = trailerloc_direct(meta, two, region, 1, &fits);
   char imdb[24], yt[128];
   trailer_imdb_id(meta, id, imdb, sizeof imdb);
   trailer_yt_ids(meta, yt, sizeof yt);
+  /* (one the addon marks in another language waits: the lookup may find one in the viewer's) */
+  if (direct && (!two[0] || fits != TRAILERLOC_OTHER || (!imdb[0] && !yt[0])))
+    return direct_job(direct, id, cb, ud);
   if (!imdb[0] && !yt[0]) { /* nothing to look up: the answer still comes on a tick */
     Job *j = calloc(1, sizeof *j);
     j->tok = nextTok++;
@@ -1518,7 +1601,15 @@ unsigned trailer_find_meta(const cJSON *meta, const char *id, int lowQuality, Tr
     jobs = j;
     return j->tok;
   }
-  return find_job(meta, imdb, js_str(meta, "type", ""), yt, lowQuality, 0, cb, ud);
+  unsigned tok = find_job(meta, imdb, js_str(meta, "type", ""), yt, lowQuality, 0, cb, ud);
+  if (direct && jobs && jobs->tok == tok) { /* (answers come on a tick: the job is there) */
+    if (jobs->out && !*js_str(jobs->out, "url", "")) { /* known already: nothing to be found */
+      cJSON_Delete(jobs->out);
+      jobs->out = direct_obj(direct);
+    } else
+      jobs->spare = direct_obj(direct);
+  }
+  return tok;
 }
 void trailer_cancel(unsigned tok) {
   for (Job *j = jobs; j; j = j->next)

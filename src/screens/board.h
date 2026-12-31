@@ -18,6 +18,7 @@ void board_saved_items(ItemList *out, int max); /* My List: what was saved and n
 void board_invalidate(void); /* the library changed: Home and Library rebuild when shown */
 void board_hero_changed(void); /* Settings > Hero source, or the addons, changed: Home's hero is asked for again */
 void board_cw_stale(void); /* Up next changed: Continue Watching is built again where it shows */
+void board_collections_changed(void); /* one's own collections: Home and Catalogue have them as rows */
 void board_catalogue_stale(void); /* Settings > Catalogue rows changed: that tab is built again when shown */
 const char *board_catalogue_hidden(void); /* the words for that tab with every catalogue hidden there, or NULL */
 void board_kinds_stale(void); /* Home's catalogues changed: Shows and Movies rebuild */
@@ -54,6 +55,7 @@ int board_live_find(const char *id, int *row, int *col); /* where a channel is, 
 int board_live_moved(const char *from, Item *to); /* once: Channel + / - went from this channel to another */
 void board_live_settled(void); /* forgets it */
 unsigned board_live_gen(void); /* changes when the rows are made again */
+const char *board_col_note(void); /* a tile's page with nothing to show: why, else NULL */
 int board_live_nothing(void); /* no category is coming (the tab's "No live channels") */
 int board_slides_on(void); /* the page's spotlight is set to turn by itself (a slide is coming) */
 #if SB_PRECISE_POINTER_NAV

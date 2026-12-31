@@ -337,6 +337,7 @@ int profpanel_open(void) {
   PP.idx = 0; /* the profile in use ("Switch profiles"); a Stremio account: Settings */
   tween_set(&PP.pillH, 0);
   tween_to(&PP.a, 1, 0.24f, GLIDE_EASE);
+  ov.light = 1;
   app_overlay = &ov;
   topNav.idx = NAV_SEARCH;
   topnav_focus(); /* the focus stays with the bar (the page shows none), its pill gone while the menu is out */

@@ -1,4 +1,4 @@
-libseekpreview (.so, or .dll on Windows) is a separate, replaceable shared library. It contains an unmodified build of
+libseekpreview (.so, .dll on Windows, .dylib on Apple systems) is a separate, replaceable shared library. It contains an unmodified build of
 FFmpeg 7.1.1 under LGPL 2.1 or later (ffmpeg-LGPL-2.1.txt).
 Source https://ffmpeg.org/releases/ffmpeg-7.1.1.tar.xz
 SHA-256 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
@@ -6,6 +6,7 @@ SHA-256 733984395e0dbbe5c046abda2dc49a5544e7e0e1e2366bba849222ae9e3a03b1
 The source of the wrapper, ABI and exact configuration are in tools/seek-decoder.c,
 src/core/seekpreview.h and tools/build-ffmpeg.sh in the corresponding Origin release.
 Rebuild with bash tools/build-seek-preview.sh webos build/webos or substitute android-arm64-v8a,
-android-armeabi-v7a or windows for webos and choose an output directory. To relink against a modified
+android-armeabi-v7a, windows, macos, ios or tvos for webos and choose an output directory. To relink against a modified
 FFmpeg, edit the extracted source tree under $ORIGIN_BUILD/ffmpeg and rebuild in a fresh build directory. Replace the library
-next to the webOS or Windows executable or under lib/<abi> in the Android package and repackage the app.
+next to the webOS or Windows executable, under lib/<abi> in the Android package or in the Frameworks folder of the Apple
+apps, and repackage the app (on Apple systems, sign it again).

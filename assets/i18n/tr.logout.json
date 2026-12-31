@@ -1,4 +1,5 @@
 {
  "Log out?": "Oturum kapatılsın mı?",
- "You will need to sign in again on this device.": "Bu cihazda yeniden oturum açmanız gerekecek."
+ "You will need to sign in again on this device.": "Bu cihazda yeniden oturum açmanız gerekecek.",
+ "The other profiles made on this device are deleted, with their lists and watch progress. Signing in again does not bring them back.": "Bu cihazda oluşturulan diğer profiller, listeleri ve izleme ilerlemeleriyle birlikte silinir. Yeniden oturum açmak onları geri getirmez."
 }

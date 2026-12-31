@@ -157,24 +157,58 @@ static const char *size_named(const char *s) {
         isalpha((unsigned char)p[1 + h]))
       continue;
     int w = atoi(b), v = atoi(p + 1), n = w > v ? w : v;
-    return n >= 3200 ? "4K" : n >= 2400 ? "1440p" : n >= 1700 ? "1080p" : n >= 1200 ? "720p" : "SD";
+    return n >= 6000 ? "8K" : n >= 3200 ? "4K" : n >= 2400 ? "1440p" : n >= 1700 ? "1080p" : n >= 1200 ? "720p" : "SD";
   }
   return "";
+}
+/* 8K as the picture's own size (s in lower case): the word, but not where 4K is named before it ("4K UHD (8K scan)",
+   "4K remastered from 8K"), nor for a scan alone, nor the end of a number ("1.8K") */
+static int named_8k(const char *s) {
+  for (const char *p = strstr(s, "8k"); p; p = strstr(p + 1, "8k")) {
+    if ((p > s && isalnum((unsigned char)p[-1])) || isalnum((unsigned char)p[2]))
+      continue;
+    if (p > s + 1 && p[-1] == '.' && isdigit((unsigned char)p[-2]) &&
+        (p == s + 2 || (p[-3] != '.' && !isalnum((unsigned char)p[-3]))))
+      continue; /* (not "2022.8K" or "S01E02.8K") */
+    const char *n = p + 2 + strspn(p + 2, " ._-");
+    if (!strncmp(n, "scan", 4) || !strncmp(n, "master", 6) || !strncmp(n, "source", 6))
+      continue;
+    char before[2048];
+    snprintf(before, sizeof before, "%.*s", (int)(p - s), s);
+    blank(before, "._-");
+    return !has_word(before, "4k") && !has_word(before, "uhd from") && !has_word(before, "remastered from");
+  }
+  return 0;
 }
 const char *best_res_of(const char *label) {
   char s[2048];
   lower(label, s, sizeof s);
-  if (strstr(s, "2160p") || has_word(s, "4k") || has_word(s, "uhd"))
+  /* the number first: in "1080p UHD BluRay" and "4K Remastered 1080p" the words tell of the disc or the scan */
+  static const char *const N[][2] = { { "2160p", "4K" },    { "4320p", "8K" },    { "1440p", "1440p" },
+                                      { "1080p", "1080p" }, { "1080i", "1080p" }, { "720p", "720p" },
+                                      { "576p", "SD" },     { "576i", "SD" },     { "540p", "SD" },
+                                      { "480p", "SD" },     { "480i", "SD" },     { "360p", "SD" },
+                                      { "240p", "SD" } };
+  char u[2048];
+  snprintf(u, sizeof u, "%s", s);
+  blank(u, "._-");
+  if (has_word(u, "upscaled 4k") || has_word(u, "4k upscaled") || has_word(u, "4k ai upscaled"))
+    return "4K"; /* (the number beside it is its source's) */
+  for (size_t i = 0; i < sizeof N / sizeof *N; i++)
+    if (strstr(s, N[i][0]))
+      return N[i][1];
+  const char *size = size_named(s);
+  if (*size)
+    return size;
+  if (named_8k(s))
+    return "8K"; /* ("8K UHD": before the word both sizes share) */
+  if (has_word(s, "4k") || has_word(s, "uhd"))
     return "4K";
-  if (strstr(s, "1440p") || has_word(s, "2k"))
+  if (has_word(s, "2k") || has_word(s, "qhd"))
     return "1440p";
-  if (strstr(s, "1080p") || has_word(s, "fhd"))
+  if (has_word(s, "fhd") || has_word(s, "fullhd") || has_word(s, "full hd"))
     return "1080p";
-  if (strstr(s, "720p"))
-    return "720p";
-  if (strstr(s, "576p") || strstr(s, "480p") || has_word(s, "sd"))
-    return "SD";
-  return size_named(s);
+  return has_word(s, "144p") || has_word(s, "sd") ? "SD" : "";
 }
 /* Dolby Vision as best_hdr_of and the scoring both read it; s is lower case, "._" already blanked. dvp5, dvp7 and dvp8
    are the profile tags ("HDR.DVP8" is a hybrid), whole words as "dv" is: "dvp" inside another word never counts */
@@ -240,12 +274,20 @@ static int codec_ch(const char *s, const char *w, int bounds) {
   }
   return 0;
 }
+static int size_unit(const char *p) {
+  static const char *const U[] = { "gb", "gib", "mb", "mib", "tb", "go", "mo" };
+  p += *p == ' ';
+  for (size_t i = 0; i < sizeof U / sizeof *U; i++)
+    if (!strncmp(p, U[i], strlen(U[i])) && !wch((unsigned char)p[strlen(U[i])]))
+      return 1;
+  return 0;
+}
 void best_audio_of(const char *label, char *out, size_t cap) {
   char s[2048];
   lower(label, s, sizeof s);
   blank(s, "._");
   const char *au = "";
-  if (strstr(s, "truehd"))
+  if (strstr(s, "truehd") || strstr(s, "true-hd") || has_word(s, "true hd"))
     au = "TrueHD";
   else if (dts_then(s, "x", 1))
     au = "DTS:X";
@@ -269,57 +311,62 @@ void best_audio_of(const char *label, char *out, size_t cap) {
     au = "FLAC";
   else if (has_word(s, "mp3"))
     au = "MP3";
-  int atmos = strstr(s, "atmos") != NULL;
+  int atmos = strstr(s, "atmos") || find_w(s, "ddpa", 1, 0); /* ("DDPA5.1") */
   char a[24];
   snprintf(a, sizeof a, "%s%s%s", au, *au && atmos ? " " : "", atmos ? "Atmos" : "");
-  /* channels: the first "5 1" not glued to another number */
+  /* channels: the first "5 1" not glued to another number, and no size ("2 1 GB") */
   char ch[8] = "";
   if (*a)
     for (const char *p = s; *p; p++)
       if (p[0] >= '1' && p[0] <= '9' && (p == s || (!is_dig((unsigned char)p[-1]) && p[-1] != '.')) &&
-          (p[1] == ' ' || p[1] == '.') && (p[2] == '0' || p[2] == '1') && !is_dig((unsigned char)p[3])) {
+          (p[1] == ' ' || p[1] == '.') && (p[2] == '0' || p[2] == '1') && !is_dig((unsigned char)p[3]) &&
+          !size_unit(p + 3)) {
         snprintf(ch, sizeof ch, "%c.%c", p[0], p[2]);
         break;
       }
   snprintf(out, cap, "%s%s%s", a, ch[0] ? " " : "", ch);
 }
 /* the file size in MB from "29.26 GB", "700 MB", "1,4 GiB" */
-static double size_mb(const char *t) {
-  for (const char *p = t; *p; p++) {
+/* a size's number at p: "2.1", "2,1", "1,234.5"; *end: behind it */
+static double size_num(const char *p, const char **end) {
+  char num[48];
+  size_t n = 0;
+  int part = 0;
+  for (; is_dig((unsigned char)*p) || (!part && (*p == '.' || *p == ',') && is_dig((unsigned char)p[1])); p++) {
+    if (*p == ',') { /* three digits and more of the number behind it, or megabytes: it parts the thousands */
+      size_t d = strspn(p + 1, "0123456789");
+      const char *q = p + 1 + d;
+      const char *u = q + strspn(q, " ");
+      if (d == 3 && (((*q == '.' || *q == ',') && is_dig((unsigned char)q[1])) || *u == 'M' || *u == 'm'))
+        continue;
+    }
+    part |= !is_dig((unsigned char)*p);
+    if (n < sizeof num - 1)
+      num[n++] = *p == ',' ? '.' : *p;
+  }
+  num[n] = 0;
+  *end = p;
+  return atof(num);
+}
+static double size_with(const char *t, const char *const unit[4], int exact) { /* two of gigabytes, two of megabytes */
+  for (const char *p = t, *e; *p; p++) {
     if (!is_dig((unsigned char)*p))
       continue;
-    const char *q = p;
-    while (is_dig((unsigned char)*q))
-      q++;
-    if ((*q == '.' || *q == ',') && is_dig((unsigned char)q[1])) {
-      q++;
-      while (is_dig((unsigned char)*q))
-        q++;
-    }
-    const char *e = q;
+    double v = size_num(p, &e);
     while (*e == ' ')
       e++;
-    char u[4] = { 0 };
-    for (int i = 0; i < 3 && e[i]; i++)
-      u[i] = (char)(e[i] >= 'A' && e[i] <= 'Z' ? e[i] + 32 : e[i]);
-    int ul = !strncmp(u, "gb", 2)    ? 2
-             : !strncmp(u, "gib", 3) ? 3
-             : !strncmp(u, "mb", 2)  ? 2
-             : !strncmp(u, "mib", 3) ? 3
-                                     : 0;
-    if (!ul || wch((unsigned char)e[ul]))
-      continue;
-    char num[48];
-    size_t n = (size_t)(q - p) < sizeof num - 1 ? (size_t)(q - p) : sizeof num - 1;
-    memcpy(num, p, n);
-    num[n] = 0;
-    char *c = strchr(num, ',');
-    if (c)
-      *c = '.';
-    double v = atof(num);
-    return u[0] == 'g' ? v * 1024 : v;
+    for (int i = 0; i < 4; i++) {
+      size_t n = strlen(unit[i]);
+      if (!(exact ? strncmp(e, unit[i], n) : strncasecmp(e, unit[i], n)) && !wch((unsigned char)e[n]))
+        return i < 2 ? v * 1024 : v;
+    }
   }
   return 0;
+}
+static double size_mb(const char *t) {
+  static const char *const EN[4] = { "gb", "gib", "mb", "mib" }, *const FR[4] = { "Go", "Gio", "Mo", "Mio" };
+  double v = size_with(t, EN, 0);
+  return v > 0 ? v : size_with(t, FR, 1); /* (as written: "2 go" is no size) */
 }
 /* a file's size in MB (1024 to the GB, as size_mb) from its bytes. Addons count a GB in thousands or in 1024s: when the
    text gives this same file's size either way, its number is the one, so every place says what the addon said. Else (a
@@ -401,7 +448,8 @@ static int seeds_of(const char *t) {
   return marked_num(t, "\xf0\x9f\x91\xa5"); /* 👥 last: beside another mark it counts the peers */
 }
 static int res_n(const char *r) {
-  return !strcmp(r, "4K")      ? 2160
+  return !strcmp(r, "8K")      ? 4320 /* over every ceiling: listed, never the best pick */
+         : !strcmp(r, "4K")    ? 2160
          : !strcmp(r, "1440p") ? 1440
          : !strcmp(r, "1080p") ? 1080
          : !strcmp(r, "720p")  ? 720
@@ -482,16 +530,19 @@ static const BestLangs *curLangs;
 /* the preferences of the choice being scored (ceiling, source types, stream type); NULL: the defaults */
 static const BestOrder *curOrd;
 static const struct {
-  const char *code, *w[9], *flag, *flag2;
+  const char *code, *w[12], *flag, *flag2;
   int indian; /* the India flag names Hindi only when no other Indian language is named */
 } LANG[] = {
-  { "eng", { "english", "eng", NULL }, "\xf0\x9f\x87\xac\xf0\x9f\x87\xa7", "\xf0\x9f\x87\xba\xf0\x9f\x87\xb8" },
+  { "eng",
+    { "english", "eng", "ingles", NULL },
+    "\xf0\x9f\x87\xac\xf0\x9f\x87\xa7",
+    "\xf0\x9f\x87\xba\xf0\x9f\x87\xb8" },
   { "fre",
-    { "french", "fre", "fra", "vf", "vff", "vfq", "vfi", "truefrench", "francais" },
+    { "french", "fre", "fra", "vf", "vff", "vfq", "vfi", "vf2", "vof", "truefrench", "francais" },
     "\xf0\x9f\x87\xab\xf0\x9f\x87\xb7",
     NULL },
   { "spa",
-    { "spanish", "spa", "esp", "castellano", "latino", "espanol", NULL },
+    { "spanish", "spa", "esp", "castellano", "latino", "espanol", "dual lat", NULL },
     "\xf0\x9f\x87\xaa\xf0\x9f\x87\xb8",
     "\xf0\x9f\x87\xb2\xf0\x9f\x87\xbd" },
   { "ger", { "german", "ger", "deu", "deutsch", NULL }, "\xf0\x9f\x87\xa9\xf0\x9f\x87\xaa", NULL },
@@ -502,14 +553,17 @@ static const struct {
     "\xf0\x9f\x87\xa7\xf0\x9f\x87\xb7" },
   { "rus", { "russian", "rus", NULL }, "\xf0\x9f\x87\xb7\xf0\x9f\x87\xba", NULL },
   { "ukr", { "ukrainian", "ukr", NULL }, "\xf0\x9f\x87\xba\xf0\x9f\x87\xa6", NULL },
-  { "pol", { "polish", "pol", "lektor", NULL }, "\xf0\x9f\x87\xb5\xf0\x9f\x87\xb1", NULL },
-  { "tur", { "turkish", "tur", NULL }, "\xf0\x9f\x87\xb9\xf0\x9f\x87\xb7", NULL },
-  { "ara", { "arabic", "ara", NULL }, "\xf0\x9f\x87\xb8\xf0\x9f\x87\xa6", NULL },
+  { "pol", { "polish", "pol", "lektor", "pldub", NULL }, "\xf0\x9f\x87\xb5\xf0\x9f\x87\xb1", NULL },
+  { "tur", { "turkish", "tur", "dublaj", NULL }, "\xf0\x9f\x87\xb9\xf0\x9f\x87\xb7", NULL },
+  { "ara", { "arabic", "ara", NULL }, "\xf0\x9f\x87\xb8\xf0\x9f\x87\xa6", "\xf0\x9f\x87\xa6\xf0\x9f\x87\xaa" },
   { "dut", { "dutch", "nld", NULL }, "\xf0\x9f\x87\xb3\xf0\x9f\x87\xb1", NULL },
   { "hin", { "hindi", "hin", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb3", NULL, 1 },
   { "jpn", { "japanese", "jpn", NULL }, "\xf0\x9f\x87\xaf\xf0\x9f\x87\xb5", NULL },
   { "kor", { "korean", "kor", NULL }, "\xf0\x9f\x87\xb0\xf0\x9f\x87\xb7", NULL },
-  { "chi", { "chinese", "chi", "mandarin", NULL }, "\xf0\x9f\x87\xa8\xf0\x9f\x87\xb3", NULL },
+  { "chi",
+    { "chinese", "chi", "mandarin", NULL },
+    "\xf0\x9f\x87\xa8\xf0\x9f\x87\xb3",
+    "\xf0\x9f\x87\xb9\xf0\x9f\x87\xbc" },
   { "swe", { "swedish", "swe", NULL }, "\xf0\x9f\x87\xb8\xf0\x9f\x87\xaa", NULL },
   { "heb", { "hebrew", "heb", NULL }, "\xf0\x9f\x87\xae\xf0\x9f\x87\xb1", NULL },
   /* the rest by their full names only: their short tags (tam, tel, mal, kan...) are ordinary words and names */
@@ -527,9 +581,12 @@ static const struct {
   { "nor", { "norwegian", NULL }, "\xf0\x9f\x87\xb3\xf0\x9f\x87\xb4", NULL },
   { "fin", { "finnish", NULL }, "\xf0\x9f\x87\xab\xf0\x9f\x87\xae", NULL },
   { "gre", { "greek", NULL }, "\xf0\x9f\x87\xac\xf0\x9f\x87\xb7", NULL },
-  { "cze", { "czech", NULL }, "\xf0\x9f\x87\xa8\xf0\x9f\x87\xbf", NULL },
+  { "cze", { "czech", "dabing", NULL }, "\xf0\x9f\x87\xa8\xf0\x9f\x87\xbf", NULL },
   { "hun", { "hungarian", NULL }, "\xf0\x9f\x87\xad\xf0\x9f\x87\xba", NULL },
-  { "rum", { "romanian", NULL }, "\xf0\x9f\x87\xb7\xf0\x9f\x87\xb4", NULL }
+  { "rum", { "romanian", NULL }, "\xf0\x9f\x87\xb7\xf0\x9f\x87\xb4", NULL },
+  { "cat", { "catalan", "catala", "valenciano", NULL }, NULL, NULL },
+  { "glg", { "galician", "gallego", "galego", NULL }, NULL, NULL },
+  { "baq", { "basque", "euskera", "euskara", NULL }, NULL, NULL }
 };
 #define NLANG (int)(sizeof LANG / sizeof LANG[0])
 #define NLANG_WEB 18 /* the web app's own languages: the old pair reads only these, as it does */
@@ -538,16 +595,26 @@ typedef uint64_t LangMask;
 #define LBIT(i) (UINT64_C(1) << (i))
 /* "tamil subs", "subs tamil", "hindi esub": the word names the subtitles, not the sound */
 static int subs_word(const char *p, size_t n) {
-  static const char *const W[] = { "sub", "subs", "subbed", "subtitle", "subtitles", "esub", "esubs", "sdh", NULL };
+  static const char *const W[] = { "sub",          "subs",       "subbed",   "subtitle",    "subtitles",
+                                   "esub",         "esubs",      "sdh",      "napisy",      "titulky",
+                                   "tit",          "leg",        "legenda",  "legendas",    "legendado",
+                                   "subtitulado",  "subtitulos", "multisub", "subtitulada", "subtitulados",
+                                   "subtituladas", "multisubs",  "vose",     "vos",         NULL };
   for (int k = 0; W[k]; k++)
     if (strlen(W[k]) == n && !strncmp(p, W[k], n))
       return 1;
   return 0;
 }
+/* the word after a language makes it the subtitles'; "VOSE" does not: "Castellano VOSE" is the dub, and the original
+   with subtitles beside it */
+static int subs_next(const char *p, size_t n) {
+  return subs_word(p, n) && strncmp(p, "vos", 3);
+}
 static int audio_word(const char *l, const char *w) {
   size_t n = strlen(w);
   for (const char *p = l; (p = strstr(p, w)); p++) {
-    if (!word_at(l, p, n, 1, 1))
+    int times = p - l >= 2 && p[-1] == 'x' && isdigit((unsigned char)p[-2]); /* ("2xRus": two such tracks) */
+    if (!word_at(l, p, n, !times, 1))
       continue;
     const char *q = p + n;
     while (*q == ' ')
@@ -555,14 +622,23 @@ static int audio_word(const char *l, const char *w) {
     size_t m = 0;
     while (wch((unsigned char)q[m]))
       m++;
-    if (m && subs_word(q, m))
+    if (m && subs_next(q, m))
       continue; /* the next word says subtitles */
+    if (!strcmp(w, "lektor") || !strcmp(w, "dabing") || !strcmp(w, "dublaj") || !strcmp(w, "truefrench"))
+      return 1; /* (says a dub by itself: "Napisy Lektor PL" has both) */
     const char *e = p;
-    while (e > l && e[-1] == ' ')
+    while (e > l && strchr(" :", e[-1]))
       e--;
     const char *b = e;
     while (b > l && wch((unsigned char)b[-1]))
       b--;
+    if (e - b == 2 &&
+        (!strncmp(b, "en", 2) || !strncmp(b, "in", 2) || !strncmp(b, "em", 2))) { /* "subtitulos en ..." */
+      for (e = b; e > l && e[-1] == ' ';)
+        e--;
+      for (b = e; b > l && wch((unsigned char)b[-1]);)
+        b--;
+    }
     if (e > b && subs_word(b, (size_t)(e - b)))
       continue; /* so does the one before */
     return 1;
@@ -602,8 +678,17 @@ static const char *sep_before(const char *s, const char *q) {
 static int mark_before(const char *s, const char *q) {
   while (q > s && q[-1] == ' ')
     q--;
-  static const char *const M[] = { "\xe2\x9c\x93", "\xe2\x9c\x94", "\xf0\x9f\x97\xa3", "\xf0\x9f\x94\x8a",
-                                   "\xf0\x9f\x8e\xa7", "\xe2\x99\xaa", "\xe2\x99\xac", "\xf0\x9f\x8c\x90", NULL };
+  static const char *const M[] = { "\xe2\x9c\x93",
+                                   "\xe2\x9c\x94",
+                                   "\xf0\x9f\x97\xa3",
+                                   "\xf0\x9f\x94\x8a",
+                                   "\xf0\x9f\x8e\xa7",
+                                   "\xe2\x99\xaa",
+                                   "\xe2\x99\xac",
+                                   "\xf0\x9f\x8c\x90",
+                                   "\xe2\x9b\xbf",
+                                   "\xf0\x9f\x91\x82",
+                                   NULL };
   for (int k = 0; M[k]; k++) {
     size_t n = strlen(M[k]);
     if ((size_t)(q - s) >= n && !memcmp(q - n, M[k], n))
@@ -611,8 +696,81 @@ static int mark_before(const char *s, const char *q) {
   }
   return (size_t)(q - s) >= 6 && !strncasecmp(q - 6, "audio:", 6);
 }
-static LangMask codes_named(const char *raw) {
+/* AIOStreams' small capitals ("ᴇɴ · ғʀ · sᴜʙ (ᴇs)") as plain ones. Its S is an ordinary "s": it goes with its
+ * neighbours */
+static void plain_caps(const char *raw, char *out, size_t cap) {
+  static const struct {
+    const char *is;
+    char as;
+  } C[] = { { "\xe1\xb4\x80", 'A' }, { "\xca\x99", 'B' },     { "\xe1\xb4\x84", 'C' }, { "\xe1\xb4\x85", 'D' },
+            { "\xe1\xb4\x87", 'E' }, { "\xd2\x93", 'F' },     { "\xc9\xa2", 'G' },     { "\xca\x9c", 'H' },
+            { "\xc9\xaa", 'I' },     { "\xe1\xb4\x8a", 'J' }, { "\xe1\xb4\x8b", 'K' }, { "\xca\x9f", 'L' },
+            { "\xe1\xb4\x8d", 'M' }, { "\xc9\xb4", 'N' },     { "\xe1\xb4\x8f", 'O' }, { "\xe1\xb4\x98", 'P' },
+            { "\xca\x80", 'R' },     { "\xe1\xb4\x9b", 'T' }, { "\xe1\xb4\x9c", 'U' }, { "\xe1\xb4\xa0", 'V' },
+            { "\xe1\xb4\xa1", 'W' }, { "\xca\x8f", 'Y' },     { "\xe1\xb4\xa2", 'Z' } };
+  size_t o = 0, from = 0;
+  int small = 0; /* the word being written has one */
+  for (const char *p = raw; o + 1 < cap;) {
+    size_t n = 0;
+    for (size_t i = 0; i < sizeof C / sizeof *C && !n && (unsigned char)*p >= 0xc9; i++)
+      if (!strncmp(p, C[i].is, strlen(C[i].is))) {
+        n = strlen(C[i].is);
+        out[o++] = C[i].as;
+        small = 1;
+      }
+    if (n) {
+      p += n;
+      continue;
+    }
+    if (!wch((unsigned char)*p)) {
+      for (size_t i = from; small && i < o; i++)
+        if (out[i] == 's')
+          out[i] = 'S';
+      from = o + 1;
+      small = 0;
+    }
+    if (!(out[o] = *p))
+      return;
+    o++;
+    p++;
+  }
+  out[o] = 0;
+}
+/* Easynews++ names the languages by three letters alone, behind a globe: "🌐 dut, eng" */
+static LangMask globe_codes(const char *raw) {
   LangMask m = 0;
+  for (const char *p = raw; (p = strstr(p, "\xf0\x9f\x8c\x90"));) {
+    p += 4;
+    for (;;) {
+      p += strspn(p, " ");
+      if (strspn(p, "abcdefghijklmnopqrstuvwxyz") != 3 || wch((unsigned char)p[3]))
+        break;
+      char code[4] = { p[0], p[1], p[2], 0 };
+      int i = lang_index(code);
+      if (i < 0)
+        break;
+      m |= LBIT(i);
+      p += 3 + strspn(p + 3, " ");
+      if (*p != ',')
+        break;
+      p++;
+    }
+  }
+  return m;
+}
+static int ear_list(const char *s, const char *q) { /* q: a code in a list that an ear opens, with spaces between */
+  while (q - s >= 3 && q[-1] == ' ' && iso2_at(s, q - 3) >= 0)
+    q -= 3;
+  return q - s >= 4 && !memcmp(q - 4, "\xf0\x9f\x91\x82", 4);
+}
+static LangMask codes_named(const char *given) {
+  char small[2048];
+  const char *raw = given;
+  if (strpbrk(given, "\xc9\xca\xd2\xe1")) { /* (the first bytes of those capitals: hardly any text has them) */
+    plain_caps(given, small, sizeof small);
+    raw = small;
+  }
+  LangMask m = globe_codes(raw);
   for (const char *p = raw; *p; p++) {
     int c = iso2_at(raw, p);
     if (c < 0)
@@ -623,6 +781,10 @@ static LangMask codes_named(const char *raw) {
     for (;;) {
       if (mark_before(raw, q)) {
         inList = 1;
+        break;
+      }
+      if (q - raw >= 3 && q[-1] == ' ' && iso2_at(raw, q - 3) >= 0 && ear_list(raw, q - 3)) {
+        inList = 1; /* Orion's "👂EN FR ES" */
         break;
       }
       const char *sp = sep_before(raw, q);
@@ -665,10 +827,40 @@ static LangMask codes_named(const char *raw) {
 static void word_starts(const char *l, uint32_t pair[26]) {
   memset(pair, 0, 26 * sizeof *pair);
   for (const char *p = l; *p; p++)
-    if (p[0] >= 'a' && p[0] <= 'z' && p[1] >= 'a' && p[1] <= 'z' && (p == l || !wch((unsigned char)p[-1])))
+    if (p[0] >= 'a' && p[0] <= 'z' && p[1] >= 'a' && p[1] <= 'z' &&
+        (p == l || !wch((unsigned char)p[-1]) || p[-1] == 'x')) /* ("2xRus") */
       pair[p[0] - 'a'] |= UINT32_C(1) << (p[1] - 'a');
 }
+/* a flag is two letters of its own: in "🇬🇧🇷🇺" without a space the B and the R are not Brazil's */
+static int has_flag(const char *raw, const char *flag) {
+  for (const char *p = raw; flag && *p;) {
+    int two = !strncmp(p, "\xf0\x9f\x87", 3) && p[3] && !strncmp(p + 4, "\xf0\x9f\x87", 3) && p[7];
+    if (two && !strncmp(p, flag, 8))
+      return 1;
+    p += two ? 8 : 1;
+  }
+  return 0;
+}
+/* "español", "inglés", "français", "català": as they are without their accents, which is how the names are listed */
+static void no_accents(const char *s, char *out, size_t cap) {
+  static const char AS[] = "aaaaaaaceeeeiiiidnooooo ouuuuy  "; /* U+00C0 to U+00DF, and U+00E0 to U+00FF */
+  size_t o = 0;
+  for (; *s && o + 1 < cap; s++) {
+    unsigned char c = (unsigned char)s[1];
+    if ((unsigned char)*s == 0xc3 && c >= 0x80 && c < 0xc0 && AS[c & 31] != ' ') {
+      out[o++] = AS[c & 31];
+      s++;
+    } else
+      out[o++] = *s;
+  }
+  out[o] = 0;
+}
 static LangMask langs_in(const char *raw, const char *l) {
+  char bare[2048];
+  if (curLangs && strchr(l, 0xc3)) {
+    no_accents(l, bare, sizeof bare);
+    l = bare;
+  }
   const char *flags = strstr(raw, "\xf0\x9f\x87"); /* how every flag begins */
   uint32_t starts[26];
   word_starts(l, starts);
@@ -676,7 +868,7 @@ static LangMask langs_in(const char *raw, const char *l) {
   LangMask m = strict ? codes_named(raw) : 0; /* (the web app reads no codes) */
   for (int i = 0; i < nl; i++) {
     int f = (m & LBIT(i)) != 0;
-    for (int k = 0; k < 9 && LANG[i].w[k] && !f; k++) {
+    for (int k = 0; k < 12 && LANG[i].w[k] && !f; k++) {
       const char *w = LANG[i].w[k];
       if ((starts[w[0] - 'a'] >> (w[1] - 'a') & 1) && (strict ? audio_word(l, w) : has_word(l, w)))
         f = 1;
@@ -688,10 +880,11 @@ static LangMask langs_in(const char *raw, const char *l) {
     }
   }
   for (int i = 0; flags && i < nl; i++)
-    if (!(m & LBIT(i)) &&
-        ((LANG[i].flag && strstr(flags, LANG[i].flag)) || (LANG[i].flag2 && strstr(flags, LANG[i].flag2))) &&
+    if (!(m & LBIT(i)) && (has_flag(flags, LANG[i].flag) || has_flag(flags, LANG[i].flag2)) &&
         !(strict && LANG[i].indian && otherIndian))
       m |= LBIT(i); /* a flag (India's: Hindi, unless another Indian language is named) */
+  if (strict && strstr(raw, "\xf0\x9f\x92\x83"))
+    m |= LBIT(lang_index("spa")); /* the dancer: Latin American Spanish (Comet, AIOStreams) */
   return m;
 }
 /* a line an addon labels (AIOStreams and the like: "Áudio · 🇧🇷 🇬🇧", "Legendas · pt-BR · en"): 1 audio, 2 subtitles,
@@ -711,6 +904,8 @@ static int line_label(const char *p, const char **rest) {
                                    "sous titres",
                                    "untertitel",
                                    "sottotitoli",
+                                   "ondertitels",
+                                   "ondertiteling",
                                    "napisy",
                                    "altyaz\xc4\xb1",
                                    "altyazi",
@@ -738,6 +933,14 @@ static int line_label(const char *p, const char **rest) {
       const char *q = p + n;
       while (*q == ' ')
         q++;
+      if (*q == '(') { /* how many: "Subs (4): Dutch" */
+        size_t d = strspn(q + 1, "0123456789");
+        const char *c = d && q[1 + d] == ')' ? q + d + 2 : NULL;
+        while (c && *c == ' ')
+          c++;
+        if (c && *c == ':')
+          q = c;
+      }
       if (*q && !strchr(":|=", *q) && (unsigned char)*q < 0x80)
         continue;
       *rest = q;
@@ -762,20 +965,352 @@ static int listed_code(const char *s, const char *p) {
     e++;
   return (b == s || !wch((unsigned char)b[-1])) && !wch((unsigned char)*e);
 }
-/* where an audio line goes on with its subtitles ("EN · SUB (ES)", "EN | 💬 ES"): its length when it does not */
-static size_t subs_from(const char *s) {
+static LangMask line_langs(const char *raw);
+static int mark_ends(const char *s,
+                     const char *b) { /* a flag, a sign or a dot between two things ends right before b */
+  const unsigned char *u = (const unsigned char *)b;
+  return (b - s >= 4 && u[-4] == 0xf0) || (b - s >= 3 && (u[-3] == 0xe2 || u[-3] == 0xef)) ||
+         (b - s >= 2 && u[-2] == 0xc2 && u[-1] == 0xb7);
+}
+static int lang_next(const char *p) { /* a flag, or a language's word or code */
+  char w[24];
+  p += strspn(p, " :([");
+  snprintf(w, sizeof w, "%.*s", (int)strcspn(p, " ./,|()[]"), p);
+  return !strncmp(p, "\xf0\x9f\x87", 3) || (*w && line_langs(w));
+}
+/* where a line goes on with its subtitles ("EN · SUB (ES)", "EN | 💬 ES", "🇬🇧📝 🇪🇸", "🇬🇧 Subs / 🇪🇸"): its length when
+   it does not. *after: what follows the mark or the word */
+static size_t subs_from(const char *s, const char **after) {
   for (const char *p = s; *p; p++) {
     const char *rest, *b = p;
-    if (!strncmp(p, "\xf0\x9f\x92\xac", 4)) /* U+1F4AC */
-      return (size_t)(p - s);
     while (b > s && b[-1] == ' ')
       b--;
-    if (b > s && (strchr("|/,;", b[-1]) || (unsigned char)b[-1] >= 0x80) && *p != ' ' &&
+    if (!strncmp(p, "\xf0\x9f\x92\xac", 4) ||
+        (b > s && !strncmp(p, "\xf0\x9f\x93\x9d", 4) && lang_next(p + 4))) { /* 💬; 📝 */
+      *after = p + 4;
+      return (size_t)(p - s);
+    }
+    if (b > s && (strchr("|/,;", b[-1]) || mark_ends(s, b)) && *p != ' ' &&
         (line_label(p, &rest) == 2 ||
-         (!strncasecmp(p, "sub", 3) && (p[3] == ' ' || p[3] == '(' || !strncasecmp(p + 3, "s ", 2)))))
+         (!strncasecmp(p, "sub", 3) && (p[3] == ' ' || p[3] == '(' || !strncasecmp(p + 3, "s ", 2))))) {
+      *after = line_label(p, &rest) == 2 ? rest : p + 3 + (p[3] == 's' || p[3] == 'S');
+      return (size_t)(p - s);
+    }
+  }
+  *after = s + strlen(s);
+  return strlen(s);
+}
+static int alnum_at(const char *s, const char *p) {
+  return p >= s && (isalnum((unsigned char)*p) || (unsigned char)*p >= 0x80);
+}
+/* where a release name's title ends: at its year, its season or its episode, none at the very start ("1917 2019"). 0:
+   none before the resolution */
+static size_t title_end(const char *s) {
+  for (const char *p = s; *p; p++) {
+    if (p == s || alnum_at(s, p - 1) || !isalnum((unsigned char)*p))
+      continue;
+    size_t d = strspn(p, "0123456789");
+    if (d >= 3 && (p[d] | 32) == 'p' && !alnum_at(s, p + d + 1))
+      return 0;
+    const char *u = p + d + (p[d] == ' ');
+    if (d == 4 && (!strncmp(p, "19", 2) || !strncmp(p, "20", 2)) && !alnum_at(s, p + 4) &&
+        !((*u | 32) == 'm' && (u[1] | 32) == 'b')) /* ("2048 MB") */
+      return (size_t)(p - s);
+    if (d && d < 3 && (p[d] == 'x' || p[d] == 'X') && strspn(p + d + 1, "0123456789") >= 2)
+      return (size_t)(p - s); /* 1x02 */
+    size_t e = *p == 's' || *p == 'S' ? strspn(p + 1, "0123456789") : 0;
+    if (e && e < 3 &&
+        (!alnum_at(s, p + 1 + e) || (p[1 + e] | 32) == 'e' ||
+         (strchr("._ ", p[1 + e]) && p[1 + e] && (p[2 + e] | 32) == 'e')))
+      return (size_t)(p - s); /* S01E02, S01 */
+  }
+  return 0;
+}
+/* where the resolution stands ("1080p"), the text's end without one */
+static size_t res_at(const char *s) {
+  for (const char *p = s; *p; p++) {
+    size_t d = p == s || !alnum_at(s, p - 1) ? strspn(p, "0123456789") : 0;
+    if (d >= 3 && (p[d] | 32) == 'p' && !alnum_at(s, p + d + 1))
       return (size_t)(p - s);
   }
   return strlen(s);
+}
+/* a language's name in full ("Italian", "italiano", "Castellano"), n letters at p: which one it is, else -1 */
+static int lang_word(const char *p, size_t n) {
+  for (int i = 0; i < NLANG; i++)
+    for (int k = 0; k < 12 && LANG[i].w[k]; k++)
+      if ((!k || n > 5) && strlen(LANG[i].w[k]) == n && !strncasecmp(p, LANG[i].w[k], n))
+        return i;
+  return -1;
+}
+static int iso2_index(const char *p) { /* of two letters in either case, else -1 */
+  for (int i = 0; i < (int)(sizeof ISO2 / sizeof ISO2[0]); i++)
+    if (toupper((unsigned char)p[0]) == ISO2[i][1][0] && toupper((unsigned char)p[1]) == ISO2[i][1][1])
+      return i;
+  return -1;
+}
+/* the languages right before a name's year or episode are the release's ("13.Assassins.German.DL.2010"): where they
+   begin */
+static int release_word(const char *p, size_t n) { /* may stand between a dub's language and the year */
+  static const char *const W[] = {
+    "ac3",     "ac3d",   "eac3",       "eac3d",  "dd",       "ddp",     "dts",      "dtsd",   "dtshd",   "aac",
+    "ld",      "md",     "dl",         "ml",     "hd",       "hq",      "org",      "line",   "dub",     "dubbed",
+    "dvdrip",  "bdrip",  "brrip",      "webrip", "hdtv",     "bluray",  "dvd",      "uncut",  "unrated", "extended",
+    "remux",   "proper", "remastered", "repack", "internal", "full",    "complete", "hdrip",  "hdlight", "microhd",
+    "hdtvrip", "tvrip",  "satrip",     "web",    "webdl",    "hdtvmux", "webmux",   "dlmux",  "bdmux",   "dvdmux",
+    "bdremux", "cam",    "xvid",       "divx",   "x264",     "x265",    "h264",     "h265",   "hevc",    "uhd",
+    "4k",      "ds4k",   "hdr",        "atmos",  "truehd",   "nf",      "amzn",     "camrip", "hdcam",   "hdts",
+    "hdtc",    "v2",     "predvd",     "dvdscr", "dvdr",     "pal",     "hc",       "true",   "series",  "nordic"
+  };
+  for (size_t i = 0; i < sizeof W / sizeof *W; i++)
+    if (strlen(W[i]) == n && !strncasecmp(p, W[i], n))
+      return 1;
+  if (n == 1 && isdigit((unsigned char)*p)) /* "5.1" */
+    return 1;
+  if (n == 2 && isupper((unsigned char)p[0]) && isupper((unsigned char)p[1]))
+    return iso2_index(p) >= 0 || !strncmp(p, "CZ", 2); /* "Lektor.PL.2019" */
+  return n > 1 && n < 4 && (*p | 32) == 't' && strspn(p + 1, "0123456789") >= n - 1; /* "T1", a season */
+}
+static size_t langs_before(const char *s, size_t end) {
+  size_t at = end; /* what is read so far; end: the last language found */
+  for (;;) {
+    size_t e = at, b;
+    while (e && strchr("._- +&,()[]", s[e - 1]))
+      e--;
+    for (b = e; b && alnum_at(s, s + b - 1);)
+      b--;
+    if (!b)
+      return end;
+    int is = (e - b == 2 && !strncasecmp(s + b, "dl", 2)) || (e - b == 4 && !strncasecmp(s + b, "dual", 4)) ||
+             (e - b == 5 && !strncasecmp(s + b, "multi", 5));
+    is |= lang_word(s + b, e - b) >= 0;
+    size_t f = b; /* "Full Movie", "Season 1" */
+    while (f && strchr("._- ", s[f - 1]))
+      f--;
+    int two = (e - b == 5 && !strncasecmp(s + b, "movie", 5) && f >= 4 && !strncasecmp(s + f - 4, "full", 4)) ||
+              (e - b <= 2 && strspn(s + b, "0123456789") >= e - b && f >= 6 && !strncasecmp(s + f - 6, "season", 6));
+    if (is)
+      end = b;
+    else if (two)
+      b = f - (e - b == 5 ? 4 : 6);
+    else if (!release_word(s + b, e - b))
+      return end;
+    at = b;
+  }
+}
+/* "The.Italian.Job.2003": a language's name in a title says nothing of the sound, and is blanked out. One right before
+   the year, in brackets, before "dub" or "audio", or that opens the name ("Castellano - La Casa") stays; so does a word
+   that only names a dub */
+static int dub_word(const char *p, size_t n) {
+  static const char *const W[] = { "castellano", "lektor", "dabing", "dublaj", "dublado", "truefrench" };
+  for (size_t i = 0; i < sizeof W / sizeof *W; i++)
+    if (strlen(W[i]) == n && !strncasecmp(p, W[i], n))
+      return 1;
+  return 0;
+}
+static void title_blank(char *s) {
+  size_t end = langs_before(s, title_end(s)), from = 0;
+  int words = 0;
+  for (size_t i = 0; i < end; i++)
+    if (s[i] == '|' || (unsigned char)s[i] >= 0xe2 || ((unsigned char)s[i] == 0xc2 && (unsigned char)s[i + 1] == 0xb7))
+      from = i + 1; /* (after a mark or a dot between two things) */
+  while (from < end && (unsigned char)s[from] >= 0x80 && (unsigned char)s[from] < 0xc0)
+    from++;
+  for (size_t i = from; i < end; i++)
+    words += alnum_at(s, s + i) && (i == from || !alnum_at(s, s + i - 1));
+  for (size_t i = from, n; i < end && words > 1; i += n ? n : 1) {
+    for (n = 0; alnum_at(s, s + i + n);)
+      n++;
+    if (!n || i + n > end || lang_word(s + i, n) < 0 || (i && strchr("[(", s[i - 1])) || dub_word(s + i, n) ||
+        (i == from && !strncmp(s + i + n, " - ", 3)))
+      continue;
+    const char *q = s + i + n + strspn(s + i + n, "._- ");
+    if (strncasecmp(q, "dub", 3) && strncasecmp(q, "aud", 3))
+      memset(s + i, ' ', n);
+  }
+}
+/* the other codes in one run with the tag from p to q: "CZ/SK/EN", "[EN][LAT]", "en-US, pt-BR". Left out, the file
+   would count as in the tag's language alone. from: where the title ends */
+static LangMask run_codes(const char *s, const char *from, const char *p, const char *q) {
+  static const char SEP[] = "._ /,+|&()[]-";
+  LangMask m = 0;
+  for (;;) {
+    q += strspn(q, SEP);
+    size_t n = 0;
+    while (alnum_at(s, q + n))
+      n++;
+    int up = n == 2 && isupper((unsigned char)q[0]) && isupper((unsigned char)q[1]),
+        land = n == 2 && islower((unsigned char)q[0]) && q[2] == '-' && alnum_at(s, q + 3) && alnum_at(s, q + 4) &&
+               !alnum_at(s, q + (isdigit((unsigned char)q[3]) ? 6 : 5));
+    if (!up && !land)
+      break;
+    int i = iso2_index(q);
+    if (i >= 0)
+      m |= LBIT(lang_index(ISO2[i][0]));
+    q += land ? (isdigit((unsigned char)q[3]) ? 6 : 5) : 2; /* (one it does not know, "SK", is stepped over) */
+  }
+  for (;;) {
+    while (p > from && strchr(SEP, p[-1]))
+      p--;
+    const char *b = p;
+    while (b > from && alnum_at(s, b - 1))
+      b--;
+    size_t n = (size_t)(p - b);
+    int land = b - from >= 3 && b[-1] == '-' && islower((unsigned char)b[-2]) && islower((unsigned char)b[-3]) &&
+               (b - from == 3 || !alnum_at(s, b - 4)) && (n == 2 || (n == 3 && isdigit((unsigned char)*b)));
+    if (land)
+      b -= 3;
+    else if (n != 2 || !isupper((unsigned char)b[0]) || !isupper((unsigned char)b[1]))
+      break;
+    int i = iso2_index(b);
+    if (i >= 0)
+      m |= LBIT(lang_index(ISO2[i][0]));
+    p = b;
+  }
+  return m;
+}
+static const char *const DUBS[][2] = { { "cast", "spa" }, { "cas", "spa" }, { "lat", "spa" }, { "esp", "spa" },
+                                       { "spa", "spa" },  { "es", "spa" },  { "ing", "eng" }, { "eng", "eng" },
+                                       { "en", "eng" },   { "fra", "fre" }, { "ita", "ita" }, { "ale", "ger" },
+                                       { "jap", "jpn" },  { "por", "por" }, { "cat", "cat" }, { "gal", "glg" },
+                                       { "eus", "baq" } };
+static int dub_short(const char *p, size_t n) { /* its place in DUBS, else -1 */
+  for (size_t k = 0; k < sizeof DUBS / sizeof *DUBS; k++)
+    if (strlen(DUBS[k][0]) == n && !strncasecmp(p, DUBS[k][0], n))
+      return (int)k;
+  return -1;
+}
+/* two dubs of a release joined in one word, as Spanish sites name them: "Cast-Ing", "Lat/Eng", "Esp-Ing-Cat", "ES-EN";
+   and one alone in brackets: "[Cast]", "(ES)". p: a word's start, after the title. *n: how much of the text it is */
+static LangMask dubs_joined(const char *s, const char *p, size_t *n) {
+  LangMask m = 0;
+  int words = 0, two = 0, first = 0;
+  const char *q = p;
+  for (;;) {
+    size_t len = 0;
+    while (alnum_at(s, q + len))
+      len++;
+    int k = dub_short(q, len);
+    if (k < 0 || (len == 2 && (q[0] > 'Z' || q[1] > 'Z')))
+      break;
+    two |= words && k != first; /* ("Lat-Cas" is two dubs too) */
+    first = words ? first : k;
+    m |= LBIT(lang_index(DUBS[k][1]));
+    words++;
+    *n = (size_t)(q + len - p);
+    if (!q[len] || !strchr("-/+", q[len]) || !alnum_at(s, q + len + 1))
+      break;
+    q += len + 1;
+  }
+  int spa = (m & LBIT(lang_index("spa"))) != 0, box = p > s && strchr("[(", p[-1]) && p[*n] && strchr("])", p[*n]);
+  return spa && (words > 1 ? two && !alnum_at(s, p + *n) : words && box) ? m : 0;
+}
+/* a sound's format or its channels stand here ("DTS 5.1", "AC3", "5.1"): the word before is the sound's language */
+static int format_at(const char *q) {
+  static const char *const W[] = { "dts", "ac3", "eac3", "e-ac3", "dd", "ddp", "aac", "truehd", "atmos", "flac" };
+  q += strspn(q, "._- ");
+  if (*q >= '1' && *q <= '9' && q[1] == '.' && q[2] >= '0' && q[2] <= '2' && !alnum_at(q, q + 3))
+    return 1;
+  for (size_t i = 0, n; i < sizeof W / sizeof *W; i++)
+    if (!strncasecmp(q, W[i], n = strlen(W[i])) &&
+        (!alnum_at(q, q + n) || isdigit((unsigned char)q[n]))) /* ("DD5.1") */
+      return 1;
+  return 0;
+}
+/* the short tags of a release that are ordinary words elsewhere: "LAT", "CAST", "PL", "CZ", only in capitals and after
+   the title; and codes with their country ("pt-BR", "es-419"). The second of two joined subtitles ("Subs Esp-Ing") is
+   blanked out: read alone it would be the sound */
+static LangMask tags_named(char *s) {
+  static const char *const T4[][2] = { { "LAT", "spa" }, { "CAST", "spa" }, { "PL", "pol" }, { "CZ", "cze" } },
+                           *const R[][2] = {
+                             { "pt-br", "por" }, { "es-es", "spa" }, { "es-419", "spa" }, { "es-mx", "spa" }
+                           };
+  size_t end = title_end(s), from = end ? end : res_at(s); /* (no year and no episode: after the resolution) */
+  LangMask m = 0;
+  int subs = 0; /* in the list after a word that says subtitles ("Subs en-US, pt-BR") */
+  for (char *p = s; *p; p++) {
+    if (p > s && alnum_at(s, p - 1))
+      continue;
+    size_t len = 0;
+    char low[12];
+    for (; alnum_at(s, p + len); len++)
+      if (len < sizeof low - 1)
+        low[len] = (char)tolower((unsigned char)p[len]);
+    low[len < sizeof low - 1 ? len : sizeof low - 1] = 0;
+    int name = 0;
+    for (int k = 0; subs && k < NLANG && !name; k++)
+      name = !strcmp(low, LANG[k].w[0]);
+    if (subs > 1 && len == 4 && !strncmp(p, "CAST", 4) && !strchr("-/+", p[-1]) && format_at(p + len))
+      subs = 0; /* ("Subs Eng CAST 5.1": the list is over, this is the sound) */
+    else if (len)
+      subs = subs_word(low, len)                                                            ? 1
+             : subs && (len < 3 || name || dub_short(low, len) >= 0 || !strcmp(low, "419")) ? 2
+                                                                                            : 0;
+    if (subs && p > s && strchr("-/+", p[-1]) && dub_short(p, len) >= 0)
+      memset(p, ' ', len);
+    if (p == s || subs)
+      continue;
+    const char *code = NULL;
+    size_t n = 0;
+    LangMask dubs = p > s + from ? dubs_joined(s, p, &n) : 0;
+    if (dubs) {
+      const char *q = p + n + strspn(p + n, "._-)] "), *e = p; /* no subtitles' ("[ES] Subs", "Subs Esp-Eng") */
+      char next[12] = "", before[12] = "";
+      for (size_t z = 0; z < sizeof next - 1 && alnum_at(s, q + z); z++)
+        next[z] = (char)tolower((unsigned char)q[z]);
+      while (e > s && strchr("._-([ ", e[-1]))
+        e--;
+      const char *b = e;
+      while (b > s && alnum_at(s, b - 1))
+        b--;
+      for (size_t z = 0; z < sizeof before - 1 && b + z < e; z++)
+        before[z] = (char)tolower((unsigned char)b[z]);
+      if (!subs_next(next, strlen(next)) && !subs_word(before, strlen(before)))
+        m |= dubs | run_codes(s, s + from, p, p + n);
+      p += n - 1;
+      continue;
+    }
+    for (size_t k = 0; k < sizeof T4 / sizeof *T4 && end && p > s + end && p[-1] != '-' && !code; k++)
+      if (!strncmp(p, T4[k][0], n = strlen(T4[k][0])) && !alnum_at(s, p + n))
+        code = T4[k][1];
+    for (size_t k = 0; k < sizeof R / sizeof *R && !code; k++)
+      if (!strncasecmp(p, R[k][0], n = strlen(R[k][0])) && !alnum_at(s, p + n))
+        code = R[k][1];
+    if (!code)
+      continue;
+    const char *q = p + n + strspn(p + n, "._- "), *e = p; /* no subtitles' ("SUB PL", "PL SUBBED") */
+    while (e > s && strchr("._- ", e[-1]))
+      e--;
+    const char *b = e;
+    while (b > s && alnum_at(s, b - 1))
+      b--;
+    char w[2][12] = { "", "" };
+    for (int k = 0; k < 2; k++) {
+      const char *f = k ? b : q;
+      size_t z = 0;
+      for (; alnum_at(s, f + z) && z < sizeof w[k] - 1; z++)
+        w[k][z] = (char)tolower((unsigned char)f[z]);
+      w[k][z] = 0;
+    }
+    if (!strcmp(code, "spa") && n == 4 && (!strcmp(w[1], "full") || !strcmp(w[1], "original")))
+      continue; /* the actors */
+    if (!subs_next(w[0], strlen(w[0])) && !subs_word(w[1], strlen(w[1])))
+      m |= LBIT(lang_index(code)) | run_codes(s, s + end, p, p + n) |
+           (!strcmp(w[0], "en") || !strcmp(w[1], "en") ? LBIT(lang_index("eng")) : 0);
+  }
+  return m;
+}
+/* the sound is named from q on: a sign, or a separator and the word */
+static int sound_at(const char *q, const char **after) {
+  if (*q && strchr("|/;,", *q)) {
+    q += 1 + strspn(q + 1, " ");
+    if (!strncasecmp(q, "audio ", 6) && lang_next(q + 6)) {
+      *after = q + 6;
+      return 1;
+    }
+    return line_label(q, after) == 1;
+  }
+  return !strncmp(q, "\xf0\x9f\x94\x8a", 4) && line_label(q, after) == 1; /* 🔊 */
 }
 /* the languages of one labelled line: as any text, and its two-letter codes in either case ("pt-BR · en · es") */
 static LangMask line_langs(const char *raw) {
@@ -797,7 +1332,7 @@ static LangMask line_langs(const char *raw) {
    any is all of it, a line labelled subtitles is subtitles only (*subs), the rest as before. Brazilian releases say it
    in a word: DUBLADO (already Portuguese) or LEGENDADO, the original with Portuguese subtitles, its 🇧🇷 those */
 static LangMask langs_named(const Stream *s, const char *raw, const char *l, LangMask *subs) {
-  LangMask aud = 0, sub = 0, m;
+  LangMask aud = 0, sub = 0, tags = 0, m;
   int subLines = 0;
   char rest[2048];
   size_t r = 0;
@@ -812,13 +1347,30 @@ static LangMask langs_named(const Stream *s, const char *raw, const char *l, Lan
       int kind = line_label(line, &after);
       if (kind == 1) {
         char part[1024];
-        size_t k2 = subs_from(after);
-        sub |= line_langs(after + k2);
+        const char *st;
+        size_t k2 = subs_from(after, &st);
+        sub |= line_langs(st);
         snprintf(part, sizeof part, "%.*s", (int)k2, after);
         aud |= line_langs(part);
       } else if (kind == 2) {
         sub |= line_langs(after);
         subLines = 1;
+      } else if (curLangs) {
+        const char *st;
+        size_t k2 = subs_from(line, &st);
+        for (const char *q = st; *q; q++) /* the sound, named after them ("Subs: EN | Audio: French") */
+          if (sound_at(q, &after)) {
+            aud |= line_langs(after);
+            line[q - line] = 0;
+            break;
+          }
+        sub |= line_langs(st);
+        line[k2] = 0;
+        char bare[sizeof line];
+        no_accents(line, bare, sizeof bare);
+        memcpy(line, bare, strlen(bare) + 1);
+        tags |= tags_named(line);
+        title_blank(line);
       }
       if (kind != 2 && r + n + 2 < sizeof rest)
         r += (size_t)snprintf(rest + r, sizeof rest - r, "%s ", line);
@@ -827,11 +1379,11 @@ static LangMask langs_named(const Stream *s, const char *raw, const char *l, Lan
     }
   if (aud)
     m = aud; /* the addon says which */
-  else if (subLines) {
+  else if (subLines || curLangs) {
     char rl[2048];
     lower(rest, rl, sizeof rl);
     blank(rl, "._-[]()");
-    m = langs_in(rest, rl);
+    m = tags | langs_in(rest, rl);
   } else
     m = langs_in(raw, l);
   int pt = lang_index("por");
@@ -854,15 +1406,38 @@ static int lang_index(const char *code) {
 int best_lang_known(const char *code) {
   return lang_index(code) >= 0;
 }
-static int is_multi(const char *l) { /* a MULTI / dual-audio release, whose tracks the text rarely lists */
-  return has_word(l, "multi") || has_word(l, "dual") || strstr(l, "multi audio") != NULL;
+/* a MULTI / dual-audio release, whose tracks the text rarely lists; "German DL" is one. "Multi-Subs" is not */
+/* a globe for "several languages": the Americas' one (Comet, Jackettio: "🌎/🇫🇷"), or the plain one in the stream's name
+   (WebStreamr: "🌐 🇩🇪"). Before words it only opens a line ("🌐 English") */
+static int globe_multi(const char *t, const char *globe) {
+  for (const char *p = t; (p = strstr(p, globe)); p += 4) {
+    const char *q = p + 4 + strspn(p + 4, " /");
+    if (!*q || !strncmp(q, "\xf0\x9f", 2))
+      return 1;
+  }
+  return 0;
+}
+static int is_multi(const Stream *s, const char *l) {
+  if (globe_multi(l, "\xf0\x9f\x8c\x8e") || globe_multi(s->name, "\xf0\x9f\x8c\x90"))
+    return 1;
+  static const char *const W[] = { "multi", "dual" };
+  for (int k = 0; k < 2; k++)
+    for (const char *p = l; (p = strstr(p, W[k])); p++) {
+      size_t n = strlen(W[k]), m = 0;
+      const char *q = p + n + strspn(p + n, " ");
+      while (wch((unsigned char)q[m]))
+        m++;
+      if (word_at(l, p, n, 1, 1) && !(m && subs_word(q, m)))
+        return 1;
+    }
+  return has_word(l, "german dl");
 }
 /* with curLangs: 0 names the first language, 1 the second, 2 none named / English / multi, 3 only others; -1 none
    wanted (Auto audio track off) */
 static int tier_of(const Stream *s, const char *raw, const char *l, LangMask *mOut, LangMask *subs) {
   int ip = lang_index(curLangs->pri), ifb = lang_index(curLangs->fb), ie = lang_index("eng");
   LangMask m = langs_named(s, raw, l, subs);
-  int multi = is_multi(l);
+  int multi = is_multi(s, l);
   if (mOut)
     *mOut = m;
   if (ip < 0)
@@ -897,7 +1472,7 @@ static int lang_score(const Stream *s, const char *raw, const char *l) {
     if (ia < 0)
       ia = ie; /* (no audio language set: English) */
     m = langs_named(s, raw, l, &sub);
-    int multi = is_multi(l);
+    int multi = is_multi(s, l);
     if (ia >= 0 && m) {
       if (m & LBIT(ia))
         sc += 60;
@@ -921,7 +1496,58 @@ static int lang_score(const Stream *s, const char *raw, const char *l) {
   return sc;
 }
 /* the source a stream's text names: REMUX 4, BluRay 3, WEB 2, HDTV 1, none 0 (l: lowered, blanked text) */
+/* two pictures in one frame ("3D HSBS"): on a screen that is not told, both show side by side, squeezed. l: lowercased,
+   blanked. "3D" alone counts behind the year or the resolution: before them it is a title's ("Jackass 3D 2010") */
+/* "3D" right behind the year or the resolution, on one line */
+static int line_3d(const char *p, size_t n) {
+  static const char *const RES[] = { "2160p", "1080p", "1080i", "720p", "576p", "480p", "4k", "uhd" };
+  char l[512];
+  snprintf(l, sizeof l, "%.*s", (int)(n < sizeof l ? n : sizeof l - 1), p);
+  lower(l, l, sizeof l);
+  blank(l, "._-[]()");
+  for (const char *at = l; (at = strstr(at, "3d")); at += 2) {
+    if (!word_at(l, at, 2, 1, 1))
+      continue;
+    const char *e = at;
+    while (e > l && e[-1] == ' ')
+      e--;
+    const char *b = e;
+    while (b > l && wch((unsigned char)b[-1]))
+      b--;
+    if (e - b == 4 && strspn(b, "0123456789") == 4 && (!strncmp(b, "19", 2) || !strncmp(b, "20", 2)))
+      return 1;
+    for (size_t i = 0; i < sizeof RES / sizeof *RES; i++)
+      if ((size_t)(e - b) == strlen(RES[i]) && !strncmp(b, RES[i], (size_t)(e - b)))
+        return 1;
+  }
+  return 0;
+}
+static int named_3d(const Stream *s, const char *l) {
+  static const char *const W[] = { "hsbs", "h sbs", "half sbs", "half ou", "h ou" };
+  static const char *const WITH[] = { "sbs", "ou", "hou", "full sbs", "full ou" };
+  for (size_t i = 0; i < sizeof W / sizeof *W; i++)
+    if (has_word(l, W[i]))
+      return 1;
+  if (!has_word(l, "3d"))
+    return 0;
+  for (size_t i = 0; i < sizeof WITH / sizeof *WITH; i++)
+    if (has_word(l, WITH[i]))
+      return 1;
+  /* (each line by itself: an addon's name ends in "1080p", and the show below it may be "3D Kanojo") */
+  const char *src[3] = { s->name, s->title, s->filename };
+  for (int k = 0; k < 3; k++)
+    for (const char *p = src[k]; *p; p += strspn(p, "\r\n")) {
+      size_t n = strcspn(p, "\r\n");
+      if (line_3d(p, n))
+        return 1;
+      p += n;
+    }
+  return 0;
+}
 static int quality_rank(const char *l) {
+  if ((strstr(l, "dvd remux") || strstr(l, "dvdremux") || strstr(l, "remux dvd")) && !strstr(l, "hd dvd") &&
+      !strstr(l, "hddvd"))
+    return 0; /* (a DVD's: no better than its 480 lines) */
   return strstr(l, "remux")                                                                           ? 4
          : (strstr(l, "bluray") || strstr(l, "blu ray") || strstr(l, "bdrip") || strstr(l, "brrip")) ? 3
          : (strstr(l, "webdl") || strstr(l, "web dl") || strstr(l, "webrip") || has_word(l, "web"))  ? 2
@@ -985,17 +1611,114 @@ const char *best_source_of(const char *label) {
   static const char *const N[] = { "", "HDTV", "WEB", "Blu-ray", "REMUX" };
   return N[quality_rank(t)];
 }
+static void one_space(char *s) { /* runs of spaces as one, none at the ends */
+  char *o = s;
+  for (const char *p = s; *p; p++)
+    if (*p != ' ' || (o > s && o[-1] != ' '))
+      *o++ = *p;
+  while (o > s && o[-1] == ' ')
+    o--;
+  *o = 0;
+}
+/* l (lowercased, its separators blanked) has one of the words, or runs of words, between list's commas: whole ones, in
+   any case, "x265-ABC" as "x265 abc" */
+static int has_avoided(const char *l, const char *list) {
+  char t[2048], w[BEST_AVOID_MAX];
+  snprintf(t, sizeof t, "%s", l);
+  one_space(t);
+  lower(list, w, sizeof w);
+  blank(w, "._-[]()");
+  static const char *const COMMA[] = { "\xd8\x8c", "\xef\xbc\x8c", "\xe3\x80\x81", ";" }; /* the other keyboards' */
+  for (unsigned i = 0; i < sizeof COMMA / sizeof *COMMA; i++)
+    for (char *p = w; (p = strstr(p, COMMA[i]));) {
+      memset(p, ' ', strlen(COMMA[i]));
+      *p = ',';
+    }
+  for (char *p = w, *next; p; p = next) {
+    if ((next = strchr(p, ',')))
+      *next++ = 0;
+    one_space(p);
+    if (*p && has_word(t, p))
+      return 1;
+  }
+  return 0;
+}
+/* the film named Cam and no recording: the word right before a year, as "Cam 2018" or "Cam (2018)" */
+static int cam_title(const char *p) {
+  p += strcspn(p, " ");
+  p += strspn(p, " ");
+  return (!strncmp(p, "19", 2) || !strncmp(p, "20", 2)) && strspn(p, "0123456789") == 4;
+}
+/* the film's name, or its file's, begins so: a "CAM 2024" further on is a recording ("Moana 2 CAM 2024") */
+static int cam_film(const Stream *s) {
+  const char *sep = strrchr(s->filename, '/');
+  for (int i = 0; i < 2; i++)
+    for (const char *p = i ? (sep ? sep + 1 : s->filename) : s->title; p; p = strchr(p, '\n')) {
+      char l[64];
+      while (*p && !wch((unsigned char)*p))
+        p++;
+      lower(p, l, sizeof l);
+      blank(l, "._-[]()\n");
+      if (!strncmp(l, "cam ", 4) && cam_title(l))
+        return 1;
+    }
+  return 0;
+}
+/* an addon that sends no file name writes it on a line of the text: "Show.1080i.HDTV.H264-GRP.ts". With a group before
+   it, that is the ending too */
+static void drop_ts(const char *title, char *l) {
+  for (const char *p = title, *e; *p; p = *e ? e + 1 : e) {
+    e = p + strcspn(p, "\n");
+    const char *q = e;
+    while (q > p && (q[-1] == ' ' || q[-1] == '\r'))
+      q--;
+    if (q - p < 5 || strncasecmp(q - 3, ".ts", 3))
+      continue;
+    const char *g = q - 3;
+    while (g > p && isalnum((unsigned char)g[-1]))
+      g--;
+    if (g == q - 3 || g == p || g[-1] != '-')
+      continue;
+    char f[96];
+    snprintf(f, sizeof f, "%.*s", (int)(q - g + 1), g - 1);
+    lower(f, f, sizeof f);
+    size_t n = strlen(f);
+    for (char *at = l; n && (at = strstr(at, f)); at += n)
+      if (!wch((unsigned char)at[n]))
+        memset(at + n - 3, ' ', 3);
+  }
+}
+/* recorded in a cinema, or a copy meant for reviewers: t, the stream's text, names one of these */
+static int in_cinema(const Stream *s, const char *t) {
+  static const char *const W[] = { "camrip", "hdcam",    "hdcamrip", "hqcam",  "ts",       "tsrip",
+                                   "hdts",   "hdtsrip",  "telesync", "tc",     "hdtc",     "telecine",
+                                   "scr",    "screener", "dvdscr",   "predvd", "predvdrip" };
+  char l[2048], f[sizeof s->filename];
+  lower(t, l, sizeof l);
+  lower(s->filename, f, sizeof f);
+  size_t n = strlen(f);
+  if (n > 3 && !strcmp(f + n - 3, ".ts")) /* a file ending, no telesync */
+    for (char *p = l; (p = strstr(p, f)); p += n)
+      memset(p + n - 3, ' ', 3);
+  drop_ts(s->title, l);
+  blank(l, "._-[]()");
+  for (size_t i = 0; i < sizeof W / sizeof *W; i++)
+    if (has_word(l, W[i]))
+      return 1;
+  int film = -1;
+  for (const char *p = l; (p = strstr(p, "cam")); p += 3)
+    if (word_at(l, p, 3, 1, 1) && (!cam_title(p) || !(film < 0 ? (film = cam_film(s)) : film)))
+      return 1;
+  return 0;
+}
 static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestRate *o, int *resOut) {
   char t[2048], l[2048];
   best_stream_info(s, t, sizeof t);
   lower(t, l, sizeof l);
   blank(l, "._-[]()");
   int p2p = s->p2p;
-  static const char *CAM[] = { "cam", "camrip",   "hdcam", "ts",       "hdts",  "telesync",
-                               "tc",  "telecine", "scr",   "screener", "dvdscr" };
-  for (size_t i = 0; i < sizeof CAM / sizeof CAM[0]; i++)
-    if (has_word(l, CAM[i]))
-      return 0;
+  if (in_cinema(s, t))
+    return 0;
   if (!p2p) {
     char nt[1100], raw[1100];
     snprintf(raw, sizeof raw, "%s %s", s->name, s->title);
@@ -1091,7 +1814,10 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   o->res = r;
   o->weak = weak;
   o->noPicture = has_word(l, "av1") && !c->av1;
+  o->is3d = named_3d(s, l);
   o->sized = mb > 0;
+  o->mb = mb;
+  o->avoid = curOrd && curOrd->avoid[0] && has_avoided(l, curOrd->avoid);
   o->tier = curLangs ? tier_of(s, t, l, NULL, NULL) : -1;
   o->rank = qrank;
   o->place = 0;
@@ -1129,12 +1855,10 @@ static int rate(const Stream *s, const TvCaps *c, double mbps, double dur, BestR
   }
   if (p2p) {
     if (sd >= 0) {
-      char n[16];
-      snprintf(n, sizeof n, "%d", sd);
-      snprintf(parts[np++], 48, "%s", T1("{n} seeds", "n", n));
+      snprintf(parts[np++], 48, "%s", sd == 1 ? T("1 seed") : Tn("{n} seeds", sd));
     }
   } else
-    snprintf(parts[np++], 48, "%s", T("Direct"));
+    snprintf(parts[np++], 48, "%s", best_stream_kind(s) == BEST_K_DEBRID ? T("Debrid") : T("Direct"));
   size_t k = 0;
   o->sum[0] = 0;
   for (int i = 0; i < np; i++)
@@ -1178,9 +1902,18 @@ static int fits_line(const BestRate *r) {
    type last, a P2P stream first when P2P is preferred), the highest resolution (never above the panel's or the
    ceiling set), sound that plays here, and the score. When neither fits, the same preferences, resolution and sound,
    then the lighter one (the lower average bitrate), then the score. Ties keep the addon order. */
-/* the preferences' place in the ranking, right after "fits the line": a source type the user unticked loses (1 the
-   candidate wins, -1 loses, 0 level); with p2p set (and p2pFirst) a P2P stream beats a direct one. Defaults: 0 */
+/* the preferences' place in the ranking, right after "fits the line": a file over the largest size loses, then a source
+   type the user unticked (1 the candidate wins, -1 loses, 0 level); with p2p set (and p2pFirst) a P2P stream beats a
+   direct one. Defaults: 0 */
+static int too_large(const BestRate *r, const BestOrder *ord) { /* (GB as the addons write them; not known: it stays) */
+  return ord && ord->maxGB > 0 && r->sized && r->mb > ord->maxGB * 1024.0;
+}
 static int pref_cmp(const BestRate *a, const BestRate *b, const BestOrder *ord, int p2pFirst) {
+  int la = too_large(a, ord), lb = too_large(b, ord);
+  if (la != lb)
+    return la < lb ? 1 : -1;
+  if (la && a->mb != b->mb)
+    return a->mb < b->mb ? 1 : -1;
   unsigned m = qmask_of(ord);
   if (m != 15u) {
     int qa = qok_of(a, m), qb = qok_of(b, m);
@@ -1197,6 +1930,8 @@ static int pref_cmp(const BestRate *a, const BestRate *b, const BestOrder *ord, 
 static int better_rate(const BestRate *candidate, const BestRate *best, const BestOrder *ord) {
   if (!best->s)
     return 1;
+  if (candidate->avoid != best->avoid)
+    return !candidate->avoid;
   int fits = fits_line(candidate);
   int bestFits = fits_line(best);
   if (fits != bestFits)
@@ -1261,6 +1996,7 @@ void best_order_parse(const char *list, BestOrder *o) {
 void best_order_for(const char *rank, const char *list, BestOrder *o) {
   if (rank && !strcmp(rank, "lang")) {
     best_order_parse("lang,res,quality,size,direct,addon", o);
+    o->byLang = 1;
   } else if (rank && !strcmp(rank, "custom")) {
     best_order_parse(list, o);
   } else {
@@ -1331,10 +2067,12 @@ static int better_ord(const BestRate *candidate, const BestRate *best, const Bes
   int fits = fits_line(candidate);
   int bestFits = fits_line(best);
   int langFirst = ord->n > 0 && ord->c[0] == BEST_C_LANG;
+  if (!langFirst && candidate->avoid != best->avoid)
+    return !candidate->avoid;
   if (!langFirst && fits != bestFits)
     return fits;
   if (!langFirst) {
-    int pd = pref_cmp(candidate, best, ord, 0);
+    int pd = pref_cmp(candidate, best, ord, ord->byLang);
     if (pd)
       return pd > 0;
   }
@@ -1352,9 +2090,11 @@ static int better_ord(const BestRate *candidate, const BestRate *best, const Bes
     if (d)
       return d > 0;
     if (i == 0 && langFirst) {
+      if (candidate->avoid != best->avoid)
+        return !candidate->avoid;
       if (fits != bestFits)
         return fits;
-      int pd = pref_cmp(candidate, best, ord, 0);
+      int pd = pref_cmp(candidate, best, ord, ord->byLang);
       if (pd)
         return pd > 0;
     }
@@ -1377,6 +2117,8 @@ static int better_ord(const BestRate *candidate, const BestRate *best, const Bes
   return candidate->sc > best->sc;
 }
 static int better_by(const BestRate *candidate, const BestRate *best, const BestOrder *ord) {
+  if (best->s && candidate->is3d != best->is3d)
+    return !candidate->is3d; /* (nothing else makes up for a picture nobody can watch) */
   return !ord || ord->picture || !ord->n ? better_rate(candidate, best, ord) : better_ord(candidate, best, ord);
 }
 /* the addons' installations in the viewer's order, for the pick running (none: every stream has place 0) */
@@ -1387,6 +2129,10 @@ static int prio_at(const unsigned long long *prio, int n, unsigned long long key
   while (i < n && prio[i] != key)
     i++;
   return i;
+}
+/* a video on YouTube's own player: YouTube gives most of them to no other app, so any other stream goes before it */
+static int on_youtube(const Stream *s) {
+  return !strncmp(s->url, "ytid:", 5);
 }
 static const Stream *pick_ord(const Stream *const *list, int n, double durMin, const TvCaps *c, double mbps,
                               BestRate *out, const BestOrder *ord) {
@@ -1406,7 +2152,8 @@ static const Stream *pick_ord(const Stream *const *list, int n, double durMin, c
     if (list[i] && list[i]->url[0] && !(stype_no_p2p(ord) && is_p2p(list[i])) &&
         rate(list[i], c, mbps, durMin, &candidate, NULL)) {
       candidate.place = prio_at(curPrio, nCurPrio, list[i]->addonKey);
-      if (better_by(&candidate, &best, ord))
+      int yt = on_youtube(list[i]), was = best.s && on_youtube(best.s);
+      if (best.s && yt != was ? was : better_by(&candidate, &best, ord))
         best = candidate;
     }
   curOrd = wasOrd;
@@ -1447,21 +2194,48 @@ void best_first_answered(BestFirst *f, int idx) {
   if (idx >= 0 && idx < BEST_FIRST_ADDONS)
     f->ans[idx] = 1;
 }
-void best_first_offer(BestFirst *f, const Stream *items, int n, int gi, int (*ok)(const Stream *)) {
+static int stream_avoided(const Stream *s, const char *list) {
+  char t[2048], l[2048];
+  if (!list || !list[0])
+    return 0;
+  best_stream_info(s, t, sizeof t);
+  lower(t, l, sizeof l);
+  blank(l, "._-[]()");
+  return has_avoided(l, list);
+}
+void best_first_offer(BestFirst *f, const Stream *items, int n, int gi, int (*ok)(const Stream *), const char *avoid) {
   best_first_answered(f, gi);
   for (int i = 0; i < n; i++) {
     if (!items[i].url[0] || (ok && !ok(&items[i])))
       continue;
-    if (!f->have || gi < f->at) { /* (strictly lower: on a tie the earlier one stays) */
+    if (stream_avoided(&items[i], avoid)) { /* (the first of them is kept for when nothing else comes) */
+      if (!f->haveAvoided || gi < f->avoidedAt) {
+        f->avoided = items[i];
+        f->haveAvoided = 1;
+        f->avoidedAt = gi;
+      }
+      continue;
+    }
+    int yt = on_youtube(&items[i]);
+    if (!f->have || (yt == f->yt ? gi < f->at : !yt)) { /* (strictly lower: on a tie the earlier one stays) */
       f->pick = items[i];
       f->have = 1;
       f->at = gi;
+      f->yt = yt;
     }
-    break;
+    if (!yt) /* (YouTube's player: this addon may have a file further down) */
+      break;
   }
 }
 const Stream *best_first_ready(const BestFirst *f, int waitedOut, int *at) {
-  if (!f->have)
+  if (!f->have) {
+    if (!waitedOut || !f->haveAvoided)
+      return NULL; /* (any addon may still have one without those words) */
+    if (at)
+      *at = f->avoidedAt;
+    return &f->avoided;
+  }
+  if (f->yt && !waitedOut) /* (with only YouTube's player so far, the other addons are heard too) */
     return NULL;
   for (int g = 0; !waitedOut && g < f->at && g < BEST_FIRST_ADDONS; g++)
     if (!f->ans[g])
@@ -1512,7 +2286,7 @@ int best_audio_hidden(const Stream *s, const char *const *codes, int n) {
   static const BestLangs strict = { "eng", "", "" }; /* any set languages turn on the strict reading of audio words */
   char l[2048];
   LangMask m = audio_named(s, &strict, l, sizeof l, NULL);
-  return m && !(m & want) && !is_multi(l);
+  return m && !(m & want) && !is_multi(s, l);
 }
 int best_src_tier(const Stream *s, const BestLangs *langs, int showAll) {
 #ifndef SB_BEST_PURE
@@ -1588,7 +2362,7 @@ int best_langs_eq(const BestLangs *a, const BestLangs *b) {
 static int ideal_ord(const BestRate *r, const TvCaps *c, double mbps, const BestLangs *langs, const BestOrder *ord) {
   if (!r || !r->s || !c || !isfinite(mbps) || mbps <= 0)
     return 0;
-  if (r->res != ceiling_of(c, ord) || r->s->p2p || !qok_of(r, qmask_of(ord)))
+  if (r->res != ceiling_of(c, ord) || r->s->p2p || !qok_of(r, qmask_of(ord)) || too_large(r, ord) || r->avoid)
     return 0; /* (the user's ceiling is the "panel" here) */
   if (stype_first(ord) && kind_rank(ord, r->s) != 2)
     return 0; /* another kind of stream is wanted first (with P2P first nothing is ever ideal): a later one may be it */
@@ -1596,7 +2370,7 @@ static int ideal_ord(const BestRate *r, const TvCaps *c, double mbps, const Best
     return 0;
   if (r->s->cache == STREAM_CACHE_PENDING || !r->sized)
     return 0;
-  if (r->mute || r->weak || !fits_line(r))
+  if (r->mute || r->weak || r->is3d || !fits_line(r))
     return 0;
   return !langs || !langs->pri[0] || best_lang_tier(r->s, langs) == 0;
 }
@@ -1793,7 +2567,7 @@ void best_stream_tags(const Stream *s, const BestLangs *langs, const char *title
   int first[2] = { langs ? lang_index(langs->pri) : -1, langs ? lang_index(langs->fb) : -1 }, n = 0, total = 0;
   for (int i = 0; i < NLANG; i++)
     total += (m >> i) & 1;
-  o->multi = has_word(b, "multi") || has_word(b, "dual") || strstr(b, "multi audio") != NULL;
+  o->multi = is_multi(s, b);
   size_t k = 0;
   for (int pass = 0; pass < 3 && n < 3; pass++)
     for (int i = 0; i < NLANG && n < 3; i++) {
@@ -1802,12 +2576,15 @@ void best_stream_tags(const Stream *s, const BestLangs *langs, const char *title
       int rank = i == first[0] ? 0 : i == first[1] ? 1 : 2;
       if (rank != pass)
         continue;
+      char tag[4];
+      snprintf(tag, sizeof tag, "%s", LANG[i].code); /* (Catalan, Galician and Basque: by three letters) */
+      for (char *c = tag; *c; c++)
+        *c = (char)toupper((unsigned char)*c);
       for (size_t q = 0; q < sizeof ISO2 / sizeof ISO2[0]; q++)
-        if (!strcmp(ISO2[q][0], LANG[i].code)) {
-          k += (size_t)snprintf(o->langs + k, sizeof o->langs - k, "%s%s", n ? " \xc2\xb7 " : "", ISO2[q][1]);
-          n++;
-          break;
-        }
+        if (!strcmp(ISO2[q][0], LANG[i].code))
+          snprintf(tag, sizeof tag, "%s", ISO2[q][1]);
+      k += (size_t)snprintf(o->langs + k, sizeof o->langs - k, "%s%s", n ? " \xc2\xb7 " : "", tag);
+      n++;
     }
   if (total > n)
     snprintf(o->langs + k, sizeof o->langs - k, " +%d", total - n);
@@ -1884,6 +2661,9 @@ static void best_prefs_read(BestOrder *o) {
     p = *e ? e + 1 : e;
   }
   o->qmask = m == 15u ? 0 : m; /* none (or all) ticked: no effect */
+  int gb = atoi(store_get("prefMaxGB", "0"));
+  o->maxGB = gb > 0 ? gb : 0;
+  snprintf(o->avoid, sizeof o->avoid, "%s", store_get("prefAvoid", ""));
 }
 void best_order_load(BestOrder *o) {
   best_order_for(store_get("autoBestRank", "picture"), store_get("autoBestOrder", ""), o);
@@ -1932,7 +2712,13 @@ int best_runtime(const cJSON *meta) {
     snprintf(b, sizeof b, "%s", rt->valuestring);
   else if (cJSON_IsNumber(rt))
     snprintf(b, sizeof b, "%g", rt->valuedouble);
-  return sb_runtime_min(b);
+  int told = sb_runtime_min(b), eps = 0;
+  if (!strcmp(js_str(meta, "type", ""), "movie") || !strncmp(js_str(meta, "id", ""), "kitsu:", 6))
+    return told; /* (Kitsu has a length of its own for each show: a short of 2 minutes is told as one) */
+  const cJSON *v;
+  cJSON_ArrayForEach(v, meta ? js_arr(meta, "videos") : NULL)
+    eps += js_num(v, "season", 1) != 0;
+  return best_series_min(told, eps);
 }
 int best_dur(const cJSON *meta, const char *type) {
   int d = best_runtime(meta);
@@ -2431,12 +3217,26 @@ void best_skip(const Stream *s) {
   if (f)
     skip_add(f);
 }
-static int was_skipped(const Stream *s) {
-  unsigned long long h = url_hash(s->url), f = file_key(s);
+static int skipped_lately(unsigned long long h) {
   for (int i = 0; i < nSkipped && i < SKIPPED_MAX; i++)
-    if ((skipped[i] == h || (f && skipped[i] == f)) && app_now() - skippedAt[i] < SKIPPED_SEC)
+    if (skipped[i] == h && app_now() - skippedAt[i] < SKIPPED_SEC)
       return 1;
   return 0;
+}
+void best_skip_link(const Stream *s) {
+  if (!s || !s->url[0])
+    return;
+  unsigned long long f = file_key(s), once = f ^ 0x5bd1e9955bd1e995ull; /* (its first break, kept beside the rest) */
+  if (!f || skipped_lately(once)) {
+    best_skip(s);
+    return;
+  }
+  skip_add(url_hash(s->url));
+  skip_add(once);
+}
+static int was_skipped(const Stream *s) {
+  unsigned long long f = file_key(s);
+  return skipped_lately(url_hash(s->url)) || (f && skipped_lately(f));
 }
 int best_skipped(const Stream *s) {
   return was_skipped(s);
@@ -2482,8 +3282,7 @@ static void say(void) {
   size_t k = snprintf(t, sizeof t, "%s",
                       F.prefer ? T("Finding the closest source\xe2\x80\xa6") : T("Choosing the best stream"));
   if (F.n) {
-    snprintf(n, sizeof n, "%d", F.n);
-    k += snprintf(t + k, sizeof t - k, "  \xc2\xb7  %s", T1("{n} found", "n", n));
+    k += snprintf(t + k, sizeof t - k, "  \xc2\xb7  %s", Tn("{n} found", F.n));
   }
   if (slow && k < sizeof t) {
     snprintf(n, sizeof n, "%d", F.wait);
@@ -2535,6 +3334,52 @@ static int was_passed(const Stream *s) {
       return 1;
   return 0;
 }
+static struct {
+  char vid[80];
+  int is;
+} left;
+int best_lang_left(const char *vid) {
+  return strcmp(left.vid, vid) ? BEST_LEFT_NONE : left.is;
+}
+static int first_usable_and_fresh(const Stream *s);
+static int stream_res(const Stream *s) { /* 0: not named */
+  char t[2048];
+  best_stream_info(s, t, sizeof t);
+  return res_n(best_res_of(t));
+}
+/* won: the source that will play. Only what is sure is said: one in the language that a person could still play by hand
+   (a thin torrent, a file the debrid service has yet to fetch) is neither */
+static void left_find(const Stream *won) {
+  snprintf(left.vid, sizeof left.vid, "%s", F.vid);
+  left.is = BEST_LEFT_NONE;
+  const TvCaps *c = best_caps() ? best_caps() : &FALLBACK;
+  if (!best_lang_known(F.langs.pri) || !strcmp(F.langs.pri, "eng") || best_lang_tier(won, &F.langs) < 2)
+    return;
+  const BestLangs *langs = curLangs;
+  const BestOrder *ord = curOrd;
+  int out = 0, lower = 0, other = 0, wonRes = stream_res(won);
+  for (int i = 0; i < F.n && F.all && !other; i++) { /* ("first" mode keeps only its candidate) */
+    const Stream *s = &F.all[i];
+    BestRate r;
+    if (!s->url[0] || sb_stream_is_limit(s) || best_lang_tier(s, &F.langs))
+      continue;
+    int res = stream_res(s);
+    if (was_skipped(s) || res > (c->maxRes ? c->maxRes : 1080)) {
+      out++;
+      continue;
+    }
+    curLangs = &F.langs;
+    curOrd = &F.ord;
+    int plays = first_usable_and_fresh(s) && rate(s, c, best_net_mbps(), F.dur, &r, NULL);
+    curLangs = langs;
+    curOrd = ord;
+    if (plays && !F.first && res && res < wonRes)
+      lower++;
+    else
+      other++; /* (it came second for something else: its size, its seeds, the line) */
+  }
+  left.is = other ? BEST_LEFT_NONE : lower ? BEST_LEFT_LOWER : out ? BEST_LEFT_UNPLAYED : BEST_LEFT_NONE;
+}
 static int first_usable_and_fresh(const Stream *s) {
   if (sb_stream_is_limit(s) || was_skipped(s) || was_passed(s))
     return 0;
@@ -2545,7 +3390,7 @@ static int first_usable_and_fresh(const Stream *s) {
 /* An early pick (best_pick_is_ideal: the panel's resolution, the wanted language, a direct stream) can hardly be
    bettered only for the presets: the web app's score and the language preset. A custom order (the addon criterion
    included) always waits for every addon or the timeout */
-static int order_allows_early(const BestOrder *o) {
+int best_order_early(const BestOrder *o) {
   if (o->picture || !o->n)
     return 1;
   BestOrder lang;
@@ -2668,7 +3513,7 @@ static void decide(int force) {
     r = F.rank;
     b = r.s;
     if (early) {
-      if (!F.durKnown || !ideal_ord(&r, c, mbps, &F.langs, &F.ord) || !order_allows_early(&F.ord))
+      if (!F.durKnown || !ideal_ord(&r, c, mbps, &F.langs, &F.ord) || !best_order_early(&F.ord))
         return;
       fprintf(stderr, "[best] early pick after %.1f s, %d streams so far\n", el, F.n);
     }
@@ -2694,7 +3539,7 @@ static void decide(int force) {
       memset(&none, 0, sizeof none);
       const char *nm = subs_lang_name(F.langs.pri);
       snprintf(none.sum, sizeof none.sum, "%s",
-               T1("No stream in {lang}. Pick one from the list", "lang", nm ? T(nm) : F.langs.pri));
+               T1("No stream in {lang}. Pick one from the list", "lang", nm ? i18n_lang_said(nm) : F.langs.pri));
       F.fin = 1;
       BestDoneCb cb = F.cb;
       void *ud = F.ud;
@@ -2705,6 +3550,7 @@ static void decide(int force) {
       return;
     }
   }
+  left_find(b);
   F.fin = 1;
   char info[2048];
   best_stream_info(b, info, sizeof info);
@@ -2754,7 +3600,7 @@ static void on_part(StreamGroup *g, int gi, void *ud) {
         }
       }
     if (F.first) {
-      best_first_offer(&F.fs, g->items, g->n, place_of(gi), first_usable_and_fresh);
+      best_first_offer(&F.fs, g->items, g->n, place_of(gi), first_usable_and_fresh, F.ord.avoid);
       if (g->n > 0 && g->n <= INT_MAX - F.n)
         F.n += g->n;
     } else if (g->n > 0 && g->n <= INT_MAX - F.n) {
@@ -2826,7 +3672,9 @@ unsigned best_choose_ex(const char *type, const char *vid, int durMin, BestStatu
   F.first = best_first_on();
   F.waitAll = best_wait_all();
   best_order_load(&F.ord);
-  F.noLangList = !playAnyLanguage && !strcmp(store_get("autoBestNoLang", "play"), "list");
+  /* (the row is there while the ranking looks at the language: with the picture first the choice does not count) */
+  F.noLangList = !playAnyLanguage && strcmp(store_get("autoBestRank", "picture"), "picture") &&
+                 !strcmp(store_get("autoBestNoLang", "play"), "list");
   F.tok = ++tokN;
   F.on = 1;
   F.wait = -1;

@@ -28,9 +28,12 @@ void anime_page_close(void); /* the tab went off: what the page keeps is let go 
 int anime_page_billboard(ItemList *out); /* top picks (or trending without a taste): up to 8; 0 = not yet */
 int anime_page_mylist(ItemList *out); /* the anime of the library (My List), newest first */
 /* the AniList cards of a list made IMDb cards where the map knows the id (see anime_map.h), seasons of one show folded
-   into one card, the user's own native-id history kept as it is. In place, never waits. Returns how many cards
-   changed or went (0: nothing) */
+   into one card. One the user has history of under a native id opens that id. In place, never waits. Returns how many
+   cards changed or went (0: nothing) */
 int anime_page_map_list(ItemList *l);
+/* one title about to be opened: the row under the focus and the billboard's title on show wait with their cards, and an
+   AniList id is one that few addons know */
+void anime_page_map_item(Item *it);
 /* the same; fold 0 only rewrites in place (no card moves: for rows with details asked by position) */
 int anime_page_map_list_k(ItemList *l, int fold);
 

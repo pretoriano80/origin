@@ -13,6 +13,7 @@
 #include <SDL2/SDL.h>
 
 static double bootAt, idleAt;
+static int idleLong; /* (sync_idle_due) */
 static int libBoot, addonBoot;
 static volatile int resumed; /* set from SDL's event watch, read once a frame */
 static volatile int purgeWanted; /* sent away on another thread: webOS lets pictures go after the grace period */
@@ -56,8 +57,11 @@ static void on_lib(int changed, void *ud) {
 }
 static void on_addons(int changed, void *ud) {
   (void)ud;
-  if (!changed)
+  if (changed <= 0)
     return;
+  sync_addons_came();
+}
+void sync_addons_came(void) {
   toast(T("Addons updated"), 2600, NULL);
   board_addons_changed();
   homeSettingsWanted = 0;
@@ -148,9 +152,9 @@ void sync_tick(void) {
     if (sb_signed_in())
       sb_sync_soon(1);
   } /* back from another app, or relaunched */
-  if (now - idleAt >= 240) {
+  if (sync_idle_due(&idleLong, now - idleAt, app_idle(), player_open() || app_away())) {
     idleAt = now;
-    if (!app_away() && app_idle() > 20 && sb_signed_in())
+    if (sb_signed_in())
       sb_sync_soon(0);
   }
   if (homeSettingsWanted && !nv_addons_pending()) {

@@ -77,6 +77,29 @@ int main(void) {
     text_upper_utf8(NULL, 5, 0);
   }
 
+  { /* a name typed: letters are counted, not bytes, and none goes in by half */
+    char b[64] = "";
+    CHECK(text_utf8_count("\xd0\x90\xd0\xbb"
+                          "a") == 3);
+    for (int i = 0; i < 25; i++)
+      text_utf8_add(b, sizeof b, 20, "\xd0\x90");
+    CHECK(text_utf8_count(b) == 20 && strlen(b) == 40);
+    CHECK(!text_utf8_add(b, sizeof b, 20, "a"));
+    b[0] = 0;
+    CHECK(text_utf8_add(b, sizeof b, 20, "\xe4\xb8\xad\xe6\x96\x87")); /* two letters in one go */
+    CHECK(text_utf8_count(b) == 2);
+    b[0] = 0;
+    for (int i = 0; i < 25; i++)
+      text_utf8_add(b, sizeof b, 20, "\xf0\x9f\x98\x80");
+    CHECK(strlen(b) == 60); /* 15 of 4 bytes: a 16th would not fit in 64 with its end */
+    CHECK(text_utf8_add(b, sizeof b, 20, "abcdef") && !strcmp(b + 60, "abc")); /* what fits */
+    char c[8] = "ab";
+    CHECK(!text_utf8_add(c, sizeof c, 20, "\b") && !text_utf8_add(c, sizeof c, 20, "\xd0") && !strcmp(c, "ab"));
+    CHECK(!text_utf8_add(c, sizeof c, 20, "") && !strcmp(c, "ab"));
+    char d[32] = "a name longer than it may"; /* (a name from elsewhere: nothing is added, nothing taken) */
+    CHECK(!text_utf8_add(d, sizeof d, 20, "x") && strlen(d) == 25);
+  }
+
   if (fails)
     return 1;
   printf("textcase: all checks passed\n");

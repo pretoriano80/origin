@@ -6,5 +6,6 @@ int history_registered(int service); /* this build, or this device's history-app
 void history_connect(int service, void (*changed)(void));
 void history_cancel(void);
 void history_disconnect(void);
+void history_tick(void); /* once a frame: asks again for a token that could not be renewed */
 void history_completed(const char *imdb, int series, int season, int episode);
 #endif

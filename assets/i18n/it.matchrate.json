@@ -1,4 +1,5 @@
 {
  "Match the film's frame rate": "Adatta alla frequenza del film",
- "The TV switches to the film's refresh rate; the screen goes black for a moment": "Il televisore passa alla frequenza di aggiornamento del film; lo schermo diventa nero per un attimo"
+ "The TV switches to the film's refresh rate; the screen goes black for a moment": "Il televisore passa alla frequenza di aggiornamento del film; lo schermo diventa nero per un attimo",
+ "The TV switches to the film's refresh rate; the screen goes black for a moment. Frame rate matching must be on in the Apple TV's own settings too (Video and Audio)": "Il televisore passa alla frequenza di aggiornamento del film; lo schermo diventa nero per un attimo. L'adattamento della frequenza fotogrammi deve essere attivo anche nelle impostazioni dell'Apple TV (Video e audio)"
 }

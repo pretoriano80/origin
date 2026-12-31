@@ -45,7 +45,8 @@ const char *store_get(const char *key, const char *fallback) {
   return cJSON_IsString(n) ? n->valuestring : fallback;
 }
 void store_set(const char *key, const char *v) {
-  store_set_node(key, cJSON_CreateString(v));
+  if (!store_get(key, NULL) || strcmp(store_get(key, NULL), v)) /* (the same again: nothing changes, as in the store) */
+    store_set_node(key, cJSON_CreateString(v));
 }
 unsigned store_serial(void) {
   return serial;
@@ -68,6 +69,9 @@ int sp_local_only(void) {
   return 0;
 }
 void sp_forget(void) {}
+void sp_keep_scope(cJSON *user) {
+  (void)user;
+}
 int device_kids_active(void) {
   return 0;
 }
@@ -89,11 +93,27 @@ const char *T(const char *en) {
   return en;
 }
 void nv_push_soon(void) {}
+int nv_signed_in(void) {
+  return 0;
+}
+int nv_profile_current(void) {
+  return 0;
+}
+const char *nv_user_key(void) {
+  return "";
+}
+const char *nv_email(void) {
+  return "";
+}
 int nv_logout(void) {
   return 0;
 }
 unsigned nv_lib_sync_age(void) {
   return 0;
+}
+void nv_sync_addons(void (*cb)(int, void *), void *ud) {
+  (void)cb;
+  (void)ud;
 }
 void nv_sync_library(void (*cb)(int, void *), void *ud) {
   (void)cb;
@@ -137,6 +157,7 @@ unsigned net_post_json(const char *url, const char *json, NetCb cb, void *ud) {
   asked[nAsked++].ud = ud;
   return 1;
 }
+static int refused; /* the server does not say whose account it is */
 static cJSON *item(const char *id, const char *mtime, double offset) {
   char j[512];
   snprintf(j, sizeof j,
@@ -146,6 +167,7 @@ static cJSON *item(const char *id, const char *mtime, double offset) {
            id, id, mtime, offset, id);
   return cJSON_Parse(j);
 }
+static const char *addonList; /* the account's addons, as JSON (NULL: an answer without a list) */
 static int answer(int status) { /* the oldest question; 0: none */
   if (!nAsked)
     return 0;
@@ -183,8 +205,19 @@ static int answer(int status) { /* the oldest question; 0: none */
     cJSON_Delete(res);
     res = cJSON_CreateObject();
     cJSON_AddStringToObject(res, "_id", owner);
+    cJSON_AddStringToObject(res, "email", "a@test");
+    if (refused) {
+      cJSON_Delete(res);
+      res = cJSON_CreateNull();
+    }
   }
   cJSON_Delete(body);
+  if (!strcmp(path, "addonCollectionGet")) {
+    cJSON_Delete(res);
+    res = cJSON_CreateObject();
+    if (addonList)
+      cJSON_AddItemToObject(res, "addons", cJSON_Parse(addonList));
+  }
   cJSON_AddItemToObject(o, dead ? "error" : "result", res);
   char *s = cJSON_PrintUnformatted(o);
   cJSON_Delete(o);
@@ -210,6 +243,7 @@ static void iso(char *out, size_t cap, long ahead) {
 }
 static void sign_in(void) {
   store_set("authKey", "key");
+  store_set_node("user", cJSON_Parse("{\"_id\":\"id0\"}"));
   cJSON_Delete(account);
   account = cJSON_CreateObject();
   told = pages = 0;
@@ -274,6 +308,39 @@ static void test_changed_meanwhile(void) {
   lib_set_progress("tt1", &it, "tt1", 300, 6000000, 1);
   answer_all();
   assert(st(lib_get("tt1"), "timeOffset") == 300 && st(cJSON_GetObjectItem(account, "tt1"), "timeOffset") == 300);
+  sb_forget_local();
+}
+/* closed during the sign-in, before the account's details came: asked for again with the addons until they are here. A
+   request that fails or is refused takes nothing away */
+static void test_details_again(void) {
+  sign_in();
+  store_remove("user");
+  sb_sync_addons(NULL, NULL);
+  assert(nAsked == 2 && !strcmp(asked[0].path, "getUser"));
+  sb_sync_addons(NULL, NULL); /* (it is still out: not twice) */
+  assert(nAsked == 3 && strcmp(asked[2].path, "getUser"));
+  answer(503);
+  answer_all();
+  assert(sb_signed_in() && !*sb_user_id());
+  sb_sync_addons(NULL, NULL);
+  assert(!strcmp(asked[0].path, "getUser"));
+  refused = 1;
+  answer_all();
+  refused = 0;
+  assert(sb_signed_in() && !strcmp(sb_auth_key(), "key") && !*sb_user_id());
+  sb_sync_addons(NULL, NULL);
+  answer_all();
+  assert(!strcmp(sb_user_id(), "u1") && !strcmp(sb_user_email(), "a@test"));
+  sb_sync_addons(NULL, NULL);
+  assert(nAsked == 1 && strcmp(asked[0].path, "getUser"));
+  answer_all();
+  /* another account's answer that comes late is not this one's */
+  store_remove("user");
+  sb_sync_addons(NULL, NULL);
+  sb_forget_local();
+  sign_in();
+  answer_all();
+  assert(!strcmp(sb_user_id(), "id0"));
   sb_forget_local();
 }
 /* signed out, and in with another account, with the first one's library still on its way */
@@ -352,6 +419,30 @@ static void test_no_request(void) {
   sb_pull_library(on_told, NULL);
   answer_all();
   assert(told == 2 && lib_get("tt1"));
+  sb_forget_local();
+}
+
+/* Sync now says one of three things: another list, the same one, or that the account could not be asked */
+static void test_addons(void) {
+  sign_in();
+  addonList = "[{\"transportUrl\":\"https://a.example/manifest.json\",\"manifest\":{\"id\":\"a\"}}]";
+  sb_sync_addons(on_told, NULL);
+  answer(200);
+  assert(told == 1 && toldChanged == 1);
+  sb_sync_addons(on_told, NULL);
+  answer(200);
+  assert(told == 2 && toldChanged == 0);
+  sb_sync_addons(on_told, NULL);
+  answer(0); /* no connection */
+  assert(told == 3 && toldChanged == -1);
+  addonList = NULL;
+  sb_sync_addons(on_told, NULL);
+  answer(200); /* (an error of the account's comes as an answer without a list) */
+  assert(told == 4 && toldChanged == -1 && cJSON_GetArraySize(store_node("addons")) == 1);
+  addonList = "[]";
+  sb_sync_addons(on_told, NULL);
+  answer(200); /* an empty answer takes nothing away */
+  assert(told == 5 && toldChanged == 0 && cJSON_GetArraySize(store_node("addons")) == 1);
   sb_forget_local();
 }
 
@@ -434,6 +525,7 @@ int main(void) {
   root = cJSON_CreateObject();
   test_large();
   test_changed_meanwhile();
+  test_details_again();
   test_sign_out();
   test_clock_behind();
   test_whole_times();
@@ -441,6 +533,7 @@ int main(void) {
   test_no_request();
   test_session_ended();
   test_sent_once();
+  test_addons();
   cJSON_Delete(account);
   cJSON_Delete(root);
   puts("library sync passed");

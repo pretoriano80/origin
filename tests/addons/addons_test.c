@@ -139,7 +139,7 @@ int main(void) {
     eq("an id too long to ask for", addon_id_short(huge, s3, sizeof s3) || s3[0] ? "kept" : "left out", "left out");
     /* more than are kept: the last ones are there, the first are gone */
     char last[64] = "";
-    for (int i = 0; i < 9000; i++) {
+    for (int i = 0; i < 17000; i++) {
       snprintf(id2, sizeof id2, "cnc:%070d", i);
       addon_id_short(id2, last, sizeof last);
     }

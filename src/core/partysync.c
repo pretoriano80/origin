@@ -1,4 +1,5 @@
 /* Nuvio's Watch Together: the data and the rules (partysync.h). */
+#include "core/utf8fit.h"
 #include "core/partysync.h"
 #include "core/json.h"
 #include <ctype.h>
@@ -100,8 +101,7 @@ static const cJSON *item(const cJSON *o, const char *k) {
   return v && !cJSON_IsNull(v) ? v : NULL;
 }
 static void copy_str(char *dst, size_t cap, const cJSON *o, const char *k) {
-  const char *s = js_str(o, k, "");
-  snprintf(dst, cap, "%s", s);
+  utf8_fit(dst, cap, js_str(o, k, ""));
 }
 /* a number another member or the server sent: finite and whole-number safe (up to 2^53), or not there at all, so no
    conversion below is ever out of range */

@@ -103,6 +103,35 @@ typedef struct {
   int have; /* an #EXTINF came, and no address yet */
 } Inf;
 
+/* "News;Public": a channel in several categories is shown in the first (";" also ends "&amp;") */
+static void first_group(char *g) {
+  char *from = g;
+  for (char *p = g; *p; p++) {
+    if (*p != ';')
+      continue;
+    const char *a = p;
+    while (a > from && (isalnum((unsigned char)a[-1]) || a[-1] == '#'))
+      a--;
+    if (p - a > 1 && a > from && a[-1] == '&') /* (no entity has one letter: "R&B;Soul") */
+      continue;
+    char one[128];
+    if (clean(from, p, one, sizeof one)) {
+      strcpy(g, one);
+      return;
+    }
+    from = p + 1; /* (nothing before it) */
+  }
+  if (from > g) {
+    char one[128];
+    clean(from, from + strlen(from), one, sizeof one);
+    strcpy(g, one);
+  }
+}
+static void group_of(const char *a, const char *b, char *out, size_t cap) {
+  clean(a, b, out, cap);
+  first_group(out);
+}
+
 static void attr_set(Inf *f, const char *key, size_t kn, const char *a, const char *b) {
   if (kn == 6 && !strncasecmp(key, "tvg-id", 6))
     clean(a, b, f->tvgId, sizeof f->tvgId);
@@ -110,35 +139,57 @@ static void attr_set(Inf *f, const char *key, size_t kn, const char *a, const ch
     clean(a, b, f->tvgName, sizeof f->tvgName);
   else if (kn == 8 && !strncasecmp(key, "tvg-logo", 8))
     clean(a, b, f->logo, sizeof f->logo);
+  else if (kn == 4 && !strncasecmp(key, "logo", 4) && !f->logo[0]) /* (Tvheadend's SAT>IP lists) */
+    clean(a, b, f->logo, sizeof f->logo);
   else if (kn == 11 && !strncasecmp(key, "group-title", 11))
-    clean(a, b, f->group, sizeof f->group);
+    group_of(a, b, f->group, sizeof f->group);
 }
-/* line: what follows "#EXTINF:"; end: its end (before the line break) */
-static void inf_parse(Inf *f, const char *p, const char *end) {
-  memset(f, 0, sizeof *f);
-  f->have = 1;
-  while (p < end && *p != ' ' && *p != ',' && *p != '\t') /* the duration */
+/* a key and its "=" at p: where the value begins, or NULL. (Spaces may stand round the "=" when a quote comes after) */
+static const char *key_at(const char *p, const char *end, const char **k, size_t *kn) {
+  *k = p;
+  while (p < end && (isalnum((unsigned char)*p) || *p == '-' || *p == '_'))
     p++;
+  *kn = (size_t)(p - *k);
+  const char *eq = p;
+  while (eq < end && is_ws((unsigned char)*eq))
+    eq++;
+  if (!*kn || eq >= end || *eq != '=')
+    return NULL;
+  const char *v = eq + 1;
+  while (v < end && is_ws((unsigned char)*v))
+    v++;
+  if (v < end && (*v == '"' || *v == '\''))
+    return v;
+  return eq == p ? eq + 1 : NULL;
+}
+/* 1 when the quote at p can end a value: the line's end, a comma or another key comes after it */
+static int quote_ends(const char *p, const char *end) {
+  const char *k;
+  size_t kn;
+  for (p++; p < end && is_ws((unsigned char)*p); p++)
+    ;
+  return p >= end || *p == ',' || key_at(p, end, &k, &kn);
+}
+/* the attributes from p to end. The comma that the name comes after, or NULL when there is none. slips: end is that
+   comma already; a comma between attributes and a quote inside a value are passed over */
+static const char *inf_attrs(Inf *f, const char *p, const char *end, int slips) {
   while (p < end) {
-    while (p < end && is_ws((unsigned char)*p))
+    while (p < end && (is_ws((unsigned char)*p) || (slips && *p == ',')))
       p++;
     if (p >= end)
-      return;
-    if (*p == ',') {
-      clean(p + 1, end, f->name, sizeof f->name);
-      return;
-    }
-    const char *k = p;
-    while (p < end && (isalnum((unsigned char)*p) || *p == '-' || *p == '_'))
-      p++;
-    size_t kn = (size_t)(p - k);
-    if (kn && p < end && *p == '=') {
-      p++;
+      return NULL;
+    if (*p == ',')
+      return p;
+    const char *k;
+    size_t kn;
+    const char *v = key_at(p, end, &k, &kn);
+    if (v) {
       const char *va, *vb;
+      p = v;
       if (p < end && (*p == '"' || *p == '\'')) {
         char q = *p++;
         va = p;
-        while (p < end && *p != q)
+        while (p < end && (*p != q || (slips && !quote_ends(p, end))))
           p++;
         vb = p;
         if (p < end)
@@ -150,9 +201,45 @@ static void inf_parse(Inf *f, const char *p, const char *end) {
         vb = p;
       }
       attr_set(f, k, kn, va, vb);
-    } else if (p == k)
-      p++; /* a character that begins nothing: on */
+    } else
+      p += kn ? kn : 1; /* a word, or a character that begins nothing: on */
   }
+  return NULL;
+}
+/* line: what follows "#EXTINF:"; end: its end (before the line break) */
+static void inf_parse(Inf *f, const char *p, const char *end) {
+  memset(f, 0, sizeof *f);
+  f->have = 1;
+  while (p < end && *p != ' ' && *p != ',' && *p != '\t') /* the duration */
+    p++;
+  const char *name = inf_attrs(f, p, end, 0);
+  if (name)
+    clean(name + 1, end, f->name, sizeof f->name);
+  int quotes = 0;
+  for (const char *q = p; q < end; q++)
+    quotes += *q == '"';
+  if (name ? !strstr(f->name, "=\"") : !(quotes & 1))
+    return;
+  /* A small slip (a comma right after the duration, a quote inside a value or one that is missing) would leave the
+     attributes in the name. The name then comes after the last quote with a comma behind it, or the last comma */
+  const char *cut = NULL;
+  for (const char *q = p; q < end; q++)
+    if (*q == ',' && q > p) {
+      const char *b = q;
+      while (b > p && is_ws((unsigned char)b[-1]))
+        b--;
+      if (b > p && b[-1] == '"')
+        cut = q;
+    }
+  for (const char *q = end; !cut && q > p; q--)
+    if (q[-1] == ',')
+      cut = q - 1;
+  if (!cut)
+    return;
+  memset(f, 0, sizeof *f);
+  f->have = 1;
+  inf_attrs(f, p, cut, 1);
+  clean(cut + 1, end, f->name, sizeof f->name);
 }
 
 /* ---- the channel's id: stable while its tvg-id (or its name) stays ---- */
@@ -337,6 +424,7 @@ static int grow(Ctx *c, int *chCap) {
   return 1;
 }
 
+#define CUT_LINE "#ORIGIN-CUT\n" /* the end of a text of ours that is the start of a larger list */
 int iptv_parse(const char *text, size_t len, const char *listId, IptvList *out) {
   memset(out, 0, sizeof *out);
   if (!text || !len)
@@ -367,6 +455,7 @@ int iptv_parse(const char *text, size_t len, const char *listId, IptvList *out) 
   Inf inf;
   memset(&inf, 0, sizeof inf);
   char extgrp[128] = "";
+  int streamed = 0;
   const char *p = text, *end = text + len;
   while (p < end) {
     const char *ls = p;
@@ -382,10 +471,16 @@ int iptv_parse(const char *text, size_t len, const char *listId, IptvList *out) 
     if (ls == le)
       continue;
     if (*ls == '#') {
+      if (le - ls == sizeof CUT_LINE - 2 && !memcmp(ls, CUT_LINE, sizeof CUT_LINE - 2))
+        out->truncated = 1;
       if (le - ls >= 8 && !strncasecmp(ls, "#EXTINF:", 8))
         inf_parse(&inf, ls + 8, le);
       else if (le - ls >= 8 && !strncasecmp(ls, "#EXTGRP:", 8))
-        clean(ls + 8, le, extgrp, sizeof extgrp);
+        group_of(ls + 8, le, extgrp, sizeof extgrp);
+      else if (line_starts_ci(ls, le, "#EXT-X-TARGETDURATION:")) {
+        streamed = 1; /* one stream's own list: what it names are pieces of a few seconds, not channels */
+        break;
+      }
       continue; /* #EXTM3U, #EXTVLCOPT, #KODIPROP and the rest: nothing we use */
     }
     if (!line_scheme_ok(ls, le)) {
@@ -454,8 +549,8 @@ int iptv_parse(const char *text, size_t len, const char *listId, IptvList *out) 
     inf.have = 0;
     extgrp[0] = 0;
   }
-  if (!out->n) {
-    int skipped = out->skipped;
+  if (!out->n || streamed) {
+    int skipped = streamed ? 0 : out->skipped;
     iptv_free(out);
     out->skipped = skipped;
     free(c.key);
@@ -624,6 +719,266 @@ int iptv_xtream_url(const char *server, const char *user, const char *pass, char
     return 0;
   memcpy(out + o, tail, strlen(tail) + 1);
   return 1;
+}
+/* ---- an Xtream panel's channels from player_api.php, for the panels that refuse get.php ---- */
+/* the login in an address made by iptv_xtream_url: its server ("http://host:port"), name and password (as encoded) */
+static int xtream_parts(const char *url, int len[3], const char *at[3]) {
+  const char *q = strstr(url, "/get.php?username="), *pw = q ? strstr(q, "&password=") : NULL;
+  if (!pw)
+    return 0;
+  at[0] = url;
+  at[1] = q + 18;
+  at[2] = pw + 10;
+  len[0] = (int)(q - url);
+  len[1] = (int)(pw - at[1]);
+  len[2] = (int)strcspn(at[2], "&");
+  return len[0] > 0 && len[1] > 0 && len[2] > 0;
+}
+int iptv_xtream_api(const char *url, const char *action, char *out, size_t cap) {
+  int l[3];
+  const char *a[3];
+  if (!xtream_parts(url, l, a))
+    return 0;
+  int n = snprintf(out, cap, "%.*s/player_api.php?username=%.*s&password=%.*s&action=%s", l[0], a[0], l[1], a[1], l[2],
+                   a[2], action);
+  return n > 0 && (size_t)n < cap;
+}
+/* one JSON value at p, passed over; a text or a number is also written to out (NULL: not wanted). NULL: it is cut off
+   or no JSON. Read without building a tree: a panel's answer can be 10 MB, and its tree many times that */
+static const char *js_ws(const char *p, const char *e) {
+  while (p < e && (*p == ' ' || *p == '\t' || *p == '\n' || *p == '\r'))
+    p++;
+  return p;
+}
+static unsigned js_hex(const char *p, const char *e) { /* 4 digits, or 0 */
+  unsigned v = 0;
+  if (e - p < 4)
+    return 0;
+  for (int i = 0; i < 4; i++) {
+    int c = p[i] | 32;
+    if (!isxdigit((unsigned char)p[i]))
+      return 0;
+    v = v * 16 + (unsigned)(c >= 'a' ? c - 'a' + 10 : c - '0');
+  }
+  return v;
+}
+static const char *js_value(const char *p, const char *e, char *out, size_t cap) {
+  size_t o = 0;
+  if (out)
+    *out = 0;
+  if (p >= e)
+    return NULL;
+  if (*p == '"') {
+    for (p++; p < e && *p != '"'; p++) {
+      char b[4];
+      size_t n = 1;
+      b[0] = *p;
+      if (*p == '\\') {
+        if (++p >= e)
+          return NULL;
+        b[0] = *p == 'n' || *p == 'r' || *p == 't' || *p == 'b' || *p == 'f' ? ' ' : *p;
+        if (*p == 'u') {
+          unsigned c = js_hex(p + 1, e);
+          p += e - p > 4 ? 4 : 0;
+          if (c >= 0xd800 && c < 0xdc00 && e - p > 6 && p[1] == '\\' && p[2] == 'u') {
+            unsigned d = js_hex(p + 3, e);
+            if (d >= 0xdc00 && d < 0xe000) {
+              c = 0x10000 + ((c - 0xd800) << 10) + (d - 0xdc00);
+              p += 6;
+            }
+          }
+          if (c < 32 || (c >= 0xd800 && c < 0xe000))
+            c = ' ';
+          n = c < 0x80 ? 1 : c < 0x800 ? 2 : c < 0x10000 ? 3 : 4;
+          b[0] = (char)(n == 1 ? c : n == 2 ? 0xc0 | c >> 6 : n == 3 ? 0xe0 | c >> 12 : 0xf0 | c >> 18);
+          for (size_t i = 1; i < n; i++)
+            b[i] = (char)(0x80 | ((c >> (6 * (n - 1 - i))) & 63));
+        }
+      }
+      if (out && o + n < cap) {
+        memcpy(out + o, b, n);
+        o += n;
+      } else
+        cap = 0; /* (full: nothing after it either) */
+    }
+    if (out) {
+      while (!cap && o && ((unsigned char)out[o - 1] & 0xc0) == 0x80)
+        o--; /* (never half a letter at the end) */
+      if (!cap && o && (unsigned char)out[o - 1] >= 0xc0)
+        o--;
+      out[o] = 0;
+    }
+    return p < e ? p + 1 : NULL;
+  }
+  if (*p == '{' || *p == '[') {
+    int deep = 0;
+    for (; p < e; p++) {
+      if (*p == '"') {
+        if (!(p = js_value(p, e, NULL, 0)))
+          return NULL;
+        p--;
+      } else if (*p == '{' || *p == '[')
+        deep++;
+      else if ((*p == '}' || *p == ']') && !--deep)
+        return p + 1;
+    }
+    return NULL;
+  }
+  const char *from = p;
+  while (p < e && !strchr(",]} \t\r\n", *p))
+    p++;
+  if (out && isdigit((unsigned char)*from) && (size_t)(p - from) < cap) { /* (null and false stay "") */
+    memcpy(out, from, (size_t)(p - from));
+    out[p - from] = 0;
+  }
+  return p > from ? p : NULL;
+}
+/* what stands between two objects of a list: "[", ",", null, and the "3": of a list with gaps, which PHP writes as an
+   object */
+static const char *js_between(const char *p, const char *e) {
+  while (p < e) {
+    if (strchr("[, \t\r\n", *p))
+      p++;
+    else if (e - p >= 4 && !memcmp(p, "null", 4))
+      p += 4;
+    else if (*p == '"') {
+      const char *q = js_value(p, e, NULL, 0);
+      q = q ? js_ws(q, e) : e;
+      if (q >= e || *q != ':')
+        break;
+      p = js_ws(q + 1, e);
+    } else if (*p == '{') {
+      const char *k = js_ws(p + 1, e), *q = k < e && *k == '"' && k + 1 < e && isdigit((unsigned char)k[1]) ? k : NULL;
+      q = q ? js_value(q, e, NULL, 0) : NULL;
+      q = q ? js_ws(q, e) : e;
+      q = q < e && *q == ':' ? js_ws(q + 1, e) : e;
+      if (q >= e || *q != '{')
+        break;
+      p = q;
+    } else
+      break;
+  }
+  return p;
+}
+static const char *js_start(const char *p, const char *e) { /* past a byte order mark */
+  return p && e - p >= 3 && !memcmp(p, "\xef\xbb\xbf", 3) ? p + 3 : p;
+}
+static int js_ended(const char *p, const char *e) { /* nothing but the end of the list follows */
+  p = js_between(p, e);
+  return p < e && (*p == ']' || *p == '}');
+}
+/* the next object of a list of them: the texts of the keys asked for ("" for one that is not there) */
+typedef struct {
+  const char *key;
+  char v[512];
+} JsField;
+static const char *js_object(const char *p, const char *e, JsField *f, int n) {
+  p = js_between(p, e);
+  if (p >= e || *p != '{')
+    return NULL;
+  for (int i = 0; i < n; i++)
+    f[i].v[0] = 0;
+  for (p++;;) {
+    p = js_ws(p, e);
+    if (p < e && *p == '}')
+      return p + 1;
+    if (p < e && *p == ',') {
+      p++;
+      continue;
+    }
+    char key[32];
+    if (p >= e || *p != '"' || !(p = js_value(p, e, key, sizeof key)))
+      return NULL;
+    p = js_ws(p, e);
+    if (p >= e || *p != ':')
+      return NULL;
+    p = js_ws(p + 1, e);
+    int k = 0;
+    while (k < n && strcmp(f[k].key, key))
+      k++;
+    if (!(p = js_value(p, e, k < n ? f[k].v : NULL, k < n ? sizeof f[k].v : 0)))
+      return NULL;
+  }
+}
+/* a value inside the quotes of an #EXTINF line, or a name after them */
+static void line_text(char *s) {
+  for (; *s; s++)
+    if ((unsigned char)*s < 32)
+      *s = ' ';
+    else if (*s == '"')
+      *s = '\'';
+}
+char *iptv_xtream_m3u(const char *url, const char *cats, size_t nc, const char *streams, size_t ns, int whole,
+                      size_t *len) {
+  int l[3], ncat = 0, last = 0, chans = 0;
+  const char *a[3], *e = streams + ns;
+  struct {
+    char id[24], name[128];
+  } *cat = malloc(IPTV_MAX_GROUPS * sizeof *cat);
+  size_t cap = 256u << 10, o = 0;
+  char *out = malloc(cap);
+  *len = 0;
+  if (!cat || !out || !xtream_parts(url, l, a))
+    goto none;
+  JsField cf[2] = { { "category_id", "" }, { "category_name", "" } };
+  const char *at = js_start(cats, cats ? cats + nc : NULL); /* read up to here */
+  for (const char *p = at; cats && ncat < IPTV_MAX_GROUPS && (p = js_object(p, cats + nc, cf, 2)); ncat++) {
+    at = p;
+    line_text(cf[1].v);
+    snprintf(cat[ncat].id, sizeof cat[ncat].id, "%.23s", cf[0].v);
+    clean(cf[1].v, cf[1].v + strlen(cf[1].v), cat[ncat].name, sizeof cat[ncat].name);
+    for (char *c = cat[ncat].name; *c; c++)
+      if (*c == ';') /* (one category here: in a list it would end the first of several) */
+        *c = ',';
+  }
+  if (whole && cats && ncat < IPTV_MAX_GROUPS && !js_ended(at, cats + nc))
+    goto none;
+  o = (size_t)snprintf(out, cap, "#EXTM3U\n");
+  at = js_start(streams, e);
+  JsField f[5] = {
+    { "name", "" }, { "stream_id", "" }, { "stream_icon", "" }, { "epg_channel_id", "" }, { "category_id", "" }
+  };
+  for (const char *p = at; streams && chans < IPTV_MAX_CHANNELS && (p = js_object(p, e, f, 5));) {
+    at = p;
+    if (!f[1].v[0] || strspn(f[1].v, "0123456789") != strlen(f[1].v))
+      continue;
+    for (int i = 0; i < 4; i++)
+      line_text(f[i].v);
+    int k = 0; /* (channels come grouped: the last one's first) */
+    while (k < ncat && strcmp(cat[(last + k) % ncat].id, f[4].v))
+      k++;
+    last = k < ncat ? (last + k) % ncat : last;
+    char one[4096];
+    int n = snprintf(
+        one, sizeof one, "#EXTINF:-1 tvg-id=\"%s\" tvg-logo=\"%s\" group-title=\"%s\",%s\n%.*s/live/%.*s/%.*s/%s.ts\n",
+        f[3].v, f[2].v, k < ncat ? cat[last].name : "", f[0].v, l[0], a[0], l[1], a[1], l[2], a[2], f[1].v);
+    if (n < 0 || (size_t)n >= sizeof one)
+      continue;
+    if (o + (size_t)n + sizeof CUT_LINE >= cap) {
+      char *t = cap < IPTV_MAX_BYTES ? realloc(out, cap * 2) : NULL;
+      if (!t)
+        goto full; /* (the first ones, then) */
+      out = t;
+      cap *= 2;
+    }
+    memcpy(out + o, one, (size_t)n + 1);
+    o += (size_t)n;
+    chans++;
+  }
+  if (!chans || (whole && ns < IPTV_MAX_BYTES && chans < IPTV_MAX_CHANNELS && !js_ended(at, e)))
+    goto none;
+  if (!js_ended(at, e)) {
+  full:
+    memcpy(out + o, CUT_LINE, sizeof CUT_LINE);
+    o += sizeof CUT_LINE - 1;
+  }
+  free(cat);
+  *len = o;
+  return out;
+none:
+  free(cat);
+  free(out);
+  return NULL;
 }
 int iptv_url_ok(const char *url) {
   if (!url || !scheme_ok(url) || strlen(url) > IPTV_URL_MAX)

@@ -20,4 +20,13 @@ unsigned npq_take(NpqCommand out[NPQ_SIZE], int allow, int seekable);
    called once per command, and the commands after an episode change are dropped (they were meant for the one before) */
 void npq_run(const NpqCommand *cmds, unsigned count, int state, double pos, double dur,
              void (*cast)(int cmd, double pos));
+/* What the system does to the sound without a command. any thread: ROUTE, the headphones it was playing in went away;
+   BEGAN, somebody else has the sound (a call, an alarm); ENDED and RESUME, it is over, RESUME when the sound may go on
+ */
+typedef enum { NPQ_CUT_ROUTE, NPQ_CUT_BEGAN, NPQ_CUT_ENDED, NPQ_CUT_RESUME } NpqCut;
+void npq_cut(NpqCut what);
+/* app thread, once a tick, with the film's `state` (1 loading, 2 playing, 3 paused): 1 to pause it, 2 to play it on, 0
+   for nothing. It is played on only when the cut itself had paused it, nobody touched it meanwhile and the app was
+   never left (`allow`): a film never starts by itself on the return to the app. */
+int npq_cut_take(int allow, int state);
 #endif

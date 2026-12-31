@@ -446,7 +446,7 @@ int main(int argc, char **argv) {
   OK(!recs[0].gone && !recs[0].watched, "marked not watched: it stays");
   torbox_removed("tt20");
   mark("tt20", 1);
-  not_removed("tt20");
+  torbox_put_back("tt20");
   OK(recs[0].watched > 0, "watched since: played again takes only the removal back");
   torbox_removed("tt20");
   clockNow += 86400;

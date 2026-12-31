@@ -1,4 +1,5 @@
 /* Android's MediaSession. Only the app thread touches the player. */
+#include "platform/android/jstr.h"
 #include "platform/apple/nowplaying.h"
 #include "platform/apple/nowplaying_queue.c"
 #include "screens/player.h"
@@ -58,8 +59,8 @@ void nowplaying_tick(int away) {
   if (state)
     player_media_info(sub, sizeof sub, poster, sizeof poster);
   int lastSteps = state ? player_episode_steps() : 0;
-  jstring t = (*e)->NewStringUTF(e, title);
-  jstring p = t ? (*e)->NewStringUTF(e, poster) : NULL;
+  jstring t = jstr(e, title);
+  jstring p = t ? jstr(e, poster) : NULL;
   if (p)
     (*e)->CallStaticVoidMethod(e, session, update, state, t, p, pos, dur, rate, (jboolean)seek, lastSteps);
   if ((*e)->ExceptionCheck(e))

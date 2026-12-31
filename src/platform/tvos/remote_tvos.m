@@ -139,3 +139,11 @@ void remote_pad_tick(void) {
   app_key(k, 1, 0); /* a step of the focus, as the arrow's own press and release */
   app_key(k, 0, 0);
 }
+
+int remote_open_youtube(const char *id) {
+  NSURL *u = [NSURL URLWithString:[NSString stringWithFormat:@"youtube://watch/%s", id]];
+  if (!u || ![UIApplication.sharedApplication canOpenURL:u]) /* (packaging/tvos/Info.plist names the scheme) */
+    return 0;
+  [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil];
+  return 1;
+}

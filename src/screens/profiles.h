@@ -10,6 +10,7 @@ enum {
 void profiles_open(int mode);
 int profiles_back_leaves(void); /* 1 when Back now would close the app (a locked profile asked for at the start) */
 int profiles_is_open(void);
+int profiles_pin_up(void); /* the PIN pad is up: a remote's number keys are for it (app_text) */
 void profiles_at_start(void); /* at launch: asks if the setting says so; a locked last profile always asks */
 int profile_avatar_draw(const char *av, float x, float y,
                         float D); /* a profile's picture in a circle of D; 0 when not (yet) there */

@@ -3,7 +3,8 @@
    playhead's lines gives up sooner than one in the background. A file with two text tracks and Cues at the front is
    built here and served by a stub of the ranged reader that fails the reads of one Cluster on demand. The same file
    without Cues is read by scanning near the playhead: once that reached the end of the file, going back reads again.
-   Run by tests/mkvidx/run.sh. */
+   Nor does it need the Clusters' sizes (a file written as a live stream), and where nothing can be read it soon stops
+   asking. Run by tests/mkvidx/run.sh. */
 #include "core/mkvsubs.h"
 #include "core/net.h"
 #include <pthread.h>
@@ -107,6 +108,12 @@ static void put_el(Buf *o, unsigned id, const Buf *body) {
   put(o, t, 8);
   put(o, body->b, body->n);
 }
+static void put_open(Buf *o, unsigned id, const Buf *body) { /* of unknown size */
+  static const unsigned char t[8] = { 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+  put_id(o, id);
+  put(o, t, 8);
+  put(o, body->b, body->n);
+}
 static void put_raw(Buf *o, unsigned id, const void *p, int n) {
   Buf b = { 0 };
   put(&b, p, n);
@@ -127,7 +134,8 @@ static void put_track(Buf *o, int num, int type, const char *codec) {
   put_el(o, 0xAE, &t);
   free(t.b);
 }
-static void build(int cued) {
+enum { SIZED, OPEN, BROKEN }; /* the Clusters of a file without Cues; BROKEN: junk of unknown size before the second */
+static void build(int cued, int how) {
   long long rel[NCL] = { 0 };
   Buf seg = { 0 };
   long long segData = 0;
@@ -172,7 +180,10 @@ static void build(int cued) {
         put_raw(&cl, 0xA3, pic, n);
         free(pic);
       }
-      put_el(&seg, 0x1F43B675, &cl);
+      if (how == BROKEN && k == 1)
+        put_open(&seg, 0x1549A966, &cl);
+      else
+        (how == OPEN ? put_open : put_el)(&seg, 0x1F43B675, &cl);
       free(cl.b);
     }
     free(info.b);
@@ -184,7 +195,7 @@ static void build(int cued) {
   put_el(&f, 0x1A45DFA3, &hdr);
   free(hdr.b);
   segData = f.n + 4 + 8; /* the Segment's ID and size */
-  put_el(&f, 0x18538067, &seg);
+  (how == OPEN ? put_open : put_el)(&f, 0x18538067, &seg);
   free(seg.b);
   FILEB = f.b;
   FILEN = f.n;
@@ -228,7 +239,7 @@ static int wait_reads(int cl, int k, double secs) {
   return 0;
 }
 int main(void) {
-  build(1);
+  build(1, SIZED);
   { /* a read that timed out: asked again within seconds, not after 10 */
     reset(CL_A, NR_TIMEOUT, 1);
     MkvSession *s = mkv_open("http://test/file.mkv", 0, 0);
@@ -271,7 +282,7 @@ int main(void) {
   }
   nap(0.2); /* (the sessions' threads end after their current read) */
   free(FILEB);
-  build(0);
+  build(0, SIZED);
   { /* no Cues: the lines near the playhead are found by reading there */
     reset(-1, 0, 0);
     MkvSession *s = mkv_open("http://test/file.mkv", 604, 0);
@@ -294,6 +305,50 @@ int main(void) {
     for (double t0 = now_s(); now_s() - t0 < 5 && !got; nap(0.02))
       got = mkv_lines_at(s, 0, 300.5, l, 4, buf, sizeof buf);
     ok("no index, back from the end of the film: lines again", got);
+    mkv_close(s);
+  }
+  nap(0.2);
+  free(FILEB);
+  build(0, OPEN);
+  { /* sizes unknown: the same lines, and each place read once */
+    reset(-1, 0, 0);
+    MkvSession *s = mkv_open("http://test/file.mkv", 0, 0);
+    mkv_select(s, 0);
+    MkvLine l[4];
+    char buf[200];
+    static const int at[] = { CL_A, CL_B, CL_C };
+    for (int i = 0; i < 3; i++) {
+      int got = 0;
+      char what[80];
+      mkv_set_pos(s, CL_T[at[i]] + 4, -1);
+      for (double t0 = now_s(); now_s() - t0 < 5 && !got; nap(0.02))
+        got = mkv_lines_at(s, 0, CL_T[at[i]] + 0.5, l, 4, buf, sizeof buf);
+      snprintf(what, sizeof what, "Clusters of unknown size: the lines at %.0f s", CL_T[at[i]]);
+      ok(what, got);
+    }
+    nap(1.5); /* (the scan reaches the end of the file) */
+    int n = reads_of(CL_A) + reads_of(CL_B) + reads_of(CL_C);
+    nap(2.5);
+    ok("Clusters of unknown size: then nothing more is read", reads_of(CL_A) + reads_of(CL_B) + reads_of(CL_C) == n);
+    mkv_close(s);
+  }
+  nap(0.2);
+  free(FILEB);
+  build(0, BROKEN);
+  { /* a place the scan cannot pass */
+    reset(-1, 0, 0);
+    MkvSession *s = mkv_open("http://test/file.mkv", 0, 0);
+    mkv_select(s, 0);
+    nap(8);
+    int n = reads_of(CL_A);
+    ok("nothing readable further on: it is not asked four times a second", n > 1 && n < 12);
+    mkv_set_pos(s, 604, -1);
+    MkvLine l[4];
+    char buf[200];
+    int got = 0;
+    for (double t0 = now_s(); now_s() - t0 < 5 && !got; nap(0.02))
+      got = mkv_lines_at(s, 0, 600.5, l, 4, buf, sizeof buf);
+    ok("and a jump past it is read at once", got);
     mkv_close(s);
   }
   nap(0.2);

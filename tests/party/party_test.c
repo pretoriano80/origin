@@ -356,7 +356,7 @@ typedef struct {
   int failFor; /* so many of its next RPCs answer with a server error */
   int freeOnMedia; /* the app lets go of the party while it is being told of a film (its player closed) */
   /* what it was told */
-  int nJoined, nLeft, nRemoved, nEnded, nMedia, nControl, nNotice, nCaught;
+  int nJoined, nLeft, nRemoved, nEnded, nMedia, nControl, nNotice, nCaught, nAway;
   int lastAction;
   char lastName[64];
   PartyMedia lastMedia;
@@ -873,6 +873,9 @@ static void e_event(void *ud, const PartyEvent *e) {
   case PE_CAUGHT_UP:
     pe->nCaught++;
     break;
+  case PE_HOST_AWAY:
+    pe->nAway++;
+    break;
   case PE_NOTICE:
     pe->nNotice++;
     pe->lastAction = e->action;
@@ -1088,6 +1091,97 @@ static const char *code_of(int i) {
   static PartyInfo in;
   party_info(peers[i].p, &in);
   return in.code;
+}
+
+/* a device loses its power or its network, and comes back */
+static void lose(int i) {
+  sock_gone(i);
+  peers[i].asleep = 1;
+}
+static void come_back(int i) {
+  peers[i].asleep = 0;
+  party_socket_closed(peers[i].p);
+}
+/* a host-only room of three; the host's device stops with the film paused, or while it buffers */
+static void host_lost(const PartyMedia *film, int buffering) {
+  two_playing(film);
+  do_join(2, "KQ2N7A");
+  advance(5000);
+  party_set_host_only(peers[0].p, 1);
+  advance(3000);
+  if (buffering)
+    peers[0].loading = 1;
+  else
+    peers[0].playing = 0;
+  advance(3000);
+}
+static void host_away_tests(const PartyMedia *film) {
+  for (int buffering = 0; buffering < 2; buffering++) {
+    host_lost(film, buffering);
+    PartyPlayback was = peers[2].p->pb;
+    verdict(buffering ? "host-only, the host buffers: the guests wait" : "host-only, the host pauses: the guests pause",
+            !peers[1].playing && !peers[2].playing && was.waiting == buffering);
+    peers[1].playing = 1;
+    advance(3000);
+    verdict("... a guest's Play is undone while the host is there", !peers[1].playing && !peers[1].nAway);
+    lose(0);
+    advance(2000);
+    peers[1].playing = 1;
+    advance(2500);
+    verdict("... nor does it hold in the first seconds without the host", !peers[1].playing && !peers[1].nAway);
+    advance(5000);
+    verdict("the host is lost: the guests are told once", peers[1].nAway == 1 && peers[2].nAway == 1);
+    double at = peers[1].pos;
+    peers[1].playing = 1;
+    advance(300000);
+    verdict("... Play goes on there, for as long as it lasts", peers[1].playing && peers[1].pos > at + 295000);
+    verdict("... the other guest and the party's state stay as they were",
+            !peers[2].playing && gap(0, 2) < 800 && !strcmp(peers[2].p->pb.memberId, "m1") && peers[2].p->pb.paused &&
+                peers[2].p->pb.seq == was.seq && peers[1].p->pb.seq == was.seq);
+    verdict("... a seek there is free", hand_seek(1, at + 600000) == PS_GO);
+    advance(3000);
+    verdict("... and is done", peers[1].pos > at + 600000);
+    sock_gone(1); /* this guest's own network goes for a while */
+    party_socket_closed(peers[1].p);
+    advance(500);
+    verdict("... its own network lost: it plays on", peers[1].playing && peers[1].pos > at + 600000);
+    advance(20000);
+    peers[0].loading = 0;
+    come_back(0);
+    advance(8000);
+    verdict("the host is back: that guest is where the host is",
+            peers[1].nCaught == 1 && gap(0, 1) < 800 && peers[1].playing == peers[0].playing);
+    peers[0].playing = 0;
+    advance(3000);
+    peers[1].playing = 1;
+    advance(3000);
+    verdict("... and the host has the controls again", !peers[0].playing && !peers[1].playing);
+  }
+  /* the server gives the room to a guest that went on alone: the party goes on from there */
+  host_lost(film, 0);
+  lose(0);
+  advance(8000);
+  peers[1].playing = 1;
+  advance(60000);
+  sps[0].m[0].in = 0;
+  snprintf(sps[0].host, sizeof sps[0].host, "%s", peers[1].p->self);
+  forge(1, "member_left", "{\"member_id\":\"m1\",\"reason\":\"left\"}");
+  forge(2, "member_left", "{\"member_id\":\"m1\",\"reason\":\"left\"}");
+  advance(5000);
+  verdict("a guest on its own becomes the host: the others go on with it",
+          peers[1].playing && peers[2].playing && gap(1, 2) < 800);
+  /* off the channel a guest knows nothing of the host: no way round the controls */
+  host_lost(film, 0);
+  lose(0);
+  come_back(0);
+  sock_gone(1);
+  peers[1].sockWanted = 0;
+  party_socket_closed(peers[1].p);
+  peers[1].p->env.sock_connect = NULL;
+  advance(12000);
+  peers[1].playing = 1;
+  advance(4000);
+  verdict("a guest that is off the channel does not get past the host's pause", !peers[1].playing && !peers[1].nAway);
 }
 
 static void sim_tests(void) {
@@ -1621,6 +1715,9 @@ static void sim_tests(void) {
 int main(void) {
   unit_tests();
   sim_tests();
+  PartyMedia film;
+  media_of(&film, "movie", "tt0111161", -1, -1, "The Shawshank Redemption");
+  host_away_tests(&film);
   printf(fails ? "%d FAILED\n" : "ALL OK\n", fails);
   return fails != 0;
 }

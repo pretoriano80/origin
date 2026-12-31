@@ -1,4 +1,5 @@
 {
  "Log out?": "Uscire dall’account?",
- "You will need to sign in again on this device.": "Dovrai accedere di nuovo su questo dispositivo."
+ "You will need to sign in again on this device.": "Dovrai accedere di nuovo su questo dispositivo.",
+ "The other profiles made on this device are deleted, with their lists and watch progress. Signing in again does not bring them back.": "Gli altri profili creati su questo dispositivo vengono eliminati, con i loro elenchi e l’avanzamento. Accedere di nuovo non li ripristina."
 }

@@ -1,6 +1,7 @@
-/* tests/imgpolicy/imgpolicy_test.c : img_pixels_ok and img_file_allowed (src/ui/img_policy.c): the size a decoded
- * picture may have, and the local files a file:// address may name */
+/* tests/imgpolicy/imgpolicy_test.c : src/ui/img_policy.c: the size a decoded picture may have, the local files a
+ * file:// address may name, and which pictures go first when memory is short */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #ifndef _WIN32
 #include <sys/stat.h>
@@ -58,7 +59,53 @@ static void check_opened_files(const char *base) {
 }
 #endif
 
+static int mends(const char *in, const char *want) {
+  char out[80];
+  img_url_mend(in, out, sizeof out);
+  if (strcmp(out, want))
+    printf("  %s -> %s\n", in, out);
+  return !strcmp(out, want);
+}
+static void check_pictures(void) {
+  CHECK(mends("http://h/logos/Canal 5.png", "http://h/logos/Canal%205.png"));
+  CHECK(mends("  http://h/a.png\r\n", "http://h/a.png"));
+  CHECK(mends("//h/a.png", "https://h/a.png"));
+  CHECK(mends("https://h/a%20b.png?x=1&y=%C3%B1", "https://h/a%20b.png?x=1&y=%C3%B1"));
+  CHECK(mends("", "") && mends("  ", "") && mends("//", "//"));
+  char lng[200], out[80];
+  memset(lng, ' ', sizeof lng - 1);
+  lng[0] = lng[sizeof lng - 2] = 'a';
+  lng[sizeof lng - 1] = 0;
+  img_url_mend(lng, out, sizeof out);
+  CHECK(strlen(out) < sizeof out);
+
+  unsigned char w[] = "RIFF\x40\0\0\0WEBPVP8X\x0a\0\0\0\x02\0\0\0\0\0\0\0\0\0"
+                      "ANIM\x06\0\0\0\0\0\0\0\0\0"
+                      "ANMF\x18\0\0\0abcdefghijklmnopVP8 1234";
+  size_t at = 0, n = 0, len = sizeof w - 1;
+  CHECK(img_webp_first(w, len, &at, &n) && n == 8 && !memcmp(w + at, "VP8 1234", 8));
+  CHECK(img_webp_first(w, len - 3, &at, &n) && at + n == len - 3); /* (cut short) */
+  for (size_t k = 0; k < len; k++) { /* cut anywhere: never past the end */
+    unsigned char *c = malloc(k ? k : 1);
+    memcpy(c, w, k);
+    CHECK(!img_webp_first(c, k, &at, &n) || at + n <= k);
+    free(c);
+  }
+  w[37] = 0xff; /* a chunk that claims 4 GB */
+  CHECK(!img_webp_first(w, len, &at, &n));
+  w[37] = 0;
+  w[20] = 0;
+  CHECK(!img_webp_first(w, len, &at, &n)); /* a still one */
+
+  unsigned char px[8 * 8 * 4] = { 0 };
+  CHECK(img_is_blank(px, 8, 8));
+  px[8 * 4 * 5 + 3] = 200;
+  CHECK(!img_is_blank(px, 8, 8));
+  memset(px, 255, sizeof px);
+  CHECK(img_is_blank(px, 1, 1) && !img_is_blank(px, 8, 8) && !img_is_blank(px, 1, 8));
+}
 int main(int argc, char **argv) {
+  check_pictures();
   /* pixel cap */
   CHECK(img_pixels_ok(1, 1));
   CHECK(img_pixels_ok(500, 750));
@@ -74,12 +121,37 @@ int main(int argc, char **argv) {
   CHECK(img_pixels_ok(IMG_MAX_PIXELS, 1));
   CHECK(!img_pixels_ok(IMG_MAX_PIXELS + 1, 1));
 
+  /* what goes first when memory is short */
+  CHECK(img_far_score(9, 5, 0) > img_far_score(8, 5, 5000)); /* the farther row, however lately asked for */
+  CHECK(img_far_score(1, 5, 0) == img_far_score(9, 5, 0)); /* above as below */
+  CHECK(img_far_score(5, 5, 10) > img_far_score(5, 5, 9)); /* in a row, the one asked for longest ago */
+  CHECK(img_far_score(-1, 5, 7) == img_far_score(7, 5, 7));
+  CHECK(img_far_score(40, -1, 7) == img_far_score(2, -1, 7)); /* no row in focus: the age alone */
+  CHECK(img_far_score(6, 5, 0xffffffffu) < img_far_score(7, 5, 0)); /* (an age never reaches into the rows) */
+  CHECK(img_wait_cap(30L * 1024 * 1024) == 10L * 1024 * 1024);
+  CHECK(img_wait_cap(384L * 1024 * 1024) == 32L * 1024 * 1024);
+  CHECK(img_rows_kept(40L * 1024 * 1024) == 2 && img_rows_kept(96L * 1024 * 1024) == 3);
+
   /* URL kind */
   CHECK(img_url_is_file("file:///a/b.webp"));
   CHECK(!img_url_is_file("https://example.com/a.jpg"));
   CHECK(!img_url_is_file("FILE:///a"));
   CHECK(!img_url_is_file("file:/a"));
   CHECK(!img_url_is_file(NULL));
+
+  /* what a decode takes: a progressive JPEG twice as much */
+  static const unsigned char plain[] = { 0xff, 0xd8, 0xff, 0xe0, 0, 4, 0xff, 0xc2, 0xff, 0xc0, 0, 11 },
+                             prog[] = { 0xff, 0xd8, 0xff, 0xdb, 0, 3, 9, 0xff, 0xff, 0xc2, 0, 11 };
+  CHECK(img_decode_bytes(plain, sizeof plain, 1000, 1000) == 6000000); /* (FFC2 inside a segment is no marker) */
+  CHECK(img_decode_bytes(prog, sizeof prog, 1000, 1000) == 13000000);
+  CHECK(img_decode_bytes(prog, sizeof prog, 60000, 60000) == 0);
+  CHECK(img_decode_bytes((const unsigned char *)"RIFF", 4, 100, 100) == 60000);
+  for (size_t k = 0; k <= sizeof prog; k++) { /* cut anywhere */
+    unsigned char *c = malloc(k ? k : 1);
+    memcpy(c, prog, k);
+    img_decode_bytes(c, k, 10, 10);
+    free(c);
+  }
 
   /* file policy */
   const char *roots[] = { "/opt/origin/assets", "/var/cache/origin/" };

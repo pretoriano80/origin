@@ -10,6 +10,10 @@
 const char *T(const char *en) {
   return en;
 }
+const char *Tn(const char *en, long n) {
+  (void)n;
+  return en;
+}
 const char *T1(const char *en, const char *k, const char *v) {
   (void)k;
   (void)v;
@@ -105,6 +109,7 @@ int main(int argc, char **argv) {
     o.res = rnd() % 4 * 720;
     o.qmask = rnd() % 16;
     o.stype = rnd() % 3;
+    o.maxGB = rnd() % 3 * 10;
     best_pick_l(p, n, dur, tc, mb, &r, &L);
     best_pick_o(p, n, dur, tc, mb, &r, &L, &o);
     for (int k = 0; k < n; k++) {

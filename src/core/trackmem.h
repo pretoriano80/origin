@@ -1,14 +1,15 @@
-/* What the viewer last chose by hand in a series, kept for its next episodes: the audio track, and the subtitle
+/* What the viewer last chose by hand in a series, kept for its next episodes (and in a film or a channel, for the next
+   time it is loaded): the audio track, and the subtitle
    (Off, a track in the file, or one from an add-on), each on its own. A choice is told by what stays the same from
    one episode to the next (language, label, forced or not, the add-on's identity), never by a track's number or a
    subtitle's id, which change. Kept in the store under "trackMem": { "<series id>": { "a": [lang, label],
-   "s": [kind, lang, label, addon, forced] } }, at most TM_MAX series, the one not chosen in longest dropped first.
+   "s": [kind, lang, label, addon, forced] } }, at most TM_MAX titles, the one not chosen in longest dropped first.
    Pure: the object it works on is passed in (core/subs_lang.c is the only other thing it needs). */
 #ifndef SB_TRACKMEM_H
 #define SB_TRACKMEM_H
 #include "cJSON.h"
 
-#define TM_MAX 150 /* series kept */
+#define TM_MAX 400 /* titles kept */
 #define TM_LABEL_CAP 128 /* a label is kept whole up to here, so the kept and the offered text are compared whole */
 typedef enum { TM_AUDIO = -1, TM_SUB_OFF, TM_SUB_EMBEDDED, TM_SUB_ADDON } TmKind;
 typedef struct {
@@ -24,10 +25,10 @@ typedef struct {
 } TmCand;
 
 /* key: the series' own id, whole ("tt0903747", "kitsu:1376": never an episode's, never a part of it). put: the choice
-   is kept (it becomes the newest); an audio language the app cannot match (empty) forgets the old audio choice instead.
-   When the choice cannot be stored the old ones stay. A subtitle from an add-on is kept with the add-on's identity (its
-   installation, not the name it shows: two add-ons can share a name). root: the "trackMem" object. get: 1 when there
-   is one */
+   is kept (it becomes the newest); an audio track without a language is told by its label, and one with neither forgets
+   the old choice. When the choice cannot be stored the old ones stay. A subtitle from an add-on is kept with the
+   add-on's identity (its installation, not the name it shows: two add-ons can share a name). root: the "trackMem"
+   object. get: 1 when there is one */
 void tm_put_audio(cJSON *root, const char *key, const char *lang, const char *label);
 int tm_get_audio(const cJSON *root, const char *key, TmPick *out);
 void tm_put_sub(cJSON *root, const char *key, const TmPick *sub);

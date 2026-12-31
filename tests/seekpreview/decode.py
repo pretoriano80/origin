@@ -1,6 +1,7 @@
 """Load the actual optional decoder with a bounded in-memory Range source."""
 import ctypes as c
 from pathlib import Path
+import re
 import sys
 
 reader = c.CFUNCTYPE(c.c_int, c.c_void_p, c.c_int64, c.c_void_p, c.c_int, c.POINTER(c.c_int64))
@@ -23,7 +24,7 @@ class Film:
             if self.fail or at < 0:
                 return -1
             size[0] = len(data)
-            part = data[at:at+n]
+            part = data[at:at+min(n, 512 << 10)] # (what the app gives at once)
             self.reads.append(len(part))
             c.memmove(dst, part, len(part))
             return len(part)
@@ -39,6 +40,17 @@ class Film:
 
 red = lambda p: p and p[0] > 180 and p[2] < 60
 blue = lambda p: p and p[2] > 180 and p[0] < 60
+# the index of a long film: within what the app lets it read (seekpreview.h), in pieces it gives, and then a picture is
+# one small read
+define = lambda n: eval(re.search(rf'#define {n} (.+)', Path('src/core/seekpreview.h').read_text())[1])
+long = Path(sys.argv.pop()).read_bytes()
+film = Film(long)
+assert film.f, sp_why()
+assert len(film.reads) <= define('SP_OPEN_READS') // 2 and 6 << 20 < sum(film.reads) < define('SP_OPEN_BYTES')
+assert max(film.reads) == 512 << 10
+assert red(film.frame(200)) and film.reads == [128 << 10]
+sp_close(film.f)
+print('the index of a long MP4 film OK')
 for name in sys.argv[2:]:
     data = Path(name).read_bytes()
     film = Film(data)

@@ -34,7 +34,7 @@ SubSync *subsync_start(const Cue *X, int nx, const SyncLine *R, int nr, double c
    well rel matches the file's name; curUrl, the subtitle being synced, is never its own reference). q: the stream (its
    hash is worked out when it can be read in ranges). Logged as [sync]. */
 typedef struct {
-  char url[1024], lang[24], rel[96], from[64];
+  char url[SB_URL_MAX], lang[24], rel[96], from[64];
   int hm, own;
   double fps;
 } SyncRef; /* own: the stream carried it; fps: what it was timed for (0 unknown) */

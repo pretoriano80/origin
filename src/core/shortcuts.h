@@ -1,4 +1,4 @@
-/* The long press on the app's icon (SB_SHORTCUTS in target.h; Android phones and tablets): Search, My List, and what
+/* The long press on the app's icon (SB_SHORTCUTS in target.h; phones and tablets): Search, My List, and what
    Continue Watching has first. The system keeps the list and shows it without the app, so it says no more than anyone
    who holds the phone may see: a title only when the user asked for it (iconTitle, off by default) and the account has
    one viewer and no PIN, nothing in Kids mode or signed out. */

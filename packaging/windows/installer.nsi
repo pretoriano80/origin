@@ -156,8 +156,9 @@ FunctionEnd
     Goto wait_loop
   wait_busy:
     IfSilent 0 +2
-      Abort
+      StrCmp $relaunch 1 0 wait_abort ; (an update the app started: somebody is there to answer)
     MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "${NAME} is still open. Close it, then choose Retry." IDRETRY +2
+    wait_abort:
       Abort
     StrCpy $2 0
     Goto wait_loop
@@ -279,6 +280,8 @@ Section "${NAME}"
   Goto install_done
   install_files_failed:
     SetErrorLevel 1
+    StrCmp $relaunch 1 0 +2 ; the app closed for this update and does not come back: say so, also in a silent setup
+      MessageBox MB_OK|MB_ICONEXCLAMATION "The update of ${NAME} did not finish, and ${NAME} may not start. Download the setup from github.com/betterstremio/origin/releases and run it."
     Abort
   install_done:
 SectionEnd

@@ -8,6 +8,8 @@ OUT="${OUT:-$ROOT/build}"
 mkdir -p "$OUT"
 sed -n '/^static const struct { const char \*name; SDL_Keycode key; } KEYS\[\] = {/,/^};/p' src/platform/tizen/host_bridge.c \
   > "$OUT/tizen_keys.inc"
+sed -n '/^static struct HeldKey {/,/^} heldKeys/p; /^#define HELD_MS/p; /^static int key_repeats(/,/^}/p' \
+  src/platform/tizen/host_bridge.c >> "$OUT/tizen_keys.inc"
 sed -n '/^int plat_map_key(/,/^}/p' src/platform/tizen/plat_tizen.c >> "$OUT/tizen_keys.inc"
 grep -q 'KEYS\[\]' "$OUT/tizen_keys.inc" && grep -q 'plat_map_key' "$OUT/tizen_keys.inc" ||
   { echo "tizenkeys: the key table or plat_map_key was not found" >&2; exit 1; }

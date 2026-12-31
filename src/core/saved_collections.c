@@ -107,3 +107,36 @@ int saved_collection_toggle(const char *name, const Item *item) {
   }
   return store_set_node("savedCollections", list) ? index < 0 : -1;
 }
+
+static int name_index(const cJSON *list, const char *name) {
+  const cJSON *collection;
+  int i = 0;
+  cJSON_ArrayForEach(collection, list) {
+    if (!strcmp(saved_collection_name(collection), name))
+      return i;
+    i++;
+  }
+  return -1;
+}
+
+int saved_collection_rename(const char *name, const char *to) {
+  int at = name_index(saved_collections(), name);
+  if (at < 0 || !*to || name_index(saved_collections(), to) >= 0)
+    return 0;
+  cJSON *list = cJSON_Duplicate(saved_collections(), 1), *text = cJSON_CreateString(to);
+  if (!list || !text || !cJSON_ReplaceItemInObjectCaseSensitive(cJSON_GetArrayItem(list, at), "name", text)) {
+    cJSON_Delete(text);
+    cJSON_Delete(list);
+    return 0;
+  }
+  return store_set_node("savedCollections", list) != 0;
+}
+
+int saved_collection_delete(const char *name) {
+  int at = name_index(saved_collections(), name);
+  cJSON *list = at < 0 ? NULL : cJSON_Duplicate(saved_collections(), 1);
+  if (!list)
+    return 0;
+  cJSON_DeleteItemFromArray(list, at);
+  return store_set_node("savedCollections", list) != 0;
+}

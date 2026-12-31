@@ -265,18 +265,20 @@ void phone_live_tick(float dt) {
     scroller_set(&V.gx, fmaxf(0, V.gx.off - (float)(base - V.base) / 60 * per_min()));
   V.base = base;
   /* an addon's channels in view: their details have what is on (a playlist's come from its guide) */
-  static int askRow = -1, ask0, ask1;
+  static int askRow = -1, ask0, ask1, first;
   static double since;
   if (askRow != row || ask0 != V.seen0 || ask1 != V.seen1) {
     askRow = row;
     ask0 = V.seen0;
     ask1 = V.seen1;
     since = app_now() + 0.25;
-  } else if (since > 0 && app_now() >= since) {
-    since = 0;
+    first = 1;
+  } else if (app_now() >= since) { /* and again while they stay in view: what is on runs out */
+    since = app_now() + 60;
+    first = 0;
     board_live_seen(row, ask0, ask1);
   }
-  if (since > 0)
+  if (first)
     touch_note_moving(); /* (a frame to ask in) */
 }
 
@@ -284,10 +286,11 @@ void phone_live_tick(float dt) {
 static void logo_draw(const Item *it, float x, float y, float w, float h, float rad) {
   const char *u = it->logo[0] ? it->logo : it->poster;
   float asp = 0;
-  GLuint t = *u ? img_get(u, (int)w, (int)h, &asp) : 0;
+  LogoLook look; /* (as it is in the file: the plate here is always a light one) */
+  GLuint t = *u ? img_get_logo(u, (int)w, (int)h, &asp, &look) : 0;
   if (!t || asp <= 0) {
     gfx_rrect(x, y, w, h, rad, PH_SURF);
-    if (!*u || img_failed(u))
+    if (!*u || img_logo_failed(u, (int)w, (int)h))
       text_draw(it->name, x + w / 2, y + h / 2 - text_line_height(11) / 2.0f, 11, 700, PH_TXT2, 0, w - 8, ALIGN_CENTER);
     return;
   }
@@ -610,7 +613,7 @@ void phone_live_draw(void) {
     else
       list_draw(row, &r, x, w, top, bottom, now);
   } else if (board_live_nothing())
-    text_draw(T("No live channels"), SB_W / 2, top + 100, PH_TX_ROW + 5, 700, PH_TXT, 0, SB_W - 2 * PH_M, ALIGN_CENTER);
+    phone_say(T("No live channels"), SB_W / 2, top + 100, SB_W - 2 * PH_M, PH_TX_ROW + 5, 700);
   else
     waiting(x, top, w, bottom, list_h());
   bar_draw(has ? &r : NULL);

@@ -27,6 +27,7 @@ int store_save_state(unsigned long long save);
 void store_pump(void); /* writes a little after the last change; call per frame */
 void store_soon(void); /* what is waiting to be saved goes with the next frame, off this thread: for an answer that must
                           not be lost, and for which the picture must not stop as it does in store_flush */
+int store_failing(void); /* 1: the last saves failed, one after the other (a full disk): what changes now may be lost */
 /* a node changed in place that can wait a minute to reach the disk (store_flush and any other change take it sooner) */
 void store_touch_lazy(void);
 
@@ -57,9 +58,9 @@ void cache_write(const char *key, const unsigned char *data, size_t len);
 const char *store_data_dir(void);
 /* one account's own keys set aside and another's put back, in the data folder's acct/ (from NULL: nothing set aside).
    The old data is written by a thread; the new one is read here (a deliberate switch, a few ms). Data whose file could
-   not be written is kept in memory until a later switch or store_flush writes it; a file that cannot be read is moved
-   aside (.unreadable, .corrupt), never written over. The addons switched off here, Home's rows and the like go with the
-   keys (SEEN_KEYS, storescope.c) */
+   not be written is kept, in state.json too, until a later switch or save writes it; a file that cannot be read is
+   moved aside (.unreadable, .corrupt), never written over. The addons switched off here, Home's rows and the like go
+   with the keys (SEEN_KEYS, storescope.c) */
 /* Track a pending asynchronous write across profile switches on the main thread. */
 typedef void (*StoreScopeObserver)(const char *from, const char *to);
 void store_scope_observe(StoreScopeObserver fn);
@@ -73,6 +74,8 @@ int store_scope_replace(const char *scope, const char *key, const cJSON *expecte
    The caller keeps `ud` alive until `done` runs; it may ask again after a retry answer. */
 int store_scope_replace_later(const char *scope, const char *key, const cJSON *expected, const cJSON *replacement,
                               int delayMs, StoreScopeDone done, void *ud);
+/* before a switch changes: how it was while all profiles shared it, for the ones whose file is older than that */
+void store_scope_note(const char *k);
 void store_scope_swap(const char *from, const char *to, const char *const *keys, int n);
 void store_scope_forget(const char *prefix); /* removes every acct/ file starting with prefix */
 /* Removes key from the state and from the copies of the same data kept in acct/ (what start-up can restore from),

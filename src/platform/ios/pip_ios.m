@@ -192,35 +192,37 @@ void video_pip_sub(const char *text) {
   snprintf(shown, sizeof shown, "%s", text);
   int w, h;
   pip_shape(&w, &h);
-  NSString *str = text[0] && w > 0 ? [NSString stringWithUTF8String:text] : nil;
   CGImageRef img = NULL;
-  if (str) {
-    CGFloat px = (w < h ? w : h) * 0.075;
-    NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
-    p.alignment = NSTextAlignmentCenter;
-    NSDictionary *fill = @{
-      NSFontAttributeName : [UIFont systemFontOfSize:px weight:UIFontWeightSemibold],
-      NSForegroundColorAttributeName : UIColor.whiteColor,
-      NSParagraphStyleAttributeName : p
-    };
-    NSMutableDictionary *edge = [fill mutableCopy];
-    edge[NSStrokeColorAttributeName] = UIColor.blackColor;
-    edge[NSStrokeWidthAttributeName] = @16;
-    CGRect r = [str boundingRectWithSize:CGSizeMake(w * 0.92, h * 0.6)
-                                 options:NSStringDrawingUsesLineFragmentOrigin
-                              attributes:fill
-                                 context:nil];
-    CGRect in = CGRectMake(px / 4, px / 4, ceil(r.size.width), ceil(r.size.height));
-    UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat new];
-    f.scale = 1;
-    f.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
-    UIImage *i = [[[UIGraphicsImageRenderer alloc]
-        initWithSize:CGSizeMake(ceil(in.size.width + px / 2), ceil(in.size.height + px / 2))
-              format:f] imageWithActions:^(UIGraphicsImageRendererContext *g) {
-      [str drawWithRect:in options:NSStringDrawingUsesLineFragmentOrigin attributes:edge context:nil];
-      [str drawWithRect:in options:NSStringDrawingUsesLineFragmentOrigin attributes:fill context:nil];
-    }];
-    img = CGImageRetain(i.CGImage);
+  @autoreleasepool { /* (the main thread never goes back to the system's own loop, which would empty it) */
+    NSString *str = text[0] && w > 0 ? [NSString stringWithUTF8String:text] : nil;
+    if (str) {
+      CGFloat px = (w < h ? w : h) * 0.075;
+      NSMutableParagraphStyle *p = [NSMutableParagraphStyle new];
+      p.alignment = NSTextAlignmentCenter;
+      NSDictionary *fill = @{
+        NSFontAttributeName : [UIFont systemFontOfSize:px weight:UIFontWeightSemibold],
+        NSForegroundColorAttributeName : UIColor.whiteColor,
+        NSParagraphStyleAttributeName : p
+      };
+      NSMutableDictionary *edge = [fill mutableCopy];
+      edge[NSStrokeColorAttributeName] = UIColor.blackColor;
+      edge[NSStrokeWidthAttributeName] = @16;
+      CGRect r = [str boundingRectWithSize:CGSizeMake(w * 0.92, h * 0.6)
+                                   options:NSStringDrawingUsesLineFragmentOrigin
+                                attributes:fill
+                                   context:nil];
+      CGRect in = CGRectMake(px / 4, px / 4, ceil(r.size.width), ceil(r.size.height));
+      UIGraphicsImageRendererFormat *f = [UIGraphicsImageRendererFormat new];
+      f.scale = 1;
+      f.preferredRange = UIGraphicsImageRendererFormatRangeStandard;
+      UIImage *i = [[[UIGraphicsImageRenderer alloc]
+          initWithSize:CGSizeMake(ceil(in.size.width + px / 2), ceil(in.size.height + px / 2))
+                format:f] imageWithActions:^(UIGraphicsImageRendererContext *g) {
+        [str drawWithRect:in options:NSStringDrawingUsesLineFragmentOrigin attributes:edge context:nil];
+        [str drawWithRect:in options:NSStringDrawingUsesLineFragmentOrigin attributes:fill context:nil];
+      }];
+      img = CGImageRetain(i.CGImage);
+    }
   }
   pthread_mutex_lock(&subM);
   CGImageRef old = subImg;

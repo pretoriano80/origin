@@ -2,6 +2,7 @@
 #include "core/net.h"
 #include "core/stremio.h"
 #include "platform/plat.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -9,17 +10,19 @@
    bytes stub_body was given, and nothing else is used */
 static unsigned char *body;
 static size_t body_len;
+char stub_url[300]; /* what was asked for last */
 void stub_body(const unsigned char *b, size_t n) {
   free(body);
   body = malloc(n + 1);
   memcpy(body, b, n);
+  body[n] = 0;
   body_len = n;
 }
 unsigned char *net_fetch_sync(const char *url, size_t *len, int *status, int timeoutMs) {
-  (void)url;
+  snprintf(stub_url, sizeof stub_url, "%s", url);
   (void)timeoutMs;
   unsigned char *o = malloc(body_len + 1);
-  memcpy(o, body, body_len);
+  memcpy(o, body, body_len + 1);
   *len = body_len;
   *status = 200;
   return o;
@@ -28,11 +31,10 @@ void plat_thread_background(int level) {
   (void)level;
 }
 struct cJSON *net_json(const unsigned char *b) {
-  (void)b;
-  return NULL;
+  return cJSON_Parse((const char *)b);
 }
 void net_json_free(struct cJSON *j) {
-  (void)j;
+  cJSON_Delete(j);
 }
 NetRange *net_range_new(void) {
   return NULL;
@@ -53,21 +55,26 @@ char *addon_full(const char *url) {
   (void)url;
   return NULL;
 }
+cJSON *stub_addons; /* the installed add-ons: each serves subtitles for everything */
 cJSON *sb_addons(void) {
-  return NULL;
+  return stub_addons;
 }
 void sb_addon_key(const cJSON *addon, char *out, size_t cap) {
   (void)addon;
   if (cap)
     out[0] = 0;
 }
+int sb_addon_is(const cJSON *addon, const char *key) {
+  (void)addon, (void)key;
+  return 0;
+}
 unsigned long long sb_addon_instance_key(const cJSON *addon) {
   (void)addon;
   return 0;
 }
 int addon_serves_subs(const cJSON *ad, const char *type, const char *id) {
-  (void)ad, (void)type, (void)id;
-  return 0;
+  (void)type, (void)id;
+  return ad != NULL;
 }
 int addon_count_subs(const char *type, const char *id) {
   (void)type, (void)id;

@@ -67,8 +67,8 @@ static void long_base(const char *u, size_t n, const char *q, char *out, size_t 
 #define ID_MARK "~~"
 #define ID_HEAD 44
 #define ID_LONGEST 8192 /* an address longer than this is refused by servers */
-#define IDS_MAX 8192
-#define IDS_BYTES (4u << 20)
+#define IDS_MAX 16384 /* (a thousand channels in a category, and an id of a thousand letters each, is a real addon) */
+#define IDS_BYTES (16u << 20)
 static struct {
   unsigned long long h;
   char *id;

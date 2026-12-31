@@ -44,6 +44,16 @@ int main(void) {
   OK(vid_id("yt_id:UCxyz") && vid_id("yt:abc") && vid_id("yt_abc") && vid_id("youtube:abc") && vid_id("YT-abc"));
   OK(!vid_id("ytsomething") && !vid_id("tt0111161") && !vid_id("mhub:live:1") && !vid_id("") && !vid_id(NULL));
 
+  /* the address of a video's page, and nothing else of YouTube's */
+  char yt[20];
+  OK(vid_link("https://www.youtube.com/watch?v=jNQXAC9IVRw", yt, sizeof yt) && !strcmp(yt, "jNQXAC9IVRw"));
+  OK(vid_link("https://youtu.be/jNQXAC9IVRw?t=5", yt, sizeof yt) && !strcmp(yt, "jNQXAC9IVRw"));
+  OK(vid_link("https://m.youtube.com/shorts/aqz-KE-bpKQ&x=1", yt, sizeof yt) && !strcmp(yt, "aqz-KE-bpKQ"));
+  OK(!vid_link("https://www.youtube.com/channel/UCxyz", yt, sizeof yt) && !vid_link("https://www.youtube.com/", yt, 20));
+  OK(!vid_link("https://www.youtube.com.example/watch?v=jNQXAC9IVRw", yt, sizeof yt) && !vid_link(NULL, yt, 20));
+  OK(!vid_link("https://www.youtube.com/watch?v=", yt, sizeof yt) && !vid_link("https://youtu.be/a/../b", yt, 20));
+  OK(!vid_link("https://youtu.be/aaaaaaaaaaaaaaaaaaaaaaaaaaaa", yt, sizeof yt) && !vid_link("http://youtu.be/x", yt, 20));
+
   /* the channels addon: type "channel" and YouTube's ids alone */
   OK(cats("{\"idPrefixes\":[\"yt_id:\"],\"catalogs\":[{\"type\":\"channel\",\"id\":\"top\"},"
           "{\"type\":\"channel\",\"id\":\"videos\"}]}") == 2);

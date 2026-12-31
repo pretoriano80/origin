@@ -27,10 +27,12 @@
 typedef struct {
   int kind;
   Scroller page, rows[MAXR];
-  unsigned gen;
+  unsigned gen, name[MAXR]; /* name: each row's, in one number, to know the row again when the rows are made again */
   int r0, r1, entered;
   float lastX, lastY;
   float headerOff, lastScroll;
+  float placeW, placeHero, placePart; /* the window's width and the big picture's height when last drawn, and... */
+  int placeRow; /* ...the row under the top bar, with how much of it had gone by (-1: the big picture is there) */
   Item hero;
   Item heroPrev;
   int hasHero, noHero, heroIndex, heroN, heroPrevHas;
@@ -229,11 +231,37 @@ static void hero_advance(Ph *p, int dir) {
   hero_set(p, f[index], index, n);
 }
 
-/* the board made its rows again: this page's hero and row positions go, its offsets stay inside the new content */
+static unsigned row_name(int kind, int i) {
+  BoardRow r;
+  unsigned h = 5381;
+  if (i >= board_ph_nrows(kind) || !board_ph_row(kind, i, &r))
+    return 0;
+  for (const char *c = r.title; c && *c; c++)
+    h = h * 33 + (unsigned char)*c;
+  return h | 1;
+}
+/* the board made its rows again: this page's hero goes, a row that is still there stays where the finger left it, the
+   page's offset stays inside the new content */
 static void ph_rebuilt(Ph *p) {
+  unsigned was[MAXR];
+  float off[MAXR];
   p->gen = board_ph_gen(p->kind);
-  for (int i = 0; i < MAXR; i++)
-    scroller_set(&p->rows[i], 0);
+  for (int i = 0; i < MAXR; i++) {
+    was[i] = p->name[i];
+    off[i] = p->rows[i].off;
+  }
+  for (int i = 0; i < MAXR; i++) {
+    float to = 0;
+    p->name[i] = row_name(p->kind, i);
+    for (int k = 0; k < MAXR && p->name[i]; k++)
+      if (was[k] == p->name[i]) {
+        to = off[k] > 0 ? off[k] : 0;
+        was[k] = 0; /* (two rows of one name: in their order) */
+        break;
+      }
+    if (to > 0 || p->rows[i].off != 0)
+      scroller_set(&p->rows[i], to);
+  }
   p->hasHero = 0;
   p->heroPrevHas = 0;
   p->heroIndex = 0;
@@ -268,6 +296,7 @@ static void enter_col(const void *a) {
     snprintf(colTitle, sizeof colTitle, "%s", f ? f->title : "");
     P[PG_COL].entered = 0; /* (another one, from its top; Back from a title finds it as it was left) */
     P[PG_COL].gen = 0;
+    memset(P[PG_COL].name, 0, sizeof P[PG_COL].name);
     P[PG_COL].hasHero = 0;
   }
   colScreen.enter(a);
@@ -499,12 +528,15 @@ static float hero_draw(Ph *p, float y) {
   phone_art(art, x, top, w, h, 14);
   gfx_rrect_v(x, top + h * 0.38f, w, h * 0.62f, 14, BLACK_A(0), BLACK_A(236)); /* (dark under the facts) */
   hit_add_hold(x, top, w, h, NULL, hero_tap, hero_hold, 0, 0);
-  /* the buttons: Play takes the width that My List (as wide as its label, no more) leaves */
+  /* the buttons: Play takes the width that My List (as wide as its label, no more) leaves; with no room for both names
+     (large text, a narrow phone) My List is its icon alone, so that Play keeps its name */
   float pad = 16, by = top + h - pad - 44, row = w - 2 * pad;
   const char *plabel = T("Play"), *llabel = T("My List");
-  float lw = text_width(llabel, PH_TX_BODY, 700, 0) + 20 + 6 + 32;
-  float lmax = fmaxf(row * 0.45f, row - 10 - phone_button_w(plabel)); /* (Play needs no more than its own label) */
-  if (lw > lmax)
+  float lw = text_width(llabel, PH_TX_BODY, 700, 0) + 20 + 6 + 32, lmax = row - 10 - phone_button_w(plabel);
+  if (phone_button_w(llabel) - 8 > lmax) { /* (8: the room around the name may be a little less) */
+    llabel = "";
+    lw = 48;
+  } else if (lw > lmax)
     lw = lmax;
   float pw = land ? 180 : row - 10 - lw;
   if (pw > row - 10 - lw)
@@ -580,7 +612,7 @@ static void row_draw(Ph *p, int ri, const BoardRow *r, float y) {
     if (r->ntiles) {
       const ColFolder *f = &r->tiles[i];
       phone_art(f->cover, px, cy, cw, ch, PH_R);
-      if (!f->hideTitle || !f->cover[0])
+      if (!f->hideTitle || phone_art_missing(f->cover, cw, ch, PH_R, 1))
         text_draw(f->title, px + cw / 2, cy + ch / 2 - 10, PH_TX_BODY, 700, PH_TXT, 0, cw - 12, ALIGN_CENTER);
     } else if (i < r->n) {
       if (r->wide)
@@ -749,14 +781,33 @@ static void retry_act(int a, int b) {
    the TV; returns the height taken */
 static float offline_draw(int why, int retrying, float y) {
   float tw = SB_W - 2 * PH_M - 16;
-  text_draw(T("No connection"), SB_W / 2, y, PH_TX_ROW + 5, 700, PH_TXT, 0, SB_W - 2 * PH_M, ALIGN_CENTER);
+  float y0 = y;
+  y += phone_say(T("No connection"), SB_W / 2, y, SB_W - 2 * PH_M, PH_TX_ROW + 5, 700);
   const char *why_s = retrying ? "" : board_offline_reason(why);
   int nl = text_draw_wrapped(why_s, SB_W / 2, y + 36, tw, 4, PH_TX_BODY, 400, PH_TXT2, 0, ALIGN_CENTER, 0);
   float by = y + 36 + (nl > 2 ? nl : 2) * text_line_height(PH_TX_BODY) + 16;
   const char *lbl = retrying ? T("Trying again…") : T("Try again");
   float w = fminf(SB_W - 32, text_width(lbl, PH_TX_ROW, 600, 0) + 72);
   phone_button(lbl, retrying ? NULL : "restart", (SB_W - w) / 2, by, w, 44, 1, retry_act, 0, 0);
-  return by + 44 + 24 - y;
+  return by + 44 + 24 - y0;
+}
+/* the window has another width (a tablet turned, a split screen moved): the big picture and the rows have other
+   heights, and what was under the top bar stays there */
+static void keep_place(Ph *p, float hero, float line) {
+  if (p->placeW <= 0 || fabsf(p->placeW - SB_W) < 0.5f || p->page.off <= 0)
+    return;
+  float off;
+  if (p->placeRow < 0)
+    off = p->placeHero > 0 ? p->page.off * hero / p->placeHero : p->page.off;
+  else {
+    BoardRow r;
+    off = hero - line;
+    for (int i = 0; i <= p->placeRow; i++)
+      if (board_ph_row(p->kind, i, &r))
+        off += row_h(&r) * (i < p->placeRow ? 1 : p->placePart);
+  }
+  scroller_set(&p->page, fmaxf(0, off));
+  p->lastScroll = p->page.off; /* (the bar neither goes nor comes) */
 }
 static void draw_page(void) {
   Ph *p = cur();
@@ -777,6 +828,16 @@ static void draw_page(void) {
   y += hero_draw(p, y);
   if (!p->hasHero)
     y += top_h(p) + 8;
+  int real = gfx_touch_dp() > 0, line = -1; /* (not on the player's canvas, as in scroller_limits) */
+  if (real) {
+    float hero = y - y0;
+    keep_place(p, hero, visibleTop);
+    y0 = -p->page.off;
+    y = y0 + hero;
+    p->placeW = SB_W;
+    p->placeHero = hero;
+    p->placeRow = -1;
+  }
   int nr = board_ph_nrows(kind), r0 = -1, r1 = -1, shown = 0, retrying = 0, why = board_ph_offline(kind, &retrying);
   for (int i = 0; i < nr; i++) {
     BoardRow r;
@@ -786,6 +847,13 @@ static void draw_page(void) {
     if (h <= 0)
       continue;
     shown++;
+    if (real && line < 0 && y + h > visibleTop) {
+      line = i;
+      if (y <= visibleTop) {
+        p->placeRow = i;
+        p->placePart = (visibleTop - y) / h;
+      }
+    }
     if (y + h > 0 && y < bottom) {
       if (r0 < 0)
         r0 = i;
@@ -799,12 +867,17 @@ static void draw_page(void) {
     y = ey + offline_draw(why, retrying, ey);
   } else if (kind == 1 && board_disc_type() == 3 && board_ph_empty(kind)) {
     float ey = y0 + th + 120;
-    text_draw(T("No catalogues yet"), SB_W / 2, ey, PH_TX_ROW + 5, 700, PH_TXT, 0, SB_W - 2 * PH_M, ALIGN_CENTER);
+    ey += phone_say(T("No catalogues yet"), SB_W / 2, ey, SB_W - 2 * PH_M, PH_TX_ROW + 5, 700);
     const char *hid = board_catalogue_hidden();
     text_draw_wrapped(hid ? hid
                           : T("Addons you install in Stremio or Nuvio show their catalogues here. Collections you "
                               "import show here too."),
                       SB_W / 2, ey + 36, SB_W - 2 * PH_M - 16, 4, PH_TX_BODY, 400, PH_TXT2, 0, ALIGN_CENTER, 0);
+    y = ey + 160;
+  } else if (kind == 2 && board_col_note()) {
+    float ey = y0 + th + 120;
+    text_draw_wrapped(board_col_note(), SB_W / 2, ey, SB_W - 2 * PH_M - 16, 4, PH_TX_BODY, 600, PH_TXT, 0, ALIGN_CENTER,
+                      0);
     y = ey + 160;
   } else if (!nr || board_ph_waiting(kind)) {
     phone_pending();

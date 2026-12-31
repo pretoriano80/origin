@@ -1,4 +1,4 @@
-/* "Who's watching?" (see profiles.h). At launch it sits over a Home already built for the last profile, so choosing
+/* "Who's watching?" (see profiles.h). At launch it covers a Home already built for the last profile, so choosing
    that one again costs one press and nothing else; another profile comes back from this device's kept copy. */
 #include "core/kids.h"
 #include "core/kidslock.h"
@@ -31,6 +31,7 @@
 #include "ui/text.h"
 #include "ui/widgets.h"
 #include "ui/osk.h"
+#include "ui/textcase.h"
 #include <strings.h>
 #include <math.h>
 #include <stdio.h>
@@ -38,10 +39,13 @@
 #include "platform/plat.h"
 
 #define MAXP 8
+/* a profile's name as typed here: letters, whatever the alphabet (never more than NvProfile holds) */
+#define NAME_LETTERS 20
 static struct {
   int open, was, mode, idx, pinMode, addMode, pad, busy;
+  int onId, onIdx; /* whose tile the highlight was on at the last frame (0: Add profile), and where; -1: not yet */
   int direct, setPin, rename; /* opened straight on the add form, or on the pad that chooses the PIN (Settings) */
-  char addName[24];
+  char addName[sizeof((NvProfile *)0)->name];
   Osk osk;
   double at, outAt;
   char pin[12], pinFirst[12], err[96]; /* pinFirst: the PIN being chosen, typed once and waiting to be typed again */
@@ -77,7 +81,7 @@ static void leave_for(int index) {
     login_profile_go(index);
     return;
   }
-  if (index == prof_current())
+  if (index == prof_current() && !nv_profile_gone())
     return; /* the one already behind */
   if (!prof_kept(index)) {
     static char arg[32];
@@ -147,6 +151,7 @@ static void on_added(int ok, const char *err, void *ud) {
   for (int i = 0; i < prof_count() && i < MAXP; i++)
     if (prof_get(i, &p) && !strcasecmp(p.name, P.addName))
       P.idx = i;
+  P.onIdx = -1;
 }
 static void add_open(void) {
   P.addMode = 1;
@@ -175,6 +180,12 @@ static void add_submit(void) {
     close_now();
     return;
   }
+  NvProfile p;
+  for (int i = 0; i < prof_count(); i++)
+    if (prof_get(i, &p) && !strcasecmp(p.name, P.addName)) {
+      snprintf(P.err, sizeof P.err, "%s", T("Another profile has that name"));
+      return;
+    }
   P.busy = 1;
   prof_add(P.addName, on_added, NULL);
 }
@@ -255,7 +266,8 @@ static int current_locked(void) {
   return 0;
 }
 int profiles_back_leaves(void) {
-  return P.open && app_splash_done && !P.addMode && !P.pinMode && P.mode == PF_START && current_locked();
+  return P.open && app_splash_done && !P.addMode && !P.pinMode && P.mode == PF_START &&
+         (current_locked() || nv_profile_gone());
 }
 static int key(int k) {
   if (!P.open || (P.mode == PF_START && !app_splash_done))
@@ -292,7 +304,12 @@ static int key(int k) {
     } /* a keyboard's Enter: done (a click types the key under it) */
 #endif
     P.err[0] = 0;
-    if (osk_key(&P.osk, k, P.addName, 21) == 2)
+    char was[sizeof P.addName];
+    memcpy(was, P.addName, sizeof was);
+    int r = osk_key(&P.osk, k, P.addName, sizeof P.addName);
+    if (text_utf8_count(P.addName) > NAME_LETTERS && strlen(P.addName) > strlen(was))
+      memcpy(P.addName, was, sizeof was);
+    if (r == 2)
       add_submit();
     return 1;
   }
@@ -306,6 +323,7 @@ static int key(int k) {
         close_now();
       return 1;
     }
+    k = app_mirror_key(k); /* (the pad is not mirrored: Left is Left again in a language from right to left) */
     int c = P.pad % 3, r = P.pad / 3;
     if (k == K_LEFT && c > 0)
       P.pad--;
@@ -339,8 +357,31 @@ static int key(int k) {
   }
   return 1;
 }
+/* the list is read again while the page is up: the highlight stays on its person, not on a number. A person who is gone
+   from it leaves it to the one in use */
+static void idx_keep(void) {
+  NvProfile p;
+  int n = prof_count() < MAXP ? prof_count() : MAXP, id = P.idx < n && prof_get(P.idx, &p) ? p.index : 0;
+  if (P.onIdx == P.idx && id != P.onId) {
+    int at = P.onId ? -1 : n;
+    for (int i = 0; i < n && at < 0; i++)
+      if (prof_get(i, &p) && p.index == P.onId)
+        at = i;
+    for (int i = 0; i < n && at < 0; i++)
+      if (prof_get(i, &p) && p.index == prof_current())
+        at = i;
+    P.idx = at < 0 ? 0 : at;
+  }
+  int last = tile_count() - 1;
+  if (P.idx > last)
+    P.idx = last > 0 ? last : 0;
+  P.onId = P.idx < n && prof_get(P.idx, &p) ? p.index : 0;
+  P.onIdx = P.idx;
+}
 static void tick(float dt) {
   osk_tick(&P.osk, dt);
+  if (P.open)
+    idx_keep();
   float a = dt * 14 > 1 ? 1 : dt * 14;
   for (int i = 0; i < MAXP; i++)
     P.foc[i] += ((i == P.idx && !P.pinMode ? 1.0f : 0.0f) - P.foc[i]) * a;
@@ -395,6 +436,7 @@ int profile_avatar_draw_r(const char *av, float x, float y, float D, float r) {
     gfx_image(t, x, y, D, D, 0, WHITE_A(255), 0, 0, 1, 1);
   return t != 0;
 } /* (rounded square: the bar and the profile panel, as Netflix's) */
+#define PH_NAME_W(D) ((D) * 1.2f) /* a phone: a name stays clear of the next one's */
 static void disc(float x, float y, float D, unsigned color, const char *name, const char *av, float foc, int lock) {
   float s = 1 + 0.12f * foc, cx = x + D / 2, cy = y + D / 2, r = D * 0.14f; /* rounded as the bar's and the menu's */
   gfx_scale_push(s, s, cx, cy);
@@ -417,10 +459,16 @@ static void disc(float x, float y, float D, unsigned color, const char *name, co
   int ph = form_touch();
   float ny = y + D + (ph ? 10 : 34);
   int npx = ph ? 15 : 32;
-  text_draw(name, cx, ny + 8 * foc, npx, foc > 0.5f ? 600 : 500, WHITE_A(foc > 0.5f ? 255 : 160), 0, D + 40,
-            ALIGN_CENTER);
+  text_draw(name, cx, ny + 8 * foc, npx, foc > 0.5f ? 600 : 500, WHITE_A(foc > 0.5f ? 255 : 160), 0,
+            ph ? PH_NAME_W(D) : D + 40, ALIGN_CENTER);
   if (lock)
     text_draw(T("PIN"), cx, ny + text_line_height(npx) + 4, ph ? 11 : 22, 600, WHITE_A(150), 1, 0, ALIGN_CENTER);
+}
+/* the size, from px down to min, at which s fits in w */
+static int fit_px(const char *s, int px, int min, int weight, float tracking, float w) {
+  while (px > min && text_width(s, px, weight, tracking) > w)
+    px--;
+  return px;
 }
 static void add_tile(float x, float y, float D, float foc) {
   float s = 1 + 0.12f * foc, cx = x + D / 2, cy = y + D / 2, r = D * 0.14f, l = D * 0.34f, t = D * 0.035f;
@@ -429,8 +477,11 @@ static void add_tile(float x, float y, float D, float foc) {
   gfx_rrect(cx - l / 2, cy - t / 2, l, t, t / 2, WHITE_A((int)(170 + 85 * foc)));
   gfx_rrect(cx - t / 2, cy - l / 2, t, l, t / 2, WHITE_A((int)(170 + 85 * foc))); /* a drawn plus, not a glyph */
   gfx_scale_pop();
-  text_draw(T("Add profile"), cx, y + D + (form_touch() ? 10 : 34) + 8 * foc, form_touch() ? 15 : 32,
-            foc > 0.5f ? 600 : 500, WHITE_A(foc > 0.5f ? 255 : 160), 0, D + 40, ALIGN_CENTER);
+  const char *add = T("Add profile");
+  int ph = form_touch(), wt = foc > 0.5f ? 600 : 500;
+  float w = ph ? PH_NAME_W(D) : D + 40;
+  text_draw(add, cx, y + D + (ph ? 10 : 34) + 8 * foc, fit_px(add, ph ? 15 : 32, ph ? 11 : 22, wt, 0, w), wt,
+            WHITE_A(foc > 0.5f ? 255 : 160), 0, w, ALIGN_CENTER);
 }
 static void draw(void) {
   if (!P.was)
@@ -446,15 +497,12 @@ static void draw(void) {
     if (op <= 0)
       return;
   }
-  gfx_opacity_push(op);
-  if (P.mode == PF_SIGNIN)
+  int first = P.mode == PF_START && P.open; /* (at launch it does not fade in over the last profile's Home) */
+  if (first)
     login_backdrop_draw();
-  else
-    gfx_rect(0, 0, SB_W, SB_H,
-             (P.mode == PF_START && current_locked()) || P.pinMode || P.addMode
-                 ? PAGE | 0xff000000u
-                 : RGBA(14, 14, 16, 230)); /* a locked profile's Home shows nothing until its PIN; (the scrim: the
-                                              page's own neutral grey, no blue) */
+  gfx_opacity_push(op);
+  if (!first)
+    login_backdrop_draw(); /* a page of its own: nobody's rows and titles show behind the question */
   if (P.open)
     hit_shield(0, 0, SB_W, SB_H);
   if (P.open && form_touch() && (P.pinMode || P.addMode || P.mode != PF_START))
@@ -464,13 +512,14 @@ static void draw(void) {
     float bar = phone_top_inset() + PH_TOPBAR / 2; /* (a phone: the title in the bar beside the way back) */
     float kw = ph ? fminf(SB_W - 32, 440) : 10 * 76 + 9 * 8, fx = SB_W / 2 - kw / 2,
           fy = ph ? bar + PH_TOPBAR / 2 + 12 : 270, fh = ph ? 52 : 92;
-    char shown[32];
+    char shown[sizeof P.addName + 1];
     snprintf(shown, sizeof shown, "%s|", P.addName);
     text_draw(P.rename ? T("Rename profile") : T("Add profile"), SB_W / 2, ph ? bar - text_line_height(22) / 2.0f : 130,
               ph ? 22 : 60, 700, WHITE_A(255), -0.5f, ph ? SB_W - 128 : 0, ALIGN_CENTER);
     gfx_rrect(fx, fy, kw, fh, ph ? 12 : 20, WHITE_A(26));
-    text_draw(shown, SB_W / 2, fy + fh / 2 - text_line_height(ph ? 18 : 38) / 2, ph ? 18 : 38, 600, WHITE_A(240), 0,
-              kw - 40, ALIGN_CENTER);
+    int npx = fit_px(shown, ph ? 18 : 38, ph ? 12 : 24, 600, 0, kw - 40);
+    text_draw(shown, SB_W / 2, fy + fh / 2 - text_line_height(npx) / 2, npx, 600, WHITE_A(240), 0, kw - 40,
+              ALIGN_CENTER);
     if (P.busy || P.err[0])
       text_draw(P.busy ? T("Adding\xe2\x80\xa6") : P.err, SB_W / 2, fy + fh + 14, ph ? 14 : 26, 500,
                 P.busy ? WHITE_A(190) : RGB(0xff, 0x9a, 0x9a), 0, SB_W - 32, ALIGN_CENTER);
@@ -480,18 +529,26 @@ static void draw(void) {
       hit_act(fx, fy, kw, fh, h_field, 0, 0);
       phone_button(T(P.rename ? "Save" : "Add"), NULL, fx, fy + fh + 44, kw, 48, 1, h_save, 0, 0);
     }
-  } else if (!P.pinMode && form_touch()) { /* a phone: three a row */
-    int n = tile_count(), cols = n < 3 ? n : 3, rows = (n + 2) / 3;
-    float D = 92, G = 28, RH = D + 54, W = cols * D + (cols - 1) * G, y0 = SB_H / 2 - rows * RH / 2;
-    text_draw(T("Who\xe2\x80\x99s watching?"), SB_W / 2, y0 - 64, 26, 800, WHITE_A(255), -0.4f, SB_W - 32,
-              ALIGN_CENTER);
+  } else if (!P.pinMode && form_touch()) { /* a phone: three a row, smaller where they would not fit (large text) */
+    int n = tile_count(), cols = 3;
+    float D = 92, G = 28, W = SB_W - 32, top = phone_top_inset() + 72; /* (the title's place over them) */
+    if (3 * D + 2 * G > W) {
+      G = 16;
+      D = (W - 2 * G) / 3;
+    }
+    float RH = D + 54;
+    while (top + (n + cols - 1) / cols * RH > SB_H && (cols + 1) * (D + G) - G <= W)
+      cols++; /* (a phone on its side: more in a row, so that every row is on the page) */
+    int rows = (n + cols - 1) / cols;
+    float y0 = fmaxf(SB_H / 2 - rows * RH / 2, top);
+    const char *who = T("Who\xe2\x80\x99s watching?");
+    text_draw(who, SB_W / 2, y0 - 64, fit_px(who, 26, 16, 800, -0.4f, W), 800, WHITE_A(255), -0.4f, W, ALIGN_CENTER);
     for (int i = 0; i < n; i++) {
       NvProfile p;
       int real = prof_get(i, &p);
-      int r = i / 3, c = i % 3, inRow = r == rows - 1 ? n - r * 3 : cols;
+      int r = i / cols, inRow = r == rows - 1 ? n - r * cols : cols, c = app_rtl() ? inRow - 1 - i % cols : i % cols;
       float rw = inRow * D + (inRow - 1) * G;
       float px = SB_W / 2 - rw / 2 + c * (D + G), py = y0 + r * RH;
-      (void)W;
       if (real)
         disc(px, py, D, p.color, p.name, p.avatar, 0, p.pin);
       else
@@ -518,8 +575,17 @@ static void draw(void) {
   } else {
     static const char *const L[12] = { "1", "2", "3", "4", "5", "6", "7", "8", "9", "<", "0", "OK" };
     int ph = form_touch();
-    float K = ph ? 0.6f : 1; /* a phone: the same pad, smaller, and no highlight (a finger presses the key itself) */
-    float KW = 130 * K, KH = 92 * K, G = 14 * K, pw = 3 * KW + 2 * G, x0 = SB_W / 2 - pw / 2, y0 = SB_H / 2 - 110 * K;
+    float K = 1, mid = SB_H / 2;
+    if (ph) { /* a phone: the same pad, smaller, and no highlight (a finger presses the key itself) */
+      float st, sb, sl, sr;
+      form_safe(&st, &sb, &sl, &sr);
+      K = (SB_H - st - sb - 24) / 680;
+      if (K < 0.6f) /* a low window: smaller still, so that all of it is there, between the bars */
+        mid = (st + SB_H - sb) / 2;
+      else
+        K = 0.6f;
+    }
+    float KW = 130 * K, KH = 92 * K, G = 14 * K, pw = 3 * KW + 2 * G, x0 = SB_W / 2 - pw / 2, y0 = mid - 110 * K;
     text_draw(P.setPin ? T(P.pinFirst[0] ? "Enter it again" : "Choose a PIN") : T("Enter PIN"), SB_W / 2, y0 - 240 * K, (int)(52 * K), 700, WHITE_A(255),
               -0.5f, 0, ALIGN_CENTER);
     text_draw(P.pinFor.name, SB_W / 2, y0 - 240 * K + text_line_height((int)(52 * K)) + 4, (int)(30 * K), 500,
@@ -545,10 +611,30 @@ static void draw(void) {
   }
   gfx_opacity_pop();
 }
-/* a keyboard types the new profile's name (Backspace comes as "\b") */
+int profiles_pin_up(void) {
+  return P.open && P.pinMode;
+}
+/* the pad, from a keyboard or a remote's number keys: digits, and Backspace takes one off. The highlight goes to OK,
+   which is what comes next */
+static void pin_text(const char *u) {
+  for (; *u; u++) {
+    if (*u == '\b')
+      pad_press(9);
+    else if (*u >= '0' && *u <= '9')
+      pad_press(*u == '0' ? 10 : *u - '1');
+    else
+      continue;
+    P.pad = 11;
+  }
+}
+/* a keyboard types the new profile's name (Backspace comes as "\b"), or a PIN */
 static void text_in(const char *u) {
   if (!P.open || !u)
     return;
+  if (P.pinMode && (P.pin[0] || strcmp(u, "\b"))) {
+    pin_text(u);
+    return;
+  }
   if (!strcmp(u, "\b") && (!P.addMode || (!P.addName[0] && !form_touch()))) {
     key(K_BACK);
     return;
@@ -566,12 +652,8 @@ static void text_in(const char *u) {
     P.err[0] = 0;
     return;
   }
-  if ((unsigned char)u[0] < ' ')
+  if (!text_utf8_add(P.addName, sizeof P.addName, NAME_LETTERS, u))
     return;
-  size_t m = strlen(u);
-  if (n + m >= 21)
-    return;
-  memcpy(P.addName + n, u, m + 1);
   P.osk.shift = 0;
   P.err[0] = 0;
 }
@@ -602,6 +684,7 @@ void profiles_open(int mode) {
   P.busy = 0;
   P.err[0] = 0;
   P.idx = 0;
+  P.onIdx = -1;
   P.at = app_now();
   NvProfile p;
   for (int i = 0; i < prof_count() && i < MAXP; i++)
@@ -897,7 +980,7 @@ void kids_tick(float dt) {
 }
 void kids_key(int k) {
   if (kids_pad()) {
-    key(k);
+    key(app_mirror_key(k)); /* (these keys come as pressed; every other page's are turned round for it) */
     return;
   }
   int step = k == K_RIGHT ? 1 : k == K_LEFT ? -1 : 0;
@@ -956,8 +1039,8 @@ void kids_draw(void) {
     return;
   }
   if (!tmdb_has_key() && K.tab != KH_LIVE) {
-    text_draw(T("A parent needs to set a TMDB key to check ratings."), 80, 210, 32, 500, WHITE_A(190), 0,
-              SB_W - 160, ALIGN_LEFT);
+    text_draw(T("A parent needs to add a TMDB key in Settings \xe2\x80\xba Keys to check ratings."), 80, 210, 32, 500,
+              WHITE_A(190), 0, SB_W - 160, ALIGN_LEFT);
     return;
   }
   if (!K.shown)

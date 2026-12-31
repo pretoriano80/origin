@@ -75,6 +75,7 @@ static struct {
   int zone; /* 0 btns, 1 seasons, 2 eps, 3 the people, Z_LIVE a channel's guide and the others of its category */
   Person ppl[MAXPPL];
   int nppl, pIdx;
+  char pplBack[128]; /* back from this person's page: the focus goes on them once the strip is there */
   Timer1 pRingPop;
   Tween pRingA, pRingX;
   int pRingOn, pRingEnter; /* enter: the ring's pop as the row takes the focus (it fades up); a move only scales */
@@ -141,6 +142,12 @@ static struct {
   unsigned ver; /* bumps whenever what the page shows changes (details, translation, watched marks, the season): DC
                    follows it */
 } D;
+/* a computer's sideways wheel: where the rows of seasons and episodes are on the screen (0: not there), how far the
+   seasons go, and where the wheel left them (own: the season it was then + 1; another one takes the row back) */
+static struct {
+  float sTop, sBot, eTop, eBot, max, off;
+  int own;
+} SW;
 enum { Z_LIVE = 4 };
 enum { H_FACTS = 1, H_SYNOPSIS = 2, H_PEOPLE = 4, H_POSTER = 8 };
 static int hide_now(void) {
@@ -339,31 +346,7 @@ static int unreleased(const cJSON *v) {
   return sb_video_unreleased(v);
 }
 static void rel_date(const cJSON *v, char *out, size_t cap) {
-  out[0] = 0;
-  const char *r = js_str(v, "released", NULL);
-  if (!r)
-    r = js_str(v, "firstAired", NULL);
-  if (!r || strlen(r) < 10)
-    return;
-  int y, m, d;
-  if (sscanf(r, "%d-%d-%d", &y, &m, &d) != 3 || m < 1 || m > 12)
-    return;
-  static const char *M[] = { "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec" };
-  char ds[8], ys[8];
-  snprintf(ds, sizeof ds, "%d", d);
-  snprintf(ys, sizeof ys, "%d", y);
-  char mon[32];
-  snprintf(mon, sizeof mon, "%s", T(M[m - 1]));
-  const char *t = T2("{mon} {d}, {y}", "mon", mon, "d", ds);
-  char tmp[64];
-  snprintf(tmp, sizeof tmp, "%s", t);
-  /* T2 fills two: the year by hand */
-  char *yp = strstr(tmp, "{y}");
-  if (yp) {
-    *yp = 0;
-    snprintf(out, cap, "%s%s%s", tmp, ys, yp + 3);
-  } else
-    snprintf(out, cap, "%s", tmp);
+  sb_fmt_date(js_str(v, "released", js_str(v, "firstAired", "")), out, cap);
 }
 static void queue_season(void) {
   D.epsStale = 1;
@@ -381,11 +364,10 @@ static void flush_season(void) {
 static struct {
   unsigned tok, gen; /* gen: the trailer asked for last; an older one's metadata, answering late, is dropped */
   char type[16], id[64];
-  int busy;
+  int busy, tries; /* tries: how many followed by themselves after one that did not play */
   double at; /* when it was asked for */
 } TR;
 static void on_trailer(const Trailer *t, const char *err, void *ud) {
-  (void)err;
   (void)ud;
   TR.busy = 0;
   TR.tok = 0;
@@ -393,7 +375,12 @@ static void on_trailer(const Trailer *t, const char *err, void *ud) {
     return; /* Back while it was being found; a film may have been started since */
   if (!t) {
     player_close();
-    toast(T("No trailer available"), 2600, NULL);
+    int lost = err && (!strcmp(err, "timeout") || !strcmp(err, "failed")), why = net_link_down();
+    /* (a slow line, or a certificate that fails, is a connection all the same) */
+    toast(T(why == NET_WHY_NAME || why == NET_WHY_CONNECT ? "No internet connection"
+            : lost                                        ? "The trailer did not load. Try again"
+                                                          : "No trailer available"),
+          2600, NULL);
     return;
   }
   Stream s;
@@ -420,6 +407,7 @@ void detail_trailer(const char *type, const char *id, const char *name) {
   snprintf(TR.type, sizeof TR.type, "%s", type);
   snprintf(TR.id, sizeof TR.id, "%s", id);
   TR.busy = 1;
+  TR.tries = 0;
   TR.tok = 0;
   TR.at = app_now();
   TR.gen++;
@@ -429,6 +417,21 @@ void detail_trailer(const char *type, const char *id, const char *name) {
     trailer_go(m);
   else
     sb_meta(type, id, on_trailer_meta, (void *)(uintptr_t)TR.gen);
+}
+
+int detail_trailer_of(const char *id) {
+  return *id && !strcmp(TR.id, id);
+}
+int detail_trailer_more(const char *id) {
+  return detail_trailer_of(id) && TR.tries < 2;
+}
+void detail_trailer_again(int byItself) {
+  int tries = byItself ? TR.tries + 1 : 0;
+  char type[sizeof TR.type], id[sizeof TR.id];
+  snprintf(type, sizeof type, "%s", TR.type);
+  snprintf(id, sizeof id, "%s", TR.id);
+  detail_trailer(type, id, "");
+  TR.tries = tries;
 }
 
 /* ---- the best stream for this TV (Play, and OK on an episode when the setting is on): chosen behind the player's art
@@ -486,6 +489,7 @@ static void play_best(void) {
 enum { B_PLAY, B_TRAILER, B_SIMILAR, B_LIB, B_EYE, B_REVIEWS, B_RESTART, B_SYNOPSIS, B_SHUFFLE, B_SOURCES, NB_KIND };
 static const char *desc_text(void);
 static int desc_cut(void);
+static const char *ep_story(const char *vid);
 static void btn_label_now(int kind, char *out, size_t cap, const char **icon) {
   switch (kind) {
   case B_PLAY: {
@@ -567,27 +571,26 @@ static const char *imdb_of(char *buf, size_t cap) {
     }
   return buf;
 }
-/* "Watch from the beginning" (#28): what Play would resume, when there is a place to resume from and the stream it was
-   playing is remembered (it plays that one from 0; without it the choice of stream would resume again) */
-static int restart_target(char *vid, size_t cap, Stream *st) {
+/* "Watch from the beginning" (#28): what Play would resume, when there is a place to resume from. The stream it was
+   playing begins at 0; when none is remembered (begun on another device), the one picked from the list does */
+static int restart_target(char *vid, size_t cap) {
   const cJSON *ls = js_obj(lib_get(ID()), "state");
   if (!ls || js_num(ls, "timeOffset", 0) <= 60000 || !play_target(vid, cap))
     return 0;
-  if (is_series() && strcmp(js_str(ls, "video_id", ""), vid))
-    return 0;
-  return sb_resume_stream(ID(), vid, st);
+  return !is_series() || !strcmp(js_str(ls, "video_id", ""), vid);
 }
 static unsigned rsLib = ~0u;
 static int rsEp = -1;
 static float rsW;
+static int rsRev; /* an episode's reviews are up */
 static unsigned rsGen = ~0u; /* what the buttons were last worked out for: library, episode, width, language */
 static void make_btns(void) {
   char im[32], rv[80];
   int kinds[MAXBTN], n = 0;
-  Stream rst;
   rsLib = lib_version();
   rsEp = D.epIdx;
   rsW = SB_W;
+  rsRev = revpanel_page_episode(NULL);
   rsGen = i18n_gen();
   if (live_page()) { /* a channel: watched, or not; similar titles and reviews are not for it */
     kinds[n++] = B_PLAY;
@@ -601,13 +604,15 @@ static void make_btns(void) {
     goto made;
   }
   kinds[n++] = B_PLAY; /* always: the best stream on, it plays it (held: all of them); off, it opens the list */
-  if (restart_target(rv, sizeof rv, &rst))
+  if (restart_target(rv, sizeof rv))
     kinds[n++] = B_RESTART;
   if (is_series() && cJSON_GetArraySize(js_arr(D.meta, "videos")) > 1)
     kinds[n++] = B_SHUFFLE;
   if (trailer_available(D.meta, ID()))
     kinds[n++] = B_TRAILER;
-  if (desc_cut())
+  Item ep;
+  const char *eps = revpanel_page_episode(&ep) ? ep_story(ep.videoId) : NULL;
+  if (rsRev ? eps && strlen(eps) > 150 : desc_cut()) /* (in an episode's reviews: its story, when that is long) */
     kinds[n++] = B_SYNOPSIS; /* the page shows 3 lines of it: this one reads all of it (#31), or a hidden one */
   kinds[n++] = B_SIMILAR;
   kinds[n++] = B_LIB;
@@ -852,16 +857,21 @@ static void btn_act(int kind) {
   } else if (kind == B_RESTART) {
     char vid[80];
     Stream st;
-    if (restart_target(vid, sizeof vid, &st))
-      app_play_auto(&st, D.p.it.type, ID(), vid, 1); /* the remembered stream, from 0 */
-    else
+    if (!restart_target(vid, sizeof vid))
       make_btns(); /* (nothing to restart any more: the button goes) */
+    else if (sb_resume_stream(ID(), vid, &st))
+      app_play_auto(&st, D.p.it.type, ID(), vid, 1); /* the remembered stream, from 0 */
+    else {
+      detail_open_streams(vid);
+      streams_from_start();
+    }
   } else if (kind == B_TRAILER)
     detail_trailer(D.p.it.type, ID(), mname());
   else if (kind == B_SIMILAR) {
     DetailParams p;
     memset(&p, 0, sizeof p);
     p.it = meta_item();
+    revpanel_page_close(); /* (an episode's reviews would lie over the page, and keep the keys) */
     app_go(SCR_SIM, &p, 0);
   } else if (kind == B_LIB) {
     Item it = meta_item();
@@ -879,8 +889,14 @@ static void btn_act(int kind) {
   } /* (in an episode's reviews: that episode) */
   else if (kind == B_REVIEWS)
     show_reviews();
-  else if (kind == B_SYNOPSIS)
-    info_show(mname(), desc_text(), T("Close"));
+  else if (kind == B_SYNOPSIS) { /* (in an episode's reviews: that episode's) */
+    Item ep;
+    const char *s = revpanel_page_episode(&ep) ? ep_story(ep.videoId) : NULL;
+    if (s)
+      info_show(ep.epName[0] ? ep.epName : mname(), s, T("Close"));
+    else if (*desc_text())
+      info_show(mname(), desc_text(), T("Close"));
+  }
 }
 void detail_paint_lib(void) {}
 void detail_refresh_watched(void) {
@@ -989,14 +1005,19 @@ static void ppl_build(void) {
   else
     faces_cancel();
 }
+/* Back from this person's page: the title page it comes to puts the focus on them */
+static char backFrom[128];
+void detail_back_from(const char *person) {
+  snprintf(backFrom, sizeof backFrom, "%s", person);
+}
 static void ppl_open(void) {
   if (D.pIdx >= D.nppl)
     return;
   Person *p = &D.ppl[D.pIdx];
-  if (!p->id[0]) {
+  if (!p->id[0] && faces_person(D.pIdx, p->id, sizeof p->id) == FACE_NONE) {
     toast(T("No films found for this person"), 2600, NULL);
     return;
-  }
+  } /* (still being looked up, or no answer: their page waits for it, and can ask again) */
   DetailParams pp;
   memset(&pp, 0, sizeof pp);
   snprintf(pp.it.type, sizeof pp.it.type, "person");
@@ -1086,7 +1107,7 @@ static void facts_build(void) {
           r++;
         if (!strncasecmp(r, "win", 3)) {
           snprintf(ns, sizeof ns, "%d", v);
-          snprintf(D.facts[0], sizeof D.facts[0], "%s", T1("{n} awards", "n", ns));
+          snprintf(D.facts[0], sizeof D.facts[0], "%s", v == 1 ? T("1 award") : T1("{n} awards", "n", ns));
           break;
         }
       }
@@ -1123,6 +1144,17 @@ static void facts_build(void) {
   }
   snprintf(D.facts[1], sizeof D.facts[1], "%s", co);
   D.nfacts = (D.facts[0][0] || D.facts[1][0]) ? 1 : 0;
+}
+/* the whole story of an episode of this page; NULL: none */
+static const char *ep_story(const char *vid) {
+  const cJSON *v;
+  cJSON_ArrayForEach(v, js_arr(D.meta, "videos")) {
+    if (strcmp(js_str(v, "id", ""), vid))
+      continue;
+    const char *s = js_str(v, "overview", js_str(v, "description", ""));
+    return *s ? s : NULL;
+  }
+  return NULL;
 }
 static const char *desc_text(void) { /* the longer of the page's words and the card's: either can be cut short */
   const char *m = js_str(D.meta, "description", ""), *c = D.p.it.description;
@@ -1543,8 +1575,8 @@ static void render(void) {
     if (av)
       snprintf(avb, sizeof avb, "%s", av);
     av = avb[0] ? avb : NULL; /* av may point into the params cleared next */
-    int oe = D.p.openStreams;
-    D.p.openStreams = 0;
+    int oe = D.p.openStreams, fs = D.p.fromStart;
+    D.p.openStreams = D.p.fromStart = 0;
     D.p.it.videoId[0] = 0;
     /* landing on the episode list as the page opens: laid out that way from the first frame */
     /* the page opens on its words and buttons; the episode row already rests on where you left off (only a play
@@ -1561,6 +1593,8 @@ static void render(void) {
         paint();
         if (oe)
           detail_open_streams(vid);
+        if (oe && fs)
+          streams_from_start();
         return;
       }
     }
@@ -1568,14 +1602,25 @@ static void render(void) {
   } else {
     char vid[80];
     snprintf(vid, sizeof vid, "%s", D.p.it.videoId);
-    int oe = D.p.openStreams && D.p.reopenStreams;
+    int oe = D.p.openStreams && D.p.reopenStreams, fs = D.p.fromStart;
     if (!vid[0])
       snprintf(vid, sizeof vid, "%s", film_vid());
-    D.p.openStreams = 0;
+    D.p.openStreams = D.p.fromStart = 0;
     paint(); /* (Play is the way in, the best stream on or off) */
     if (oe)
       detail_open_streams(vid);
+    if (oe && fs)
+      streams_from_start();
   }
+}
+static void ppl_back(void) {
+  for (int i = 0; D.pplBack[0] && i < D.nppl; i++)
+    if (!strcmp(D.ppl[i].name, D.pplBack)) {
+      D.pplBack[0] = 0;
+      D.zone = 3;
+      D.pIdx = i;
+      paint();
+    }
 }
 /* the details as they come: held back while their translation is on its way (1.5 s at most) */
 static void adopt(void) {
@@ -1591,14 +1636,18 @@ static void adopt(void) {
     D.locDone = 1;
   }
   render();
+  ppl_back();
 }
 static void on_meta(cJSON *m, void *ud) {
   if ((unsigned)(uintptr_t)ud != D.gen || SCR != SCR_DETAIL)
     return;
   if (!m) {
     if (!D.meta && D.p.openStreams && D.p.reopenStreams && !is_series()) { /* a film's streams need no details */
-      D.p.openStreams = 0;
+      int fs = D.p.fromStart;
+      D.p.openStreams = D.p.fromStart = 0;
       detail_open_streams(film_vid());
+      if (fs)
+        streams_from_start();
     } else if (!D.meta)
       toast(T("Could not load title"), 2000, NULL);
     return;
@@ -1630,10 +1679,13 @@ static void enter(const void *pp) {
   board_live_settled(); /* (a switch in the player before this page is not its own) */
   D.hide = hide_now();
   D.zone = 0;
+  D.pageZone = D.wasPage = 0; /* (a link can open a page over an episode's reviews) */
   D.btnIdx = 0;
   D.nbtn = 0;
   D.nppl = 0;
   D.pIdx = 0;
+  snprintf(D.pplBack, sizeof D.pplBack, "%s", backFrom);
+  backFrom[0] = 0;
   D.nfacts = 0;
   D.hadPpl = 0;
   faces_cancel();
@@ -1679,6 +1731,7 @@ static void enter(const void *pp) {
   tween_set(&D.posterS, 1);
   tween_set(&D.epsX, 0);
   qt_set(&D.seasonsX, 0);
+  SW.own = 0;
   fpill_snap(&D.pill);
   D.epRingOn = 0;
   tween_set(&D.epRingA, 0);
@@ -1817,6 +1870,7 @@ int detail_page_btn_key(int k) {
   return key_in(k);
 }
 static int key_in(int k) {
+  D.pplBack[0] = 0; /* (the viewer has chosen where to be) */
   if (D.zone == Z_LIVE) {
     int r = livepage_key(k);
     if (r < 0) {
@@ -2014,14 +2068,12 @@ static int key_in(int k) {
   paint();
   return 1;
 }
-static void trailer_timeout(void) { /* a title's page or a trailer's search that never answers: said after 20 s */
-  if (!TR.busy || app_now() - TR.at < 20)
+static void
+trailer_timeout(void) { /* a title's page that never answers: said after 20 s (the search has its own end) */
+  if (!TR.busy || TR.tok || app_now() - TR.at < 20)
     return;
   TR.busy = 0;
   TR.gen++;
-  if (TR.tok)
-    trailer_cancel(TR.tok);
-  TR.tok = 0;
   if (!player_waiting())
     return;
   player_close();
@@ -2042,7 +2094,8 @@ static void tick(float dt) {
     if (D.zone == Z_LIVE && !livepage_in())
       D.zone = 0;
   }
-  if (D.meta && (rsLib != lib_version() || rsEp != D.epIdx || rsW != SB_W || rsGen != i18n_gen()))
+  if (D.meta && (rsLib != lib_version() || rsEp != D.epIdx || rsW != SB_W || rsGen != i18n_gen() ||
+                 rsRev != revpanel_page_episode(NULL)))
     make_btns(); /* a place to resume from came or went (back from playing, another episode): the restart button */
   nudge_tick(&D.nudge, dt);
   fpill_tick(&D.pill, dt);
@@ -2294,6 +2347,32 @@ static void ep_focus(int i, int b) {
     paint();
   }
 }
+#if SB_PRECISE_POINTER_NAV
+int detail_wheel_row(float x, float y) {
+  (void)x;
+  return y >= SW.sTop && y < SW.sBot ? 0 : y >= SW.eTop && y < SW.eBot ? 1 : -1;
+}
+void detail_wheel_step(int row, int dir) {
+  if (row == 0) { /* the seasons: only the row moves, the season stays */
+    if (SW.max <= 0)
+      return;
+    ptr_off();
+    SW.off = clampf((SW.own ? SW.off : D.seasonsX.to) + (float)dir * 200, 0, SW.max);
+    SW.own = D.seasonIdx + 1;
+  } else if (row == 1) {
+    int seen = (int)((SB_W - 48) / EP_W), last = D.neps > seen ? D.neps - seen : 0,
+        first = (int)(-D.epsX.to / EP_W + 0.5f) + dir;
+    if (first < 0 || (dir > 0 && first > last))
+      return;
+    ptr_off();
+    tween_to(&D.epsX, -(float)first * EP_W, 0.26f, EASE_OUT);
+    if (D.zone == 2 && (D.epIdx < first || D.epIdx > first + seen - 1)) { /* the focus stays in view */
+      D.epIdx = D.epIdx < first ? first : first + seen - 1;
+      ep_ring();
+    }
+  }
+}
+#endif
 static float bx_of(int i, int rtl, float lx) {
   return rtl ? lx - D.btn[i].x.v - BD : lx + D.btn[i].x.v;
 }
@@ -2585,6 +2664,7 @@ static void draw(void) {
     gfx_opacity_push(1 - PK);
     gfx_offset_push(0, -220 * PK);
   } /* the reviews rising: the page goes up and away, its buttons stay */
+  SW.sTop = SW.sBot = SW.eTop = SW.eBot = 0;
   int pageHits = hit_count(); /* (what the page under the reviews registers is dropped once they rise: only the panel
                                  and the buttons at the top are clicked) */
   /* the cover: nothing in its place while it loads, then it fades in (one already in memory is simply there) */
@@ -2812,7 +2892,24 @@ static void draw(void) {
       float c = xs[D.seasonIdx] + ws[D.seasonIdx] / 2 - vw / 2;
       want = c < 0 ? 0 : c > tot - vw ? tot - vw : c;
     }
+    if (SW.own != D.seasonIdx + 1)
+      SW.own = 0;
+    SW.max = tot - vw;
+    if (SW.own)
+      want = clampf(SW.off, 0, fmaxf(0, SW.max));
     qt_to(&D.seasonsX, roundf(want), 0.24f);
+    if (PK <= 0.001f) {
+      extern void gfx_xform_point(float *x, float *y);
+      float zx = 0, sb = sy + sh, et = sy + sgap + 12, eb = et + 331 + 18 + text_line_height(31);
+      SW.sTop = sy;
+      gfx_xform_point(&zx, &SW.sTop);
+      gfx_xform_point(&zx, &sb);
+      gfx_xform_point(&zx, &et);
+      gfx_xform_point(&zx, &eb);
+      SW.sBot = sb;
+      SW.eTop = et;
+      SW.eBot = eb;
+    }
     gfx_clip_push(rtl ? X1 - vw : X0, sy, vw, sh);
     gfx_offset_push(nudge_x(&D.nudge) * (D.zone == 1), nudge_y(&D.nudge) * (D.zone == 1));
     /* the highlight: it appears in place as the row takes the focus, then glides (and widens) from pill to pill */

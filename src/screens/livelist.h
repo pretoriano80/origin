@@ -17,6 +17,11 @@ void livelist_tick(float dt);
    plays). One that is a list of videos: its page */
 void livelist_open(const Item *it);
 int livelist_on_category(void); /* the focus is on the chips, not on a channel */
+#if SB_PRECISE_POINTER_NAV
+/* a mouse's sideways wheel: the line of channels under y, or the chips (-1: neither), and a step along it */
+int livelist_wheel_row(float y);
+void livelist_wheel_step(int row, int dir);
+#endif
 int livelist_origin(float *x, float *y); /* the focused card's middle */
 
 /* what the channel's page (screens/livepage.c) shares with it */

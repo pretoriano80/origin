@@ -66,3 +66,44 @@ void npq_run(const NpqCommand *cmds, unsigned count, int state, double pos, doub
     cast(3, pos);
   }
 }
+
+static int cutRoute, cutBegan, cutEnd;
+void npq_cut(NpqCut what) {
+  pthread_mutex_lock(&mu);
+  if (what == NPQ_CUT_ROUTE)
+    cutRoute = 1;
+  else if (what == NPQ_CUT_BEGAN) {
+    cutBegan = 1;
+    cutEnd = 0;
+  } else
+    cutEnd = what;
+  pthread_mutex_unlock(&mu);
+}
+
+int npq_cut_take(int allow, int state) {
+  static int held, stopped; /* paused by a cut that is not over; and the pause was seen */
+  pthread_mutex_lock(&mu);
+  int route = cutRoute, began = cutBegan, end = cutEnd, r = 0;
+  cutRoute = cutBegan = 0;
+  if (!allow || state < 1 || state > 3) {
+    held = cutEnd = 0;
+  } else if (route || began) {
+    if (state != 3) {
+      held = !route; /* (without the headphones it would go on out loud) */
+      stopped = 0;
+      r = 1;
+    } else if (route)
+      held = 0;
+  } else {
+    if (state == 3)
+      stopped = 1;
+    else if (stopped)
+      held = 0; /* (played by hand) */
+    if (end && (!held || stopped)) {
+      r = held && end == NPQ_CUT_RESUME ? 2 : 0;
+      held = cutEnd = 0;
+    }
+  }
+  pthread_mutex_unlock(&mu);
+  return r;
+}

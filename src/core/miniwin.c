@@ -20,7 +20,7 @@ static struct {
   double readyAt; /* out of fullscreen, let the system finish that first */
   int x, y, w, h, max, full; /* the window as it was */
   int lastW, lastH;
-  double sizedAt;
+  double sizedAt, leftAt;
   int down, moved, grabX, grabY, winX, winY;
 } M;
 
@@ -143,12 +143,16 @@ static void leave(SDL_Window *w) {
     SDL_SetWindowFullscreen(w, SDL_WINDOW_FULLSCREEN_DESKTOP);
   fprintf(stderr, "[window] as before the mini player\n");
 }
+int mini_just_left(void) {
+  return M.leftAt > 0 && app_now() - M.leftAt < 1.5;
+}
 void mini_set(int on) {
   SDL_Window *w = win();
   if (!w || on == mini_on())
     return;
   M.want = on;
   if (!on) {
+    M.leftAt = app_now();
     if (M.on)
       leave(w);
     else if (M.full) /* (called off on its way) */

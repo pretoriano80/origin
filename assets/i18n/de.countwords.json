@@ -1,0 +1,10 @@
+{
+  "1 rating": "1 Bewertung",
+  "The update folder cannot be used, or another update is under way": "Der Update-Ordner ist nicht nutzbar, oder ein anderes Update läuft bereits",
+  "The last download cannot be replaced: its installer may still be running": "Der letzte Download lässt sich nicht ersetzen: Sein Installationsprogramm läuft vielleicht noch",
+  "The download could not be saved": "Der Download konnte nicht gespeichert werden",
+  "The installer did not start": "Das Installationsprogramm ist nicht gestartet",
+  "Installing: Origin opens again in a moment": "Wird installiert: Origin öffnet sich gleich wieder",
+  "Check the Simkl app registration and request a new code": "Prüfe die Registrierung der Simkl-App und fordere einen neuen Code an",
+  "Set up this service in history-apps.json first": "Richte diesen Dienst zuerst in history-apps.json ein"
+}

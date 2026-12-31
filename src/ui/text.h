@@ -38,6 +38,7 @@ typedef struct {
 int text_init(const char *assetDir, float surfaceScale);
 void text_set_rtl(int rtl); /* the UI direction: START/END alignment, base paragraph direction */
 int text_rtl(void);
+void text_scale_now(void); /* the canvas changed in the middle of a frame: text is made for the new one */
 void text_frame_begin(void); /* resets the per-frame rasterising budget */
 void text_gc(void); /* drops lines not drawn lately (call when a screen changes) */
 /* Text size: running text drawn k times as large (1 as designed), headings less, the largest not at all */

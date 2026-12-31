@@ -5,10 +5,12 @@
 #define MAXHIT 512
 static Hit hits[MAXHIT];
 static int n;
+static int lastIn; /* the last rectangle asked for was kept (not hidden, not one too many) */
 /* rects are stored in screen space: the current offset/scale/clip apply as for drawing */
 void gfx_xform_point(float *x, float *y);
 void hit_begin(void) {
   n = 0;
+  lastIn = 0;
 }
 int hit_count(void) {
   return n;
@@ -18,6 +20,7 @@ void hit_trim(int to) {
     n = to;
 }
 static Hit *add(float x, float y, float w, float h, HitFn focus, HitFn act, int a, int b, int shield, int nav) {
+  lastIn = 0;
   if (n >= MAXHIT)
     return NULL;
   float x0 = x, y0 = y, x1 = x + w, y1 = y + h;
@@ -48,7 +51,12 @@ static Hit *add(float x, float y, float w, float h, HitFn focus, HitFn act, int 
       peek = 1;
   }
 #endif
-  if (!shield && form_touch()) {
+#if SB_POINTER
+  int pointed = 1; /* (a TV's pointer too: a poster scrolled under the filters is not what a click on them means) */
+#else
+  int pointed = form_touch();
+#endif
+  if (!shield && pointed) {
     float cx, cy, cw, ch; /* a finger: only the part of it on screen (a row scrolled under the bars is not there) */
     if (gfx_clip_get(&cx, &cy, &cw, &ch)) {
       if (x0 < cx)
@@ -78,16 +86,17 @@ static Hit *add(float x, float y, float w, float h, HitFn focus, HitFn act, int 
   t->mir = gfx_mirrored();
   t->hold = NULL;
   t->text = 0;
+  lastIn = 1;
   return t;
 }
 void hit_peek_last(void) {
 #if SB_WINDOWED || SB_POINTER
-  if (n > 0)
+  if (n > 0 && lastIn)
     hits[n - 1].peek = 1;
 #endif
 }
 void hit_text_last(void) {
-  if (n > 0)
+  if (n > 0 && lastIn)
     hits[n - 1].text = 1;
 }
 void hit_add(float x, float y, float w, float h, HitFn focus, HitFn act, int a, int b) {

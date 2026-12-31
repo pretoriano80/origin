@@ -24,4 +24,10 @@ static inline int epid_read(const char *vid, long *season, long *episode) {
   *episode = e;
   return anime ? EPID_ANIME : EPID_SEASON;
 }
+/* the season to look for in the names of a pack's files (core/epfile.h): an anime id's details say 1 for every title, a
+   third season too, so none is known */
+static inline int epid_pack_season(const char *vid, int season) {
+  long s, e;
+  return epid_read(vid, &s, &e) == EPID_ANIME ? -1 : season;
+}
 #endif

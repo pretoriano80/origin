@@ -131,7 +131,8 @@ build_slice() {
     if [ -n "$mpv" ]; then tar -xzf "$SRC/mpv-$mpv.tgz" -C "$W/mpv" --strip-components 1; cp "$W/mpv"/*.dylib "$O/Frameworks/"; fi
   fi
 
-  if [ ! -f "$O/lib/libSDL2.a" ] || [ "$(cat "$O/.sdl-version" 2>/dev/null || true)" != "$SDL_V" ]; then echo "== SDL $slice"
+  local sdlstamp; sdlstamp="$SDL_V $(shasum -a 256 < "$ROOT/tools/apple/sdl-uiscene.patch" | cut -c1-16)"   # (a changed patch builds it again)
+  if [ ! -f "$O/lib/libSDL2.a" ] || [ "$(cat "$O/.sdl-version" 2>/dev/null || true)" != "$sdlstamp" ]; then echo "== SDL $slice"
     rm -rf "$W/sdl"; mkdir -p "$W/sdl"; tar -xzf "$SRC/sdl-$SDL_V.tgz" -C "$W/sdl" --strip-components 1
     # (UIKit's scene life cycle, which an app linked against the iOS 26 or later SDK must use and SDL 2.32 does not: the
     # same change SDL3 3.4 has, in the files of SDL 2)
@@ -145,7 +146,7 @@ build_slice() {
       build > "$W/sdl.log" 2>&1 || { tail -30 "$W/sdl.log"; echo "SDL did not build (all of it: $W/sdl.log)"; exit 1; }
     cp "$W/sdl/out/Release-$sdk/libSDL2.a" "$O/lib/"
     mkdir -p "$O/include/SDL2"; cp "$W/sdl/include"/*.h "$O/include/SDL2/"
-    echo "$SDL_V" > "$O/.sdl-version"
+    echo "$sdlstamp" > "$O/.sdl-version"
   fi
 
   if [ ! -f "$O/lib/libssl.a" ] || [ "$(cat "$O/.openssl-version" 2>/dev/null || true)" != "$OSSL_V" ]; then echo "== OpenSSL $slice"

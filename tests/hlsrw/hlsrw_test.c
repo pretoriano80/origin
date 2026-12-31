@@ -98,6 +98,22 @@ int main(void) {
     ok(!strncmp(o, "#EXTM3U\n#EXT-X-MEDIA:", 21), "tags kept");
     free(o);
   }
+  { /* a space after the comma, and a scheme in capitals */
+    const char *spaced = "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128, URI=\"key.bin\", IV=0x1\n"
+                         "#EXT-X-MEDIA:TYPE=AUDIO,\tNAME=\"the, URI=x\" ,  URI=\"HTTPS://cdn.test/a.m3u8\"\n";
+    o = hls_rewrite(spaced, strlen(spaced), b, 8080, 7, &n);
+    char want[700];
+    snprintf(want, sizeof want, "#EXTM3U\n#EXT-X-KEY:METHOD=AES-128, URI=\"%s\", IV=0x1\n",
+             local_of("https://cdn.test/live/ch1/key.bin"));
+    ok(o && !strncmp(o, want, strlen(want)), "a key after a comma and a space");
+    snprintf(want, sizeof want, "#EXT-X-MEDIA:TYPE=AUDIO,\tNAME=\"the, URI=x\" ,  URI=\"%s\"\n",
+             local_of("HTTPS://cdn.test/a.m3u8"));
+    ok(o && strstr(o, want), "a rendition whose address has its scheme in capitals");
+    ok(hls_local_parse(local_of("HTTPS://cdn.test/a.m3u8") + 21, &id, url, sizeof url) &&
+           !strcmp(url, "HTTPS://cdn.test/a.m3u8"),
+       "which reads back");
+    free(o);
+  }
   { /* a byte-order mark before #EXTM3U: dropped, and the first line stays the playlist's tag (not an address) */
     const char *bom = "\xEF\xBB\xBF#EXTM3U\n#EXTINF:6,\nseg.ts\n";
     o = hls_rewrite(bom, strlen(bom), b, 8080, 7, &n);
@@ -137,6 +153,26 @@ int main(void) {
     hls_strip_creds(last);
     hls_strip_creds(none);
     ok(!last[0] && !none[0], "nothing but a login");
+  }
+  { /* the login in an address, as the header a server asks for it in */
+    char bare[200], h[200];
+    ok(hls_url_login("http://user:pass@tv.test:9981/stream/1.m3u8?a=b@c", bare, sizeof bare, h, sizeof h) &&
+           !strcmp(bare, "http://tv.test:9981/stream/1.m3u8?a=b@c") &&
+           !strcmp(h, "Authorization: Basic dXNlcjpwYXNz\n"),
+       "a login taken out of an address");
+    ok(hls_url_login("HTTPS://a%40b:p%3Aw%@tv.test", bare, sizeof bare, h, sizeof h) &&
+           !strcmp(bare, "HTTPS://tv.test") && !strcmp(h, "Authorization: Basic YUBiOnA6dyU=\n"),
+       "written with %40 and %3A"); /* a@b:p:w% */
+    ok(hls_url_login("http://user@tv.test/", bare, sizeof bare, h, sizeof h) &&
+           !strcmp(h, "Authorization: Basic dXNlcjo=\n"),
+       "a name alone");
+    ok(!hls_url_login("http://tv.test/a@b", bare, sizeof bare, h, sizeof h) &&
+           !hls_url_login("http://tv.test?u=a:b@c", bare, sizeof bare, h, sizeof h) &&
+           !hls_url_login("http://@tv.test/", bare, sizeof bare, h, sizeof h) &&
+           !hls_url_login("rtsp://u:p@tv.test/", bare, sizeof bare, h, sizeof h) &&
+           !hls_url_login("http://u:p@tv.test/", bare, 10, h, sizeof h) &&
+           !hls_url_login("http://u:p@tv.test/", bare, sizeof bare, h, 20),
+       "no login, another scheme, no room");
   }
   if (fails)
     printf("%d FAILED\n", fails);

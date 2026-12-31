@@ -13,6 +13,10 @@ static int tn;
 const char *T(const char *en) {
   return en;
 }
+const char *Tn(const char *en, long n) {
+  (void)n;
+  return en;
+}
 const char *T1(const char *en, const char *k, const char *v) {
   char *o = tbuf[tn++ & 3], key[40];
   snprintf(key, sizeof key, "{%s}", k);

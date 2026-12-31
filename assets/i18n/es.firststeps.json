@@ -1,0 +1,12 @@
+{
+  "Show the welcome guide again": "Ver otra vez la guía de bienvenida",
+  "The pages shown the first time the app opened": "Las páginas que salieron al abrir la app por primera vez",
+  "Kids mode": "Modo infantil",
+  "Add a profile for the child first": "Primero añade un perfil para el menor",
+  "Switch to the child’s profile first": "Primero cambia al perfil del menor",
+  "Set a PIN for this profile first": "Primero establece un PIN para este perfil",
+  "Kids mode needs a TMDB key": "El modo infantil necesita una clave de TMDB",
+  "The age ratings come from TMDB. Without a key the child finds no films or series. Add it in Settings › Keys.": "Las clasificaciones por edad vienen de TMDB. Sin una clave, el menor no encuentra películas ni series. Añádela en Ajustes › Claves.",
+  "A parent needs to add a TMDB key in Settings › Keys to check ratings.": "Un adulto debe añadir una clave de TMDB en Ajustes › Claves para comprobar las clasificaciones por edad.",
+  "Play automatically. Change it in Settings › Autoplay": "Reproducir automáticamente. Se cambia en Ajustes › Reproducción automática"
+}

@@ -43,6 +43,12 @@ static void sort_act(int a, int b) {
   lib_ph_next_sort();
   scroller_set(&B.page, 0);
 }
+static void pick_act(int a, int b) {
+  (void)a;
+  (void)b;
+  plat_haptic(HAPTIC_TICK);
+  lib_pick();
+}
 static void tap(int i, int b) {
   (void)b;
   const Item *it = lib_ph_item(i);
@@ -101,13 +107,25 @@ static void draw_page(void) {
   int downloadToolbar = downloads_enabled() && phone_is_tablet();
   {
     const char *sl = lib_ph_sort_label();
-    float w = text_width(sl, PH_TX_SMALL + 1, 600, 0) + 40, x = SB_W - PH_M - w;
+    float w = text_width(sl, PH_TX_SMALL + 1, 600, 0) + 40;
+    /* no room for the page's name beside the order's words (large text, a narrow phone): the order is an icon */
+    int words = w + 40 + text_width(T("My List"), 22, 800, -0.4f) + 10 + 2 * PH_M <= SB_W;
+    if (!words)
+      w = 36;
+    float x = SB_W - PH_M - w;
     int pr = touch_pressed(NULL, sort_act, 0, 0);
     gfx_rrect(x, top + PH_TOPBAR / 2 - 16, w, 32, 16, pr ? WHITE_A(60) : WHITE_A(20));
     icon_draw("lib_sort", x + 8, top + PH_TOPBAR / 2 - 9, 18, PH_TXT2);
-    text_draw(sl, x + 30, top + PH_TOPBAR / 2 - text_line_height(PH_TX_SMALL + 1) / 2.0f, PH_TX_SMALL + 1, 600, PH_TXT, 0,
-              w - 34, ALIGN_LEFT);
+    if (words)
+      text_draw(sl, x + 30, top + PH_TOPBAR / 2 - text_line_height(PH_TX_SMALL + 1) / 2.0f, PH_TX_SMALL + 1, 600,
+                PH_TXT, 0, w - 34, ALIGN_LEFT);
     hit_act(x, top + PH_TOPBAR / 2 - 22, w, 44, sort_act, 0, 0);
+    if (lib_ph_count() > 1) { /* Pick for me */
+      x -= 8 + 32;
+      gfx_circle(x + 16, top + PH_TOPBAR / 2, 16, touch_pressed(NULL, pick_act, 0, 0) ? WHITE_A(60) : WHITE_A(20));
+      icon_draw("shuffle", x + 7, top + PH_TOPBAR / 2 - 9, 18, PH_TXT2);
+      hit_act(x - 6, top + PH_TOPBAR / 2 - 22, 40, 44, pick_act, 0, 0);
+    }
     if (downloadToolbar) {
       const char *label = T("Downloads");
       float dw = text_width(label, PH_TX_BODY, 700, 0) + 32;
@@ -154,6 +172,8 @@ static void draw_page(void) {
   int channels = lib_ph_channels();
   float gap = 8, cw = (SB_W - 2 * PH_M - (cols - 1) * gap) / cols, ch = channels ? cw : cw * 1.5f, rowH = ch + 34;
   int n = lib_ph_count();
+  static GridPlace place;
+  grid_place(&B.page, &place, SB_W, cols, rowH);
   float gy = grid_top + 2 - B.page.off;
   for (int i = 0; i < n; i++) {
     int r = i / cols, c = i % cols;

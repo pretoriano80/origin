@@ -18,6 +18,9 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include <time.h>
+void clock_hm(char *out, size_t cap, int hour, int min) {
+  snprintf(out, cap, "%02d:%02d", hour, min);
+}
 
 static int fails;
 #define CHECK(c)                                           \
@@ -30,6 +33,15 @@ static int fails;
 
 /* ---- stubs ---- */
 static char dir[200];
+static void leave_dir(void) { /* the file of playlists, what is kept beside it, and the folder */
+  static const char *const ext[] = { "", ".bak", ".corrupt", ".unreadable" };
+  for (int i = 0; i < 4; i++) {
+    char p[300];
+    snprintf(p, sizeof p, "%s/iptv-lists.json%s", dir, ext[i]);
+    remove(p);
+  }
+  rmdir(dir);
+}
 static int storeSets, failWrite;
 static char lastFetchUrl[4100];
 static NetCb fetchCb;
@@ -151,6 +163,10 @@ void httpd_set_iptv_handler(int (*fn)(const char *body)) {
 const char *T(const char *en) {
   return en;
 }
+const char *Tn(const char *en, long n) {
+  (void)n;
+  return en;
+}
 const char *T1(const char *en, const char *k, const char *v) {
   (void)k;
   (void)v;
@@ -165,6 +181,15 @@ int plat_random(void *buf, int n) {
 }
 static double nowIs = 100;
 static float idleIs = 5;
+/* the app's clock (run.sh: -Dtime=t_time), moved forward by a test */
+static time_t shift;
+time_t t_time(time_t *out) {
+  struct timespec ts;
+  clock_gettime(CLOCK_REALTIME, &ts);
+  if (out)
+    *out = ts.tv_sec + shift;
+  return ts.tv_sec + shift;
+}
 double app_now(void) {
   return nowIs;
 }
@@ -211,9 +236,71 @@ void itemlist_free(ItemList *l) {
 }
 static const char *LID = "aaaaaaaa";
 
-int main(void) {
-  snprintf(dir, sizeof dir, "/tmp/iptv_lists_test_%d", (int)getpid());
-  mkdir(dir, 0700);
+/* One start with the file of playlists as `what` says (the lists are read once a run, so each is a run of its own) */
+static void put_file(const char *name, const char *text) {
+  char p[300];
+  snprintf(p, sizeof p, "%s/%s", dir, name);
+  FILE *f = fopen(p, "wb");
+  CHECK(f && fputs(text, f) >= 0);
+  if (f)
+    fclose(f);
+}
+static int file_has(const char *name, const char *text) { /* NULL: whether it is there */
+  char p[300], b[4096] = "";
+  snprintf(p, sizeof p, "%s/%s", dir, name);
+  FILE *f = fopen(p, "rb");
+  if (!f)
+    return 0;
+  size_t n = fread(b, 1, sizeof b - 1, f);
+  fclose(f);
+  b[n] = 0;
+  return !text || strstr(b, text) != NULL;
+}
+static int one_start(const char *what) {
+  const char *good =
+      "[{\"id\":\"aaaaaaaa\",\"name\":\"Kept\",\"url\":\"http://kept.example/list.m3u?k=1\",\"at\":0,\"n\":9}]";
+  char p[300];
+  snprintf(p, sizeof p, "%s/iptv-lists.json", dir);
+  if (!strcmp(what, "good")) {
+    put_file("iptv-lists.json", good);
+    CHECK(iptv_count() == 1 && file_has("iptv-lists.json.bak", "kept.example"));
+    iptv_remove(LID); /* its address is in no copy then */
+    CHECK(!iptv_count() && !file_has("iptv-lists.json", "kept") && !file_has("iptv-lists.json.bak", NULL));
+  } else if (!strcmp(what, "damaged")) {
+    put_file("iptv-lists.json", "[{\"id\":\"aaaaaaaa");
+    put_file("iptv-lists.json.bak", good);
+    CHECK(iptv_count() == 1 && file_has("iptv-lists.json.corrupt", LID));
+    CHECK(iptv_add_url("Two", "http://two.example/l.m3u") == 1);
+    CHECK(file_has("iptv-lists.json", "kept.example") && file_has("iptv-lists.json", "two.example"));
+  } else if (!strcmp(what, "nocopy")) { /* damaged, and no copy: kept beside the new one */
+    put_file("iptv-lists.json", "[{\"id\":\"kept.example");
+    CHECK(iptv_count() == 0 && iptv_add_url("Two", "http://two.example/l.m3u") == 1);
+    CHECK(file_has("iptv-lists.json", "two.example") && file_has("iptv-lists.json.corrupt", "kept.example"));
+  } else if (!strcmp(what, "gone")) { /* moved aside, and the app ended before it was saved again */
+    put_file("iptv-lists.json.bak", good);
+    CHECK(iptv_count() == 1);
+  } else if (!strcmp(what, "unreadable") && geteuid()) {
+    put_file("iptv-lists.json", good);
+    chmod(p, 0);
+    chmod(dir, 0500); /* (it cannot be moved either) */
+    CHECK(iptv_count() == 0 && iptv_add_url("Two", "http://two.example/l.m3u") != 1);
+    chmod(dir, 0700);
+    CHECK(iptv_add_url("Two", "http://two.example/l.m3u") == 1 && file_has("iptv-lists.json", "two.example"));
+    snprintf(p, sizeof p, "%s/iptv-lists.json.unreadable", dir);
+    chmod(p, 0600);
+    CHECK(file_has("iptv-lists.json.unreadable", "kept.example"));
+  }
+  leave_dir();
+  printf("iptv lists, start %s: %s\n", what, fails ? "FAILED" : "all checks passed");
+  return fails != 0;
+}
+int main(int argc, char **argv) {
+  /* (a new folder each run: one named after the process could hold what an older run with that number left) */
+  snprintf(dir, sizeof dir, "/tmp/iptv_lists_test_XXXXXX");
+  if (!mkdtemp(dir))
+    return 1;
+  if (argc > 1)
+    return one_start(argv[1]);
   /* a playlist kept from an earlier run: its file and its copy */
   char path[300];
   snprintf(path, sizeof path, "%s/iptv-lists.json", dir);
@@ -408,12 +495,51 @@ int main(void) {
   CHECK(iptv_info(0, &in) && in.state == IPTV_NO_ANSWER && in.channels == 12);
   iptv_tick(0);
   answer_fetch(200, "<html>Account expired</html>");
+  if (strstr(lastFetchUrl, "/player_api.php")) { /* (an Xtream login: asked the other way too) */
+    answer_fetch(200, "<html>Account expired</html>");
+    answer_fetch(200, "<html>Account expired</html>");
+  }
   CHECK(iptv_info(1, &in) && in.state == IPTV_NOT_A_LIST && in.channels == 50);
+  iptv_refresh_now();
+  iptv_tick(0);
+  answer_fetch(200, "#EXTM3U\n#EXTINF:-1,Nord\nudp://@239.0.0.1:1234\n");
+  CHECK(iptv_info(0, &in) && in.state == IPTV_NO_ADDRESS && in.channels == 12 && !in.skipped);
+  iptv_tick(0);
+  answer_fetch(0, NULL);
+  if (strstr(lastFetchUrl, "/player_api.php"))
+    answer_fetch(0, NULL);
   iptv_catalog(defs[3].url, 0, 20, 1, on_items, NULL);
   pump();
   CHECK(got && got->n > 0);
   clear_got();
   CHECK(iptv_meta(id0) != NULL);
+
+  /* a playlist without channels here (just added) that nothing answers: asked again after 1 minute, 2, 4 ... and not
+     half an hour later; once it came, the next failure starts at 1 minute again */
+  {
+    CHECK(iptv_add_url("Late", "http://late.example/list.m3u") == 1);
+    static const int wait[] = { 60, 120, 240, 480, 960, 1800, 1800 };
+    for (int i = 0; i < 7; i++) {
+      answer_fetch(i == 2 ? 503 : 0, NULL);
+      int was = fetches;
+      shift += wait[i] - 2;
+      iptv_tick(0);
+      CHECK(fetches == was);
+      shift += 3;
+      iptv_tick(0);
+      CHECK(fetches == was + 1 && strstr(lastFetchUrl, "late.example"));
+    }
+    char *late = playlist(3, 0, 1);
+    answer_fetch(200, late);
+    free(late);
+    CHECK(iptv_info(2, &in) && in.state == IPTV_OK && in.channels == 3);
+    int was = fetches;
+    shift += 3600;
+    iptv_tick(0);
+    CHECK(fetches == was);
+    iptv_remove(in.id);
+    CHECK(iptv_count() == 2);
+  }
 
   /* Favorites and named folders aggregate across playlists, with source filtering. */
   IptvChoice pref = { .favorite = 1, .number = 72, .folder = "Family" };
@@ -596,6 +722,64 @@ int main(void) {
   CHECK(iptv_add_xtream("Mine", "tv.example:25461", "me", "p w") == 1);
   CHECK(iptv_count() == 3);
   CHECK(!strcmp(lastFetchUrl, "http://tv.example:25461/get.php?username=me&password=p%20w&type=m3u_plus&output=ts"));
+  { /* a panel that refuses its playlist: the categories and the channels are asked for instead */
+    IptvInfo x;
+    int was = fetches;
+    answer_fetch(884, "");
+    CHECK(fetches == was + 1 && strstr(lastFetchUrl, "/player_api.php?username=me&password=p%20w&action=get_live_cat"));
+    CHECK(iptv_info(2, &x) && x.refreshing);
+    answer_fetch(200, "[{\"category_id\":\"5\",\"category_name\":\"News\"}]");
+    CHECK(fetches == was + 2 && strstr(lastFetchUrl, "&action=get_live_streams"));
+    answer_fetch(200, "[{\"name\":\"One\",\"stream_id\":1,\"category_id\":\"5\"},{\"name\":\"Two\",\"stream_id\":2}]");
+    CHECK(iptv_info(2, &x) && !x.refreshing && x.state == IPTV_OK && x.channels == 2);
+    /* it gives neither: said once, with nothing more asked, and the channels it had stay */
+    iptv_refresh_now();
+    for (int i = 0; i < 8; i++) {
+      iptv_tick(0);
+      if (strstr(lastFetchUrl, "tv.example:25461/get.php") && fetchCb)
+        break;
+      if (fetchCb)
+        answer_fetch(0, NULL);
+    }
+    CHECK(strstr(lastFetchUrl, "tv.example:25461/get.php") != NULL);
+    was = fetches;
+    answer_fetch(403, "");
+    answer_fetch(429, ""); /* (its categories: without them hidden ones would show, so nothing is taken) */
+    CHECK(fetches == was + 1 && iptv_info(2, &x) && !x.refreshing && x.state == IPTV_NO_ANSWER && x.channels == 2);
+    /* no network, or a panel that hangs up: asked the other way once, and no more */
+    iptv_refresh_now();
+    for (int i = 0; i < 8; i++) {
+      iptv_tick(0);
+      was = fetches;
+      if (!fetchCb)
+        continue;
+      answer_fetch(0, NULL);
+      CHECK(fetches == was + (fetchCb ? 1 : 0));
+      if (fetchCb) {
+        CHECK(strstr(lastFetchUrl, "get_live_categories") != NULL);
+        answer_fetch(0, NULL);
+        CHECK(!fetchCb && fetches == was + 1);
+      }
+    }
+    /* its playlist came with films once: one failed refresh does not put the channels alone in its place */
+    for (int turn = 0; turn < 2; turn++) {
+      iptv_refresh_now();
+      for (int i = 0; i < 8 && !(strstr(lastFetchUrl, "tv.example:25461/get.php") && fetchCb); i++) {
+        iptv_tick(0);
+        if (fetchCb && !strstr(lastFetchUrl, "tv.example:25461/get.php"))
+          answer_fetch(0, NULL);
+      }
+      was = fetches;
+      if (turn)
+        answer_fetch(503, "");
+      else
+        answer_fetch(200, "#EXTM3U\n#EXTINF:-1,One\nhttp://tv.example:25461/me/p/1.ts\n#EXTINF:-1,A film\n"
+                          "http://tv.example:25461/movie/me/p/2.mkv\n#EXTINF:-1,B film\n"
+                          "http://tv.example:25461/movie/me/p/3.mkv\n");
+      CHECK(!strstr(lastFetchUrl, "player_api") && iptv_info(2, &x) && !x.refreshing && x.channels == 3 &&
+            x.state == (turn ? IPTV_NO_ANSWER : IPTV_OK));
+    }
+  }
   CHECK(iptv_add_xtream("Over", "x.example", "u", "p") == -1); /* the most playlists */
   CHECK(iptv_add_url("", "http://over.example/l.m3u") == -1);
 
@@ -664,7 +848,7 @@ int main(void) {
   buf[got_n] = 0;
   CHECK(strstr(buf, "http://phone.example:99/get.php") != NULL && !strstr(buf, "kept.example"));
   unlink(path);
-  rmdir(dir);
+  leave_dir();
   if (fails) {
     fprintf(stderr, "%d check(s) failed\n", fails);
     return 1;

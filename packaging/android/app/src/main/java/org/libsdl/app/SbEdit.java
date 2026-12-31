@@ -41,9 +41,12 @@ public class SbEdit extends DummyEdit {
         SDLActivity.mTextEdit = e;
     }
 
-    /* (the UI thread) the next field's kind; an input method already serving the field for another kind starts again */
+    static final int EMPTIED = 100;   // KB_EMPTIED: the app emptied the field typed in, its kind is the same
+
+    /* (the UI thread) the next field's kind; an input method already serving the field for another kind starts again, as
+       it does for an emptied one: its word there would go on */
     public static void setKind(Context c, int k) {
-        kind = k;
+        if (k != EMPTIED) kind = k;
         DummyEdit d = SDLActivity.mTextEdit;
         if (!(d instanceof SbEdit) || ((SbEdit) d).given < 0 || ((SbEdit) d).given == k) return;
         InputMethodManager imm = (InputMethodManager) c.getSystemService(Context.INPUT_METHOD_SERVICE);

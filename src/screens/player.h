@@ -26,19 +26,28 @@ void player_close(void);
 int player_waiting(void);
 int player_waiting_trailer(const char *id); /* waiting for that title's trailer, not for a film started since */
 int player_is(const char *id); /* that title's film is open (not on its way out) */
+int player_is_episode(const char *vid); /* and it is that episode of it (or the film itself) */
 /* "Play the best stream automatically": the title art and the wait line at once, Back cancels, the pick plays */
 void player_choose_best(const char *type, const char *id, const char *vid);
 void player_choose_restricted(const char *type, const char *id, const char *vid, const char *title); /* Kids mode */
 void player_shuffle_episodes(const char *type, const char *id, const cJSON *videos);
 int player_open(void);
+int player_leaving(void); /* it has been closed and is fading off */
+/* the top of a notice whose left edge is at x, clear of what the film shows along the top: the age line, the volume,
+   2x, the Mac's title */
+float player_notice_y(float x);
 #if SB_PIP_APP
 /* what the Picture in Picture window shows over the film: its subtitles, or the loading art */
 void player_pip_draw(void);
 #endif
 void player_desk_text(const char *utf8); /* a desktop's keyboard over the film: F, M, + and -, [ and ] */
 int player_away(void); /* pause a stream for lifecycle away; one that was up is never resumed */
+#if SB_APPLE_MEM_WARNING
+void player_rest(int on); /* the app in the back with a paused film: the film's memory goes; 0: in front again */
+#endif
 void player_back(void); /* in front again: a stream still loading when the app left goes on loading */
-void player_away_save(int leaving); /* desktop: save the place of a film that plays on while the window is away */
+int player_sleep(void); /* desktop: the computer is about to sleep: a film that plays is paused, its place saved */
+void player_away_save(int leaving); /* save the place of a film that plays on while the app is away */
 #if SB_BG_AUDIO
 int player_away_sound(void); /* 1: the film goes on as sound while the app is away (Play in the background) */
 #endif
@@ -77,6 +86,8 @@ void player_chapters(const char *url, const PlayerChapter *list, int n);
 int player_paused(void);
 /* paused and left alone: nothing over the film moves (a window may draw it at its idle rate) */
 int player_resting(void);
+/* 1 while a film runs with nothing of the app over it but, now and then, a line of subtitles */
+int player_alone(void);
 /* what the window's title names while a film is open ("Show · S1:E3", or the film's name); 0 with none open */
 int player_window_title(char *out, int cap);
 /* what is open, for a status shown outside the app (core/discord.c): 0 with nothing open */

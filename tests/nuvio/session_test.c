@@ -4,12 +4,25 @@
 #include "core/nuvio.h"
 #include "core/store.h"
 #include "core/stremio.h"
+#include "core/sync.h"
 #include <SDL2/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
+
+/* run.sh builds all of it with this clock */
+static time_t ahead;
+time_t time(time_t *out) {
+  struct timeval tv;
+  gettimeofday(&tv, NULL);
+  if (out)
+    *out = tv.tv_sec + ahead;
+  return tv.tv_sec + ahead;
+}
 
 static int fails;
 #define CHECK(c)                                          \
@@ -68,7 +81,7 @@ int plat_random(void *buf, int n) {
   return 1;
 }
 const char *plat_device_name(void) {
-  return "TV";
+  return "a TV";
 }
 int acct_is_nuvio(void) {
   return !strcmp(store_get("acctKind", ""), "nuvio");
@@ -87,8 +100,63 @@ void recs_account_changed(void) {}
 void sb_account_moved(void) {}
 void tmdb_key_clear_nuvio(void) {}
 void lib_forget_kept(void) {}
+const LibHooks *libHooks;
+const char *T(const char *s) {
+  return s;
+}
+unsigned net_get_bg(const char *url, int timeoutMs, NetCb cb, void *ud) {
+  return net_post_hdr_t(url, "", "", "", timeoutMs, cb, ud);
+}
+cJSON *sb_addons_account(void) {
+  return store_node("addons");
+}
+void sync_home_changed(void) {}
+int tmdb_builtin(void) {
+  return 1;
+}
+int tmdb_key_offer(const char *k, int fromNuvio) {
+  (void)k;
+  (void)fromNuvio;
+  return 0;
+}
+void toast(const char *msg, int ms, const char *key) {
+  (void)msg;
+  (void)ms;
+  (void)key;
+}
 const char *sb_auth_key(void) {
   return store_get("authKey", NULL);
+}
+
+static cJSON *lib;
+cJSON *lib_all(void) {
+  return lib;
+}
+cJSON *lib_get(const char *id) {
+  return cJSON_GetObjectItemCaseSensitive(lib, id);
+}
+unsigned lib_version(void) {
+  return 1;
+}
+void lib_commit(void) {}
+double lib_change_ms(void) {
+  return 0;
+}
+int iptv_is_id(const char *id) {
+  (void)id;
+  return 0;
+}
+static int playing;
+int player_open(void) {
+  return playing;
+}
+void sync_addons_again(void) {}
+static int metas; /* titles the addons were asked about: none of them knows any */
+void sb_meta(const char *type, const char *id, void (*cb)(cJSON *, void *), void *ud) {
+  (void)type;
+  (void)id;
+  metas++;
+  cb(NULL, ud);
 }
 
 static int ok, answered;
@@ -220,6 +288,164 @@ static void two_accounts(void) {
   CHECK(!strcmp(store_get("recsLang2", ""), "ml") && cJSON_GetArraySize(store_node("nvHomeCats")) == 1);
 }
 
+/* a profile deleted in Nuvio's app */
+static void kept_put(int index) {
+  char s[160], p[1400];
+  nv_scope(index, s, sizeof s);
+  snprintf(p, sizeof p, "%s/acct/%s.json", store_data_dir(), s);
+  FILE *f = fopen(p, "wb");
+  CHECK(f);
+  if (f) {
+    fputs("{\"recentSearches\":[\"old\"]}", f);
+    fclose(f);
+  }
+}
+#define P1 "{\"profile_index\":1,\"name\":\"Sam\"}"
+#define P2 "{\"profile_index\":2,\"name\":\"Kim\"}"
+#define P3 "{\"profile_index\":3,\"name\":\"Lee\"}"
+#define P10 "{\"profile_index\":10,\"name\":\"Ten\"}"
+static void pull(int st, const char *rows) {
+  nv_pull_profiles(NULL, NULL);
+  answer("sync_pull_profiles", st, rows);
+  while (asked("sync_pull_profile_locks") >= 0)
+    answer("sync_pull_profile_locks", 200, "[]");
+  while (asked("get_avatar_catalog") >= 0)
+    answer("get_avatar_catalog", 500, "");
+}
+static void profile_deleted(void) {
+  pull(200, "[" P1 "," P2 "," P3 "," P10 "]");
+  nv_profile_select(2);
+  store_set("nvHomeCats", "kim");
+  kept_put(1);
+  kept_put(3);
+  kept_put(10);
+  CHECK(!nv_profile_gone() && nv_profile_kept(1) && nv_profile_kept(3) && nv_profile_kept(10));
+  /* no answer, and an empty one, delete nobody */
+  pull(503, "");
+  pull(200, "[]");
+  CHECK(!nv_profile_gone() && nv_profile_count() == 4 && nv_profile_kept(1) && nv_profile_kept(3));
+  /* another one's things go with it, and only its own */
+  pull(200, "[" P1 "," P2 "," P10 "]");
+  CHECK(!nv_profile_gone() && nv_profile_kept(1) && !nv_profile_kept(3) && nv_profile_kept(10));
+  /* the one in use: nothing is sent for it */
+  pull(200, "[" P1 "," P10 "]");
+  CHECK(nv_profile_gone() && nv_profile_current() == 2);
+  int n = nq;
+  nv_sync_library(NULL, NULL);
+  nv_sync_addons(NULL, NULL);
+  CHECK(nq == n);
+  /* another is chosen: nothing of the deleted one stays for the next in its place */
+  nv_profile_select(1);
+  CHECK(!nv_profile_gone() && !nv_profile_kept(2) && cJSON_GetArraySize(store_node("recentSearches")) == 1);
+  pull(200, "[" P1 "," P2 "," P10 "]");
+  nv_profile_select(2);
+  CHECK(!store_node("nvHomeCats") && !store_node("recentSearches"));
+  /* deleted while in use, and a new one made in its place before another is chosen: it starts with nothing */
+  store_set("nvHomeCats", "kim");
+  pull(200, "[" P1 "," P10 "]");
+  CHECK(nv_profile_gone());
+  pull(200, "[" P1 ",{\"profile_index\":2,\"name\":\"Gran\"}," P10 "]");
+  CHECK(nv_profile_gone() && !nv_profile_kept(2) && !strcmp(store_get("nvHomeCats", ""), "kim"));
+  nv_profile_select(2);
+  CHECK(!nv_profile_gone() && nv_profile_current() == 2 && !store_get("nvHomeCats", NULL));
+  /* or another is chosen, and then the new one */
+  store_set("nvHomeCats", "gran");
+  pull(200, "[" P1 "," P10 "]");
+  pull(200, "[" P1 "," P2 "," P10 "]");
+  nv_profile_select(1);
+  CHECK(!nv_profile_gone() && !nv_profile_kept(2));
+  nv_profile_select(2);
+  CHECK(!nv_profile_gone() && !store_get("nvHomeCats", NULL));
+}
+/* titles no addon has a name for: asked about once, not at every sync */
+static int synced(void) {
+  int was = metas;
+  nv_sync_library(NULL, NULL);
+  answer("sync_pull_library", 200, "[]");
+  answer("sync_pull_watch_progress", 200, "[]");
+  answer("sync_pull_watched_items", 200, "[]");
+  for (int i = 0; i < 400; i++) {
+    nv_tick();
+    SDL_Delay(1);
+  }
+  while (nq) /* (what goes up) */
+    answer("", 200, "[]");
+  return metas - was;
+}
+static void no_names(void) {
+  sign_in("cid", 3600);
+  store_set("nvProfile", "1");
+  lib = cJSON_Parse("{\"tt1\":{\"_id\":\"tt1\",\"type\":\"movie\"},\"tt2\":{\"_id\":\"tt2\",\"type\":\"series\"},"
+                    "\"tt3\":{\"_id\":\"tt3\",\"type\":\"movie\",\"name\":\"Known\"},"
+                    "\"addon:0123456789abcdef0123456789abcdef0123456789abcdef-a\":"
+                    "{\"_id\":\"addon:0123456789abcdef0123456789abcdef0123456789abcdef-a\",\"type\":\"movie\"}}");
+  playing = 1;
+  CHECK(synced() == 0); /* (not beside a film) */
+  playing = 0;
+  CHECK(synced() == 3);
+  CHECK(synced() == 0);
+  nv_names_again();
+  CHECK(synced() == 3);
+}
+/* how often the library is asked for while nobody presses a key */
+static void left_alone(void) {
+  int far = 0;
+  CHECK(!sync_idle_due(&far, 239, 100, 0) && sync_idle_due(&far, 240, 100, 0));
+  CHECK(!sync_idle_due(&far, 240, 5, 0)); /* (in the middle of a move) */
+  CHECK(!sync_idle_due(&far, 240, 901, 0) && sync_idle_due(&far, 1800, 1900, 0));
+  CHECK(sync_idle_due(&far, 600, 0, 0) && !sync_idle_due(&far, 1, 1, 0)); /* somebody is back */
+  CHECK(!sync_idle_due(&far, 100, 901, 0) && !sync_idle_due(&far, 101, 0, 0) && sync_idle_due(&far, 240, 100, 0));
+  CHECK(!sync_idle_due(&far, 7200, 7000, 1) && sync_idle_due(&far, 7201, 7001, 0)); /* a film, and its end */
+}
+/* the sign-in page left open while the device sleeps: the session behind its code ends, and the page gets a new one */
+static char said[80];
+static void on_qr(int good, const char *err, void *ud) {
+  (void)ud;
+  ok = good;
+  snprintf(said, sizeof said, "%s", err ? err : "");
+}
+static void code_shown(const char *session, const char *code) {
+  char j[300];
+  nv_qr_start(on_qr, NULL);
+  snprintf(j, sizeof j, "{\"access_token\":\"%s\",\"expires_in\":3600}", session);
+  answer("/auth/v1/signup", 200, j);
+  snprintf(j, sizeof j,
+           "[{\"device_code\":\"D%s\",\"user_code\":\"%s\",\"verification_uri_complete\":\"http://nuvio.test/%s\","
+           "\"poll_interval_seconds\":3}]",
+           code, code, code);
+  answer("start_device_login_session", 200, j);
+}
+static const char *polled(int code, const char *json) {
+  nv_qr_poll(on_qr, NULL);
+  answer("poll_tv_login_session", code, json);
+  return said;
+}
+static void code_left_open(void) {
+  static const char PENDING[] = "[{\"status\":\"pending\"}]", NO[] = "{\"message\":\"JWT expired\"}";
+  code_shown("anon1", "U1");
+  CHECK(!strcmp(polled(200, PENDING), "pending"));
+  CHECK(!strcmp(polled(503, "{}"), "network"));
+  CHECK(!strcmp(polled(0, ""), "network"));
+  CHECK(!strcmp(polled(401, NO), "expired"));
+  code_shown("anon2", "U2");
+  CHECK(!strcmp(polled(401, NO), "network")); /* (refused from the start: not one new code after the other) */
+  CHECK(!strcmp(polled(401, NO), "network"));
+  CHECK(!strcmp(polled(200, PENDING), "pending"));
+  CHECK(!strcmp(polled(403, NO), "expired")); /* (it had been good) */
+  CHECK(!strcmp(polled(200, PENDING), "pending"));
+  CHECK(!strcmp(polled(403, "<html>Attention</html>"), "network")); /* (a filter's page) */
+  /* asleep again before the new code's first answer: it is replaced too, after a minute at the latest */
+  CHECK(!strcmp(polled(401, NO), "expired"));
+  code_shown("anon3", "U3");
+  CHECK(!strcmp(polled(401, NO), "network"));
+  ahead += 3600;
+  CHECK(!strcmp(polled(401, NO), "expired"));
+  code_shown("anon4", "U4");
+  CHECK(!strcmp(polled(401, NO), "network"));
+  ahead -= 7200; /* (the clock put right) */
+  CHECK(!strcmp(polled(401, NO), "expired"));
+}
+
 /* the sign-in code: which of Nuvio's two logins, and the page it is approved on. In a process of its own, as the
    server's settings are read once */
 static void login_case(const char *server, const char *page, int device, const char *want) {
@@ -279,12 +505,17 @@ int main(int argc, char **argv) {
   if (argc < 2)
     return 2;
   setenv("SB_NV_URL", "http://nuvio.test", 1);
+  setenv("SB_NV_PAGE", "http://nuvio.test/link", 1); /* (the login with a device code) */
   store_init(argv[1]);
   logins(); /* (before anything reads the settings) */
   signed_out();
   someone_else();
   two_accounts();
+  profile_deleted();
+  code_left_open();
   CHECK(nq == 0);
+  no_names();
+  left_alone();
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails != 0;
 }

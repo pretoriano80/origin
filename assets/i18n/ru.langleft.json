@@ -1,0 +1,4 @@
+{
+  "There is a source in {lang} too, in a lower resolution. To have it first: Settings › Preferences › Prefer audio": "Есть и источник на языке: {lang}, с меньшим разрешением. Чтобы он шёл первым: Настройки › Предпочтения › Предпочитать звук",
+  "No source in {lang} plays here. This one is in another language": "Ни один источник на языке: {lang} здесь не воспроизводится. Этот на другом языке"
+}

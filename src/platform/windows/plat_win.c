@@ -3,6 +3,7 @@
    transparent the video shows through, as the TVs' video plane does. Settings and caches live in
    %LOCALAPPDATA%\<app id>; the bundled assets beside the exe. */
 #include "platform/plat.h"
+#include "core/app.h"
 #include "core/keys.h"
 #include "core/applog.h"
 #include "core/store.h"
@@ -342,6 +343,8 @@ static LRESULT CALLBACK live_proc(HWND h, UINT m, WPARAM a, LPARAM b) {
     live_now();
     return 0;
   }
+  if (m == WM_POWERBROADCAST && a == PBT_APMSUSPEND)
+    app_sleeps();
   LRESULT r = CallWindowProcW(sdlProc, h, m, a, b);
   if (m == WM_SIZE) {
     live_now(); /* (after SDL has heard of the size) */
@@ -881,6 +884,7 @@ static FILE *open_staged_setup(const wchar_t *path) {
   }
   return stream;
 }
+static volatile LONG installHold; /* plat_install_hold */
 static void *up_thread(void *a) {
   (void)a;
   plat_thread_background(5);
@@ -888,22 +892,22 @@ static void *up_thread(void *a) {
   HANDLE lock = lock_update_stage(path);
   int result = -1;
   if (lock == INVALID_HANDLE_VALUE) {
-    snprintf(UP.why, sizeof UP.why, "cannot access the update folder or another update is in progress");
+    snprintf(UP.why, sizeof UP.why, "The update folder cannot be used, or another update is under way");
     goto done;
   }
   int removed;
   if (!remove_staged_setup(path, &removed)) {
-    snprintf(UP.why, sizeof UP.why, "cannot replace the previous download; an installer may still be running");
+    snprintf(UP.why, sizeof UP.why, "The last download cannot be replaced: its installer may still be running");
     goto done;
   }
   FILE *f = open_staged_setup(path);
   if (!f) {
-    snprintf(UP.why, sizeof UP.why, "cannot write the download");
+    snprintf(UP.why, sizeof UP.why, "The download could not be saved");
     goto done;
   }
   CURL *c = curl_easy_init();
   if (!c) {
-    snprintf(UP.why, sizeof UP.why, "cannot start the download");
+    snprintf(UP.why, sizeof UP.why, "The download failed");
     fclose(f);
     goto discard;
   }
@@ -926,27 +930,31 @@ static void *up_thread(void *a) {
   curl_easy_cleanup(c);
   int closed = fclose(f) == 0;
   if (r != CURLE_OK || code != 200) {
-    snprintf(UP.why, sizeof UP.why, "download failed (%s, http %ld)", curl_easy_strerror(r), code);
+    snprintf(UP.why, sizeof UP.why, "The download failed");
+    fprintf(stderr, "[update] download failed (%s, http %ld)\n", curl_easy_strerror(r), code);
     goto discard;
   }
   if (!closed) {
-    snprintf(UP.why, sizeof UP.why, "cannot finish writing the download");
+    snprintf(UP.why, sizeof UP.why, "The download could not be saved");
     goto discard;
   }
   /* the file as GitHub listed it, or nothing runs */
   char hex[65] = "";
   if (!win_sha256_file(path, hex) || _stricmp(hex, UP.sha)) {
-    snprintf(UP.why, sizeof UP.why, "the download does not match its checksum");
+    snprintf(UP.why, sizeof UP.why, "The download does not match its checksum");
     fprintf(stderr, "[update] checksum %s, expected %s\n", hex, UP.sha);
     goto discard;
   }
+  while (InterlockedCompareExchange(&installHold, 0, 0)) /* a film is open: the setup closes the app, so it waits */
+    Sleep(200);
   wchar_t cmd[MAX_PATH + 40];
   _snwprintf(cmd, MAX_PATH + 40, L"\"%ls\" /S /RELAUNCH", path);
   cmd[MAX_PATH + 39] = 0;
   STARTUPINFOW si = { sizeof si };
   PROCESS_INFORMATION pi;
   if (!CreateProcessW(path, cmd, NULL, NULL, FALSE, DETACHED_PROCESS, NULL, NULL, &si, &pi)) {
-    snprintf(UP.why, sizeof UP.why, "the installer did not start (error %lu)", GetLastError());
+    fprintf(stderr, "[update] the installer did not start (error %lu)\n", GetLastError());
+    snprintf(UP.why, sizeof UP.why, "The installer did not start");
     goto discard;
   }
   CloseHandle(pi.hThread);
@@ -1033,6 +1041,9 @@ int plat_install_start(const char *url, const char *sha256, const char *version)
   pthread_detach(t);
   fprintf(stderr, "[update] downloading %s\n", UP.url);
   return 1;
+}
+void plat_install_hold(int on) {
+  InterlockedExchange(&installHold, on);
 }
 int plat_install_poll(char *msg, int cap) {
   LONG st = UP.st;

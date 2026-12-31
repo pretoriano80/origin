@@ -766,6 +766,36 @@ static void test_countdown(void) {
   tzset();
 }
 
+/* a show whose addon numbers its episodes with "number": what comes next goes by it, and the watched marks keep the
+   places stremio-core gives them (by date: it does not know the word) */
+static void test_number_alone(void) {
+  char js[1200] = "[";
+  for (int i = 1; i <= 8; i++)
+    snprintf(js + strlen(js), sizeof js - strlen(js),
+             "%s{\"id\":\"x:1:%d\",\"season\":1,\"number\":%d,\"released\":\"2020-01-0%dT00:00:00.000Z\"}",
+             i > 1 ? "," : "", i, i, i);
+  strcat(js, "]");
+  cJSON *videos = cJSON_Parse(js);
+  int n = 0, *order = sb_video_order(videos, &n);
+  char ids[8][80];
+  CHECK(order && n == 8 && ref_ordered_ids(videos, ids) == 8, "%d places", n);
+  for (int i = 0; order && i < 8; i++) {
+    char id[16];
+    snprintf(id, sizeof id, "x:1:%d", i + 1);
+    CHECK(!strcmp(ids[order[i]], id), "episode %d has moved", i + 1);
+  }
+  free(order);
+  cJSON *l = cJSON_Parse(
+      "{\"_id\":\"x\",\"type\":\"series\",\"state\":{\"video_id\":\"x:1:3\",\"timeOffset\":99,\"duration\":100}}");
+  UpNextPick p;
+  long w = 1 << 20;
+  CHECK(sb_next_scan_step(l, videos, 9, 9, &w, NOW, &p) == 1 && !strcmp(p.next, "x:1:4"), "after the third: %s",
+        p.next);
+  sb_next_scan_reset();
+  cJSON_Delete(l);
+  cJSON_Delete(videos);
+}
+
 int main(void) {
   static const char *const TBA[] = { "{\"name\":\"TBA\"}",     "{\"title\":\"TBA\"}",
                                      "{\"title\":\" tba 4\"}", "{\"name\":\"Pilot\",\"title\":\"TBA\"}",
@@ -793,6 +823,7 @@ int main(void) {
   test_many_titles();
   test_soon();
   test_countdown();
+  test_number_alone();
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails != 0;
 }

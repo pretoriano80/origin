@@ -5,8 +5,8 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; OUT="${OUT:-$ROOT/build}"; mkdir -p "$OUT"
 gl=""; if [ "$(uname -s)" = Linux ]; then gl="-DSB_GL_ES=1"; fi
-cc -std=c11 -D_GNU_SOURCE -DSB_IMG_BUDGET_MB=96 $gl -Wall -Wno-unused-function -O1 -g ${SB_ASAN:+-fsanitize=address,undefined -fno-sanitize=shift-base} ${SB_TSAN:+-fsanitize=thread} -I"$ROOT/src" \
+cc -std=c11 -D_GNU_SOURCE -DSB_IMG_BUDGET_MB=96 $gl -Wall -Wno-unused-function -O1 -g ${SB_ASAN:+-fsanitize=address,undefined -fno-sanitize=shift-base} ${SB_TSAN:+-fsanitize=thread -DSB_TSAN=1} -I"$ROOT/src" \
   -I"$ROOT/third_party" -I"$ROOT/third_party/cjson" -I"$ROOT/third_party/stb" -I"$ROOT/third_party/webp" $(sdl2-config --cflags) -I"$(sdl2-config --prefix)/include" \
-  "$ROOT/tests/imgload/imgload_test.c" "$ROOT/src/ui/img_policy.c" "$ROOT/src/ui/img_contain.c" \
+  "$ROOT/tests/imgload/imgload_test.c" "$ROOT/src/ui/img_policy.c" "$ROOT/src/ui/img_contain.c" "$ROOT/src/core/logurl.c" \
   "$ROOT/src/ui/palette.c" "$ROOT/src/ui/etc.c" "$ROOT/src/core/debuglog.c" -lm -lpthread -o "$OUT/imgload_test"
 "$OUT/imgload_test"

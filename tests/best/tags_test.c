@@ -8,6 +8,10 @@
 const char *T(const char *en) {
   return en;
 }
+const char *Tn(const char *en, long n) {
+  (void)n;
+  return en;
+}
 const char *T1(const char *en, const char *k, const char *v) {
   (void)k;
   (void)v;
@@ -165,8 +169,77 @@ int main(void) {
   eq("size upright", best_res_of("Player 1080x1920"), "1080p");
   eq("size 360", best_res_of("YT-DLP Player 640x360 18 - 640x360 (360p)"), "SD");
   eq("size 4K", best_res_of("Player 3840x2160"), "4K");
+  eq("size 8K", best_res_of("Player 7680x4320"), "8K");
   eq("size named with p first", best_res_of("Film 720p 1920x1080"), "720p");
   eq("no size", best_res_of("Film x264 5x20 S01x02 maxx1080"), "");
+  /* the number of the picture before a word that tells of the disc or of the scan */
+  static const char *const RES[][2] = {
+    { "Mad.Max.Fury.Road.2015.1080p.UHD.BluRay.DDP7.1.HDR.x265-NCmt", "1080p" },
+    { "The.Thing.1982.4K.REMASTERED.1080p.BluRay.x264.DTS-FGT", "1080p" },
+    { "Stalker.1979.2K.Restoration.1080p.BluRay", "1080p" },
+    { "Joker.2019.720p.UHD.BluRay.x264", "720p" },
+    { "Alien.1979.4K.Remaster.1920x1080.BluRay", "1080p" },
+    { "Torrentio 4k DV\nDune.2021.2160p.WEB-DL", "4K" },
+    { "Dune 2021 4K UHD BluRay REMUX", "4K" },
+    { "Film 2024 QHD", "1440p" },
+    { "Concert.2019.1080i.HDTV.H264", "1080p" },
+    { "Film 2024 FullHD", "1080p" },
+    { "Film 2024 Full HD", "1080p" },
+    { "Film.2024.540p.WEB", "SD" },
+    { "Film 2024 DVDRip", "" },
+    { "Show.S01E01.1080p.AI.Upscaled.4K", "4K" },
+    { "Film 4K Upscaled from 1080p", "4K" },
+    { "Film.2022.4320p.AI.WEB-DL.HEVC", "8K" },
+    { "Film 2022 8K UHD HDR10", "8K" },
+    { "Film.2022.2160p.8K.Remaster.BluRay", "4K" },
+    { "Film 4K UHD BluRay (8K scan)", "4K" },
+    { "Film UHD BluRay 8K Scan", "4K" },
+    { "Film 4K HDR remastered from 8K", "4K" },
+    { "Film 4K 1.8K seeders", "4K" },
+    { "Film UHD (1.8K)", "4K" },
+    { "Film.2022.8K.UHD.HDR10", "8K" },
+    { "Show.S01E02.8K.WEB-DL", "8K" },
+    { "Film 8K AI upscaled from 4K", "8K" },
+    { "Film 2022 1080p AAC 48K", "1080p" },
+  };
+  for (size_t i = 0; i < sizeof RES / sizeof *RES; i++)
+    eq(RES[i][0], best_res_of(RES[i][0]), RES[i][1]);
+  /* a size beside the sound is not its channels */
+  char au[64];
+  best_audio_of("Film 1080p AAC - YTS \xf0\x9f\x91\xa4 200 \xf0\x9f\x92\xbe 2.1 GB", au, sizeof au);
+  eq("size after AAC", au, "AAC");
+  best_audio_of("Film 1080p AAC 2.1 Go", au, sizeof au);
+  eq("French size after AAC", au, "AAC");
+  best_audio_of("Film.1080p.DTS-HD.MA.5.1.MBluRay", au, sizeof au);
+  eq("channels before a word that begins as a unit", au, "DTS-HD MA 5.1");
+  best_audio_of("\xf0\x9f\x92\xbe 8.1GB Film 1080p DDP5.1", au, sizeof au);
+  eq("size before the channels", au, "EAC3 5.1");
+  /* sizes written the French way, and with the thousands parted */
+  static const struct {
+    const char *text;
+    double mb;
+  } SIZE[] = { { "Film 1080p \xf0\x9f\x92\xbe 9.1 Go", 9318.4 },
+               { "Film 1080p 9,1 Go", 9318.4 },
+               { "Film 1080p 700 Mo", 700 },
+               { "Film 1080p 2.5 GiB", 2560 },
+               { "Film 1080p 1,234.5 MB", 1234.5 },
+               { "Film 1080p 1,234 MB", 1234 },
+               { "Film 1080p 2,125 GB", 2176 },
+               { "Film 1080p 12,345,678.5 MB", 12345678.5 },
+               { "Ready 2 Go 1080p 4 GB", 4096 },
+               { "ready 2 go 1080p", 0 },
+               { "Film 1080p 5.1 AAC", 0 },
+               { "Film 1.2.3 GB", 2355.2 },
+               { "Film 7,", 0 } };
+  for (size_t i = 0; i < sizeof SIZE / sizeof *SIZE; i++) {
+    Stream z = mk("A", SIZE[i].text, "", 0);
+    best_stream_tags(&z, NULL, "Film", &t);
+    num(SIZE[i].text, t.sizeMB, SIZE[i].mb);
+  }
+  best_audio_of("Film.2160p.True-HD.Atmos.7.1", au, sizeof au);
+  eq("True-HD", au, "TrueHD Atmos 7.1");
+  best_audio_of("Film.2160p.WEB.DDPA5.1.H265", au, sizeof au);
+  eq("DDPA", au, "EAC3 Atmos 5.1");
   printf(fails ? "%d FAILED\n" : "tags: all passed\n", fails);
   return fails != 0;
 }

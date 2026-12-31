@@ -59,6 +59,7 @@ static const char *LANGS[][2] = {
 };
 /* OpenSubtitles' own codes, ahead of the list above */
 static const char *SUBNAMES[][2] = { { "spl", "Spanish (LA)" },
+                                     { "spn", "Spanish (EU)" },
                                      { "pob", "Portuguese (BR)" },
                                      { "hrv", "Croatian" },
                                      { "bul", "Bulgarian" },
@@ -98,6 +99,7 @@ static const char *SUBNAMES[][2] = { { "spl", "Spanish (LA)" },
                                      { "ze", "Chinese (bilingual)" },
                                      { "zht", "Chinese (traditional)" },
                                      { "zhe", "Chinese (bilingual)" },
+                                     { "zhc", "Chinese (Cantonese)" },
                                      { "ell", "Greek" },
                                      { "ron", "Romanian" },
                                      { "ces", "Czech" },
@@ -119,6 +121,8 @@ static const char *canonical(const char *code, char key[4]) {
     return "";
   size_t len = strcspn(code, "-_");
   if (len == 2 || len == 3) {
+    static const char *const old[][2] = { { "scc", "srp" }, { "scr", "hrv" }, { "hbs", "sh" } };
+    /* (codes older files still carry; the three letters of Serbo-Croatian) */
     /* Only strip a subtag from a language tag. Add-ons also send free-form action labels. */
     if (code[len] && (strspn(code, "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_") != strlen(code) ||
                       !code[len+1] || strcspn(code+len+1, "-_") > 8))
@@ -126,8 +130,11 @@ static const char *canonical(const char *code, char key[4]) {
     for (size_t i = 0; i < len; i++)
       key[i] = (char)tolower((unsigned char)code[i]);
     key[len] = 0;
-    if (!strcmp(key, "pt") && code[len] && !strncasecmp(code + len + 1, "BR", 2) &&
-        (!code[len+3] || code[len+3]=='-' || code[len+3]=='_'))
+    for (size_t i = 0; i < sizeof old / sizeof *old; i++)
+      if (!strcmp(key, old[i][0]))
+        return old[i][1];
+    if ((!strcmp(key, "pt") || !strcmp(key, "por")) && code[len] && !strncasecmp(code + len + 1, "BR", 2) &&
+        (!code[len + 3] || code[len + 3] == '-' || code[len + 3] == '_'))
       return "pob";
     const Language *language = standard_language(key);
     if (language)
@@ -165,9 +172,68 @@ int subs_lang_match(const char *a, const char *b) {
   char x[4], y[4];
   return !strcmp(canonical(a,x),canonical(b,y));
 }
+/* the language of a track: its own code, or, when it has none, the one its name says ("English", "ENG", "Japanese
+   5.1"), by the whole name or its first word; "" when neither tells. A short word counts only as a common code: DTS and
+   Dub are languages too */
+const char *subs_track_lang(const char *lang, const char *name) {
+  if (lang && *lang && (strncasecmp(lang, "und", 3) || (lang[3] && lang[3] != '-' && lang[3] != '_')))
+    return lang;
+  static char said[4];
+  char word[24], key[4];
+  for (int whole = 1; whole >= 0 && name && *name; whole--) {
+    snprintf(word, sizeof word, "%.*s", whole ? (int)sizeof word - 1 : (int)strcspn(name, " ([-,/"), name);
+    if (!whole && strlen(word) < 3)
+      break;
+    if ((word[0] && word[1] && (word[2] == '-' || word[2] == '_')) && strlen(word) != 5 && strncasecmp(word, "zh", 2))
+      continue; /* (two letters are a code with a country, "pt-BR", not in "HE-AAC" or "Hi-Res") */
+    const char *c = canonical(word, key);
+    if (strlen(c) == 3 && standard_language(c) && (strlen(word) > 3 || lookup(LANGS, c))) {
+      memmove(said, c, 4);
+      return said;
+    }
+  }
+  return "";
+}
+/* no language at all, or a code that says so: undetermined, uncoded, or nothing spoken */
+int subs_lang_none(const char *c) {
+  if (!c || !*c)
+    return 1;
+  return strcspn(c, "-_") == 3 && (!strncasecmp(c, "und", 3) || !strncasecmp(c, "mis", 3) || !strncasecmp(c, "zxx", 3));
+}
 /* The second selection pass only. Grouping and per-language caps always use the exact key. */
 const char *subs_lang_fallback(const char *wanted) {
-  return !strcmp(wanted,"pob") ? "por" : !strcmp(wanted,"por") ? "pob" : NULL;
+  /* the same language to a viewer, under the two codes files and add-ons use for it */
+  static const char *const near[][2] = { { "pob", "por" }, { "por", "pob" }, { "nor", "nob" }, { "nob", "nor" },
+                                         { "nno", "nor" }, { "tgl", "fil" }, { "fil", "tgl" }, { "chi", "cmn" },
+                                         { "cmn", "chi" }, { "may", "zsm" }, { "zsm", "may" }, { "per", "pes" },
+                                         { "pes", "per" }, { "hrv", "sh" },  { "srp", "sh" },  { "bos", "sh" } };
+  for (size_t i = 0; i < sizeof near / sizeof *near; i++)
+    if (!strcmp(wanted, near[i][0]))
+      return near[i][1];
+  return NULL;
+}
+/* after `last` (wanted itself first): the next code its subtitles may have; NULL when no other. Chinese has several:
+   add-ons say apart the traditional script and the files with two languages */
+const char *subs_lang_after(const char *wanted, const char *last) {
+  static const char *const chinese[] = { "chi", "cmn", "zht", "zhe", "ze", "zhc", NULL };
+  if (strcmp(wanted, "chi"))
+    return last == wanted ? subs_lang_fallback(wanted) : NULL;
+  for (int i = 0; chinese[i]; i++)
+    if (!strcmp(last, chinese[i]))
+      return chinese[i + 1];
+  return NULL;
+}
+/* a viewer who chose `mine` reads this one: the same language under another code, not the other Portuguese */
+int subs_lang_reads(const char *mine, const char *lang) {
+  char key[24];
+  if (!mine || !*mine || !lang || !*lang)
+    return 0;
+  subs_lang_canon(mine, key, sizeof key);
+  int one = !strcmp(key, "por") || !strcmp(key, "pob");
+  for (const char *l = key; l; l = one ? NULL : subs_lang_after(key, l))
+    if (subs_lang_match(l, lang))
+      return 1;
+  return 0;
 }
 const char *subs_lang_name(const char *code) {
   char key[4];
@@ -175,7 +241,7 @@ const char *subs_lang_name(const char *code) {
   const char *name = lookup(LANGS, lang);
   if (name)
     return name;
-  if (strcmp(lang, "spl") && (name = lookup(SUBNAMES, lang)))
+  if (strcmp(lang, "spl") && strcmp(lang, "spn") && (name = lookup(SUBNAMES, lang)))
     return name;
   const Language *language = standard_language(lang);
   return language ? language->name : NULL;

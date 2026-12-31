@@ -9,6 +9,13 @@ typedef void (*P2pCb)(void *ud, const char *url, const char *err, uint64_t fileS
 int p2p_available(void);
 void p2p_resolve(const char *p2pUrl, P2pCb cb, void *ud);
 void p2p_resolve_local(const char *p2pUrl, P2pCb cb, void *ud); /* engine diagnostics */
+/* before p2p_resolve, for a torrent whose addon does not say which file by its number: the episode it is for (season
+   -1: none, anime; episode 0: a film) and the file's name if the addon gave it (or NULL); forgotten after it */
+void p2p_episode(int season, int episode, const char *name);
+/* a whole torrent (one whose address names no file) is known not to have the episode asked for: it was the last one
+   opened, and its largest file was taken as no other fits, or a streaming server chose the file. 0 as well when nothing
+   is known of it (the app was started since, or something else was opened) */
+int p2p_pack_wrong(const char *url);
 void p2p_cancel(void); /* Back while it resolves */
 const char *p2p_status(void); /* the line for the player's art while resolving ("" while it is quick) */
 const char *p2p_wait_reason(int waiting); /* while the player waits (1): "" until it is slow (~7 s at the start, 3 s

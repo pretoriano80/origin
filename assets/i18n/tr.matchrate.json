@@ -1,4 +1,5 @@
 {
  "Match the film's frame rate": "Filmin kare hızına uy",
- "The TV switches to the film's refresh rate; the screen goes black for a moment": "TV, filmin yenileme hızına geçer; ekran bir an kararır"
+ "The TV switches to the film's refresh rate; the screen goes black for a moment": "TV, filmin yenileme hızına geçer; ekran bir an kararır",
+ "The TV switches to the film's refresh rate; the screen goes black for a moment. Frame rate matching must be on in the Apple TV's own settings too (Video and Audio)": "TV, filmin yenileme hızına geçer; ekran bir an kararır. Kare hızı eşleştirmesi Apple TV'nin kendi ayarlarında da açık olmalıdır (Video ve Ses)"
 }

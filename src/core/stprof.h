@@ -28,6 +28,10 @@ void sp_select(int id); /* the one in use's data set aside, this one's put back:
 int sp_pin_check(int id, const char *pin); /* 1: no PIN is set, or it is this one */
 void sp_pin_set(int id, const char *pin); /* NULL or "": no PIN */
 void sp_scope(int id, char *out, size_t cap); /* the name of a profile's own data (its file in acct/) */
+/* the account's details came after profiles were made here: noted in them, so that the profiles keep the files and the
+   PINs made while the account had no id */
+struct cJSON;
+void sp_keep_scope(struct cJSON *user);
 int sp_has_pin(int id); /* the profile has a PIN */
 /* a PIN kept as a hash of itself and a scope name (a lock for the household, not a secret from someone who can read the
    files): the one profile PINs use, and the Kids lock's parent PIN */

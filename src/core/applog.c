@@ -24,6 +24,9 @@
 #include <sys/prctl.h>
 #include <sys/syscall.h>
 #endif
+#ifdef __APPLE__
+#include "core/crash_apple.h"
+#endif
 #include <time.h>
 #include <unistd.h>
 #include <sys/stat.h>
@@ -358,6 +361,10 @@ static int crash_claim(void) {
 }
 #endif
 static void on_signal(int sig, siginfo_t *si, void *uc) {
+#ifdef __APPLE__
+  if (sig == SIGABRT) /* the reason (an exception's name, a failed check) was just printed: the log's thread keeps it */
+    usleep(100000);
+#endif
   drain_now();
 #ifdef SB_CRASH_FRAMES
   int mine = crash_claim();
@@ -375,6 +382,11 @@ static void on_signal(int sig, siginfo_t *si, void *uc) {
       m[k++] = d[--nd];
     m[k++] = '\n';
     write_all(fileFd, m, k);
+#ifdef __APPLE__
+    static int once; /* (another thread that crashes meanwhile, or this one again: only the mark above) */
+    if (!__atomic_exchange_n(&once, 1, __ATOMIC_SEQ_CST))
+      crash_apple_write(fileFd, crashVer, si, uc);
+#endif
 #ifdef SB_CRASH_FRAMES
     if (mine) { /* where: the version, the address, the code and its caller, the thread, the code addresses found on the
          stack (the calls that led there) named by library and offset, and where each of those libraries was loaded */
@@ -520,6 +532,9 @@ void applog_start(const char *dataDir) {
     return;
   }
   pthread_detach(t);
+#ifdef __APPLE__
+  crash_apple_start();
+#endif
   for (size_t i = 0; i < sizeof SIGS / sizeof SIGS[0]; i++) {
     struct sigaction o;
     sigaction(SIGS[i], NULL, &o);

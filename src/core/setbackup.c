@@ -19,7 +19,7 @@ static const char *const KEYS[] = {
   "watchNextCats", "iconTitle", "titleHide", "reduceMotion", "cardGrow", "cardDelay", "posterShine", "ssDelay",
   "uiScale", "screenFit", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab", "liveOpen",
   "liveAddon", "homeRows", "catalogueRows", "homeCollections", "homeLayout", "heroSource", "searchFrom", "sugLang",
-  "addonMeta", "libSort", "uiSound", "uiSoundVol",
+  "services", "addonMeta", "libSort", "uiSound", "uiSoundVol",
   /* recommendations and trailers */
   "recsOn", "recsRegion", "recsHideCinema", "recsPaused", "recsNoAnime", "bgPreview", "bgTrailer", "bgTrailerVol",
   "trailerLang", "trailerQuality",
@@ -28,16 +28,17 @@ static const char *const KEYS[] = {
   "aspectMode", "ownConnectionFirst", "discordStatus", "matchFrameRate", "sleepTimer", "holdToBoost", "bgAudio",
   "pictureInPicture", "externalPlayer", "pipAuto", "resumeLast", "dvPrefer", "dv5Convert", "dv7Convert", "autoBest",
   "autoBestMode", "autoBestWait", "autoBestNoLang", "autoBestOrder", "autoBestRank", "autoAddonOrder",
-  "preserveAddonOrder", "prefRes", "prefQuality", "prefStreamType", "streamOnly", "streamOnlyLangs",
+  "preserveAddonOrder", "prefRes", "prefQuality", "prefStreamType", "prefMaxGB", "prefAvoid", "streamOnly",
+  "streamOnlyLangs", "stillWatching",
   /* sound and subtitles */
   "enableDefaultAudioTrack", "defaultAudioTrack", "defaultAudioTrack2", "forceOrigAudio", "dtsMode", "truehdMode",
-  "audioStereo", "subsLang", "subsLang2", "subsProvider", "subsOpenSubtitles", "subtitleSize", "subsColor",
-  "subsOpacity", "subsOutlineColor", "subsBgStyle", "subsPos", "subsAssStyle", "subsAutoSync", "subsShown",
+  "audioStereo", "audioVoices", "subsLang", "subsLang2", "subsProvider", "subsOpenSubtitles", "subtitleSize",
+  "subsColor", "subsOpacity", "subsOutlineColor", "subsBgStyle", "subsPos", "subsAssStyle", "subsAutoSync", "subsShown",
   "subsShownLanguages", "subsEdge", "subsFileFirst", "subsForced", "subsFont", "subsFontName", "subsFontPath",
   "subsNeeded", "subsHdrOpacity",
   /* the app */
-  "persistentCache", "persistentCachePct", "imgDecode", "imgMemoryGuard", "updAuto", "nerdStats", "debugLogs",
-  "partyOn", "askProfile", "wetrakrAutoImport", "torboxDelete"
+  "persistentCache", "persistentCachePct", "imgDecode", "updAuto", "nerdStats", "debugLogs", "partyOn", "askProfile",
+  "wetrakrAutoImport", "torboxDelete"
 };
 /* one for each addon, catalogue, language or drive. whole: those not in the file are taken out */
 static const struct {
@@ -64,8 +65,8 @@ int setbackup_key(const char *k) {
   return each_of(k) >= 0;
 }
 static int is_node(const char *k) { /* the ones that are not a string */
-  return !strcmp(k, "homeRows") || !strcmp(k, "catalogueRows") || !strcmp(k, "streamOnlyLangs") ||
-         !strcmp(k, "subsShownLanguages");
+  return !strcmp(k, "services") || !strcmp(k, "homeRows") || !strcmp(k, "catalogueRows") ||
+         !strcmp(k, "streamOnlyLangs") || !strcmp(k, "subsShownLanguages");
 }
 static int fits(const char *k, const cJSON *v) { /* the kind of value it has, and no address in it */
   if (cJSON_IsString(v))

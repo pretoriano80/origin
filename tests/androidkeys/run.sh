@@ -10,6 +10,10 @@ if ! grep -Eq 'case KeyEvent.KEYCODE_MEDIA_PLAY:[[:space:]]*m[[:space:]]*=[[:spa
   echo "MainActivity must forward dedicated Play as Eject" >&2
   exit 1
 fi
+# the headphones' button and the skip keys, which SDL has no name for, as keys it does
+for m in 'KEYCODE_MEDIA_SKIP_FORWARD:.*KEYCODE_MEDIA_FAST_FORWARD;' 'KEYCODE_MEDIA_SKIP_BACKWARD:.*KEYCODE_MEDIA_REWIND;' 'KEYCODE_HEADSETHOOK:'; do
+  grep -Eq "case KeyEvent.$m" "$activity" || { echo "MainActivity must forward $m" >&2; exit 1; }
+done
 
 # Only plat_map_key needs to compile on the host. SDL translates MEDIA_EJECT to SDL_SCANCODE_EJECT.
 sed -n '/^int plat_map_key(/,/^}/p' src/platform/android/plat_android.c > "$OUT/android_map_key.inc"

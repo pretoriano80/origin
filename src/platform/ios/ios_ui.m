@@ -3,6 +3,7 @@
 #import <UIKit/UIKit.h>
 #import <AVFoundation/AVFoundation.h>
 #import <AVKit/AVKit.h>
+#import <SafariServices/SafariServices.h>
 #include <SDL2/SDL.h>
 #include <SDL2/SDL_syswm.h>
 #include <stdatomic.h>
@@ -174,6 +175,17 @@ void ios_ui_immersive(SDL_Window *w, int on) {
    row, in points; alpha 0 hides it. The film's sound is mpv's AudioUnit, which follows the route picked; the picture
    stays on the device (a TV gets it by Screen Mirroring, which the app leaves to the system) */
 static AVRoutePickerView *picker;
+static atomic_int soundAway;
+int ios_ui_route_sound_only(void) {
+  return atomic_exchange(&soundAway, 0);
+}
+static void route_changed(void) { /* on the main queue */
+  if (UIScreen.mainScreen.captured) /* (mirrored: the picture is there too) */
+    return;
+  for (AVAudioSessionPortDescription *p in AVAudioSession.sharedInstance.currentRoute.outputs)
+    if ([p.portType isEqualToString:AVAudioSessionPortAirPlay])
+      atomic_store(&soundAway, 1);
+}
 void ios_ui_route_picker(SDL_Window *w, float x, float y, float size, float alpha) {
   UIWindow *uw = ui_window(w);
   on_main(^{
@@ -182,6 +194,12 @@ void ios_ui_route_picker(SDL_Window *w, float x, float y, float size, float alph
       picker = [[AVRoutePickerView alloc] initWithFrame:CGRectZero];
       picker.tintColor = UIColor.whiteColor;
       [v addSubview:picker];
+      [NSNotificationCenter.defaultCenter addObserverForName:AVAudioSessionRouteChangeNotification
+                                                      object:nil
+                                                       queue:NSOperationQueue.mainQueue
+                                                  usingBlock:^(NSNotification *n) {
+                                                    route_changed();
+                                                  }];
     }
     if (!picker)
       return;
@@ -279,6 +297,22 @@ int ios_ui_open_url(const char *url) {
     return 0;
   on_main(^{
     [UIApplication.sharedApplication openURL:u options:@{} completionHandler:nil];
+  });
+  return 1;
+}
+/* a page over the app, in the system's own browser view: the app stays in front, so it goes on running */
+int ios_ui_open_page(SDL_Window *w, const char *url) {
+  NSURL *u = [NSURL URLWithString:[NSString stringWithUTF8String:url]];
+  if (!u)
+    return 0;
+  on_main(^{
+    UIViewController *vc = ui_window(w).rootViewController;
+    if (!vc || vc.presentedViewController)
+      return;
+    SFSafariViewController *page = [[SFSafariViewController alloc] initWithURL:u];
+    page.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    page.modalPresentationStyle = UIModalPresentationPageSheet;
+    [vc presentViewController:page animated:YES completion:nil];
   });
   return 1;
 }

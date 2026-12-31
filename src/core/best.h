@@ -61,7 +61,10 @@ typedef struct {
   const Stream *s;
   double sc, need, cap;
   int mute, res, weak, sized, tier, rank, place, noPicture;
+  int avoid; /* its text has one of the words to avoid */
+  double mb; /* its size in MB, 0 when it is not known */
   char sum[192];
+  int is3d; /* two pictures in one frame: behind every flat one */
 } BestRate; /* mute: its text names only DTS / TrueHD and this TV can't decode it; res: the resolution read from its
                text (0 none); weak: it plays, but on a stand-in (the sound is another track), or not at all (AV1, or
                Dolby Vision with no HDR fallback, on a TV lacking it); sized: its size is known (Stream.size, else its
@@ -86,6 +89,7 @@ const Stream *best_pick_l(const Stream *const *list, int n, double durMin, const
                           const BestLangs *langs);
 /* ---- the ranking order (Settings > Playback > Automatic pick) ---- */
 enum { BEST_C_LANG, BEST_C_RES, BEST_C_QUALITY, BEST_C_SIZE, BEST_C_DIRECT, BEST_C_ADDON, BEST_C_N };
+#define BEST_AVOID_MAX 160
 typedef struct {
   int picture; /* 1: the score of the web app (the default); 0: by the criteria below, in that order */
   int n, c[BEST_C_N]; /* the criteria (BEST_C_*), most important first, each once */
@@ -100,6 +104,10 @@ typedef struct {
   int res;
   unsigned qmask;
   int stype;
+  char avoid[BEST_AVOID_MAX]; /* words, with commas between them: a stream that has one of them is only played when
+                                 nothing else is found; "": none */
+  int maxGB; /* a file larger than this is only played when nothing else is found, the smallest first; 0: no limit */
+  int byLang; /* the language ranking: a chosen "Stream type" comes before the resolution, as in the picture's */
 } BestOrder;
 enum { BEST_K_DEBRID, BEST_K_DIRECT, BEST_K_P2P };
 /* the kind of a stream: a debrid link (cached, or the addon says so; delivered over HTTPS), any other direct http(s)
@@ -112,8 +120,9 @@ int best_stype_parse(const char *v); /* "prefStreamType" (both, debrid, p2p, dir
 #define BEST_Q_WEB 4u
 #define BEST_Q_HDTV 8u
 /* the preferences from the store: "prefRes" auto|2160|1080|720, "prefQuality" comma list of the ticked remux,bluray,
-   web,hdtv (unset or empty: all), "prefStreamType" (see best_stype_parse). Each reads the store (the pure test build:
-   the order best_set_order gave) */
+   web,hdtv (unset or empty: all), "prefStreamType" (see best_stype_parse), "prefMaxGB" a number (0 or unset: no limit),
+   "prefAvoid" words with commas between them.
+   Each reads the store (the pure test build: the order best_set_order gave) */
 int best_pref_res(void); /* the effective ceiling in p (min of the TV's panel and prefRes); 0 when prefRes is auto */
 unsigned best_pref_quality_mask(void); /* the ticked types as BEST_Q_* bits (all four when none is set) */
 int best_pref_stream_type(void); /* BestOrder.stype */
@@ -149,6 +158,7 @@ int best_crit_count(void);
 const char *best_crit_id(int crit);
 void best_order_format(const BestOrder *o, char *out, size_t cap);
 void best_order_for(const char *rank, const char *list, BestOrder *o);
+int best_order_early(const BestOrder *o); /* Play may start before every addon has answered */
 void best_order_load(BestOrder *o); /* reads the store (the pure test build: the one best_set_order gave) */
 void best_set_order(const BestOrder *o); /* the order best_pick_l uses in the pure test build (NULL: picture) */
 /* the pick under an order given (best_pick_l uses the current setting); ties keep list order */
@@ -156,18 +166,21 @@ const Stream *best_pick_o(const Stream *const *list, int n, double durMin, const
                           const BestLangs *langs, const BestOrder *ord);
 /* the "First in the addon's list" pick: no scoring, and one candidate kept however long the lists are. Every addon's
    answer is offered with its place (gi) in the viewer's addon order; the candidate is the first playable stream (a url
-   set: a cam or a big file is still taken) of the lowest addon seen. ok (may be NULL) drops streams that cannot work */
+   set: a cam or a big file is still taken) of the lowest addon seen. ok (may be NULL) drops streams that cannot work;
+   avoid (may be NULL): the words to avoid, as BestOrder has them: a stream with one is gone past */
 #define BEST_FIRST_ADDONS 128
 typedef struct {
-  Stream pick;
-  int have, at;
+  Stream pick, avoided; /* avoided: the first one with a word to avoid */
+  int have, at, haveAvoided, avoidedAt;
+  int yt; /* it is YouTube's own player, which plays few videos here: any other stream goes before it */
   unsigned char ans[BEST_FIRST_ADDONS]; /* the addons that have answered (with streams or without) */
 } BestFirst;
 void best_first_reset(BestFirst *f);
 void best_first_answered(BestFirst *f, int idx);
-void best_first_offer(BestFirst *f, const Stream *items, int n, int gi, int (*ok)(const Stream *));
-/* the candidate once every addon before its own has answered (or waitedOut: they took too long); else NULL. *at (when
-   given) is the addon it came from */
+void best_first_offer(BestFirst *f, const Stream *items, int n, int gi, int (*ok)(const Stream *), const char *avoid);
+/* the candidate once every addon before its own has answered (or waitedOut: all have, or they took too long); else
+   NULL. One with a word to avoid only when waitedOut and nothing else came. *at (when given) is the addon it came
+   from */
 const Stream *best_first_ready(const BestFirst *f, int waitedOut, int *at);
 /* how a stream's text fits the languages: 0 names pri, 1 names fb, 2 names none (or English, or "multi"), 3 names only
    others. 2 when langs is NULL or has no pri. For ordering each addon's streams */
@@ -193,7 +206,18 @@ int best_hide_filter(Stream *items, int n, int (*keep)(const Stream *)); /* with
    first wanted audio language named (when one is set). Anything doubtful says 0: the wait goes on as before */
 int best_pick_is_ideal(const BestRate *r, const TvCaps *c, double mbps, const BestLangs *langs);
 int best_lang_known(const char *code); /* a 3-letter code the stream text is read for ("tam" 1, "xyz" 0) */
-/* the title's own running time in minutes, 0 when the metadata names none */
+/* A series' running time that cannot be that of one episode, as Cinemeta has for some: a minute or a few (Monster,
+   Berserk), or all of the episodes together (Cosmos, The Civil War). min: what is told, eps: its regular episodes.
+   0: not known */
+static inline int best_series_min(int min, int eps) {
+  if (eps < 2 || (min >= 6 && min <= 150))
+    return min;
+  if (min < 6)
+    return 0;
+  int one = (min + eps / 2) / eps;
+  return one < 15 ? min : one <= 150 ? one : 0; /* (a show of three hours every week is what it says) */
+}
+/* the title's own running time in minutes, for a series one episode's, 0 when the metadata names none */
 int best_runtime(const cJSON *meta);
 /* the running time used for bitrates: the title's own, else 45 min an episode, 110 a film */
 int best_dur(const cJSON *meta, const char *type);
@@ -237,7 +261,17 @@ void best_choose_cancel(unsigned tok);
 /* a stream that failed to play: left out of the next choices for half an hour, by its address and by its file
    (filename and size, when the addon gives them: the same file may come back under a new address) */
 void best_skip(const Stream *s);
+/* after a choice that names no wanted language: what became of the sources that do name it */
+enum { BEST_LEFT_NONE = 0, BEST_LEFT_LOWER, BEST_LEFT_UNPLAYED };
+/* LOWER: every one that plays here has a lower resolution, and came second; UNPLAYED: they were tried and failed, or
+   are above the screen's resolution. By the sources' names alone: the file that plays may have the language all the
+   same (its tracks tell). The choice for vid; NONE when it was another one, or when nothing is said of the language
+   (English: most name none) */
+int best_lang_left(const char *vid);
 int best_skipped(const Stream *s); /* best_skip() was told of it within that half hour */
+/* a stream that broke while it played: its link may have run out (a long pause), so only the address is left out the
+   first time, and a fresh link to the same file may be chosen; broken again, as best_skip */
+void best_skip_link(const Stream *s);
 
 void best_tick(void); /* once a frame: hands back worker results, runs the waits */
 #endif

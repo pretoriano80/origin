@@ -1,0 +1,4 @@
+{
+  "Origin can't play its addresses (udp, rtp, rtsp)": "Origin ne peut pas lire ses adresses (udp, rtp, rtsp)",
+  "Left out, no web address: {n}": "Ignorées, sans adresse web : {n}"
+}

@@ -1,9 +1,11 @@
-/* The Mac's menu bar: Origin (About, Settings, Hide, Quit), Edit, View, Window and Help, in the app's language. It
+/* The Mac's menu bar: Origin (About, Settings, Hide, Quit), Edit, View, Go (the bar's tabs), Playback, Window and Help,
+   and the Dock icon's menu, in the app's language. It
    replaces the stock one SDL puts up (English only, no Settings). What the app itself carries out (Settings, Search,
    full screen, closing the film, Paste, Cut, Copy and Select All on a text line or a code card) goes into a queue the
    frame loop reads (plat_menu_poll), so nothing runs inside AppKit's event dispatch; the rest are AppKit's own actions
    (hide, minimise, zoom, quit). */
 #import <Cocoa/Cocoa.h>
+#import <objc/runtime.h>
 #include <SDL2/SDL_syswm.h>
 #include <IOKit/ps/IOPowerSources.h>
 #include <IOKit/ps/IOPSKeys.h>
@@ -19,6 +21,15 @@
 #define HELP_URL "https://github.com/betterstremio/origin"
 #define ISSUES_URL "https://github.com/betterstremio/origin/issues/new"
 
+/* a page chosen in the Dock's menu, with another app in front or the window in the Dock too */
+static void to_front(void) {
+  [NSApp activateIgnoringOtherApps:YES];
+  for (NSWindow *w in NSApp.windows)
+    if (w.miniaturized)
+      [w deminiaturize:nil];
+}
+static void add_tabs(NSMenu *m, BOOL keys);
+static NSMenu *dock_menu(void);
 static int queue[16], qn;
 static void push(int cmd) {
   if (qn < 16)
@@ -26,6 +37,10 @@ static void push(int cmd) {
 }
 static NSString *S(const char *en) {
   return [NSString stringWithUTF8String:T(en)];
+}
+
+static NSMenu *dock_asked(id self, SEL c, NSApplication *app) {
+  return dock_menu();
 }
 
 @interface OriginMenu : NSObject <NSMenuItemValidation>
@@ -50,7 +65,15 @@ static NSString *S(const char *en) {
   push(PM_SELALL);
 }
 - (void)search:(id)sender {
+  to_front();
   push(PM_SEARCH);
+}
+- (void)playback:(NSMenuItem *)sender {
+  push((int)sender.tag);
+}
+- (void)go:(NSMenuItem *)sender {
+  to_front();
+  push((int)sender.tag);
 }
 /* Command+W: the window's one document is the film, so Close closes it (Back would step through its panel first);
    with no film open it closes the window the way a one-window Mac app does: hidden, the app running, and a click on
@@ -76,6 +99,19 @@ static NSString *S(const char *en) {
     item.title = S(plat_fullscreen_on() ? "Exit Full Screen" : "Enter Full Screen");
     return YES;
   }
+  if (item.action == @selector(go:))
+    return app_search_ok();
+  if (item.action == @selector(playback:)) {
+    double at, len;
+    int st = player_cast_state(&at, &len, NULL, 0), steps = player_episode_steps();
+    if (item.tag == PM_PLAY)
+      item.title = S(st == 2 ? "Pause" : "Play");
+    return item.tag == PM_NEXT_EP   ? steps & 1
+           : item.tag == PM_PREV_EP ? steps >> 1 & 1
+           : item.tag == PM_PLAY    ? st == 2 || st == 3
+           : item.tag == PM_MUTE || item.tag == PM_MINI ? st != 0
+                                                        : (st == 2 || st == 3) && len > 0;
+  }
   if (item.action == @selector(cut:) || item.action == @selector(copy:) || item.action == @selector(selectAll:))
     return app_edit(TE_PROBE); /* a text line is being edited; else they stay dimmed */
   return [self respondsToSelector:item.action];
@@ -84,6 +120,8 @@ static NSString *S(const char *en) {
 
 static OriginMenu *handler;
 static unsigned builtGen;
+static NSMenu *goMenu;
+static unsigned goTabs; /* the tabs it lists, a bit each */
 
 static NSMenuItem *add(NSMenu *m, NSString *title, SEL act, NSString *key, NSEventModifierFlags mods, id target) {
   NSMenuItem *it = [m addItemWithTitle:title action:act keyEquivalent:key];
@@ -95,6 +133,54 @@ static NSMenu *sub(NSMenu *bar, NSString *title) {
   NSMenuItem *host = [bar addItemWithTitle:title action:nil keyEquivalent:@""];
   NSMenu *m = [[NSMenu alloc] initWithTitle:title];
   host.submenu = m;
+  return m;
+}
+static void add_play(NSMenu *m, const char *en, int cmd) {
+  add(m, S(en), @selector(playback:), @"", 0, handler).tag = cmd;
+}
+static void add_tabs(NSMenu *m, BOOL keys) {
+  const char *word;
+  for (int n = 0, tab; (tab = app_menu_tab(n, &word)) >= 0; n++) {
+    NSString *key = keys && n < 9 ? [NSString stringWithFormat:@"%d", n + 1] : @"";
+    add(m, [NSString stringWithUTF8String:word], @selector(go:), key, NSEventModifierFlagCommand, handler).tag =
+        PM_TAB + tab;
+  }
+}
+/* the Go menu lists the tabs that are on the bar: one can come and go (Settings, an addon with channels) */
+static void go_tick(void) {
+  unsigned now = 0;
+  const char *word;
+  for (int n = 0, tab; (tab = app_menu_tab(n, &word)) >= 0; n++)
+    now |= 1u << tab;
+  if (now == goTabs)
+    return;
+  goTabs = now;
+  [goMenu removeAllItems];
+  add_tabs(goMenu, YES);
+}
+/* the Dock icon's: a film's Play and Next episode, else the first of Continue Watching and the tabs */
+static NSMenu *dock_menu(void) {
+  NSMenu *m = [[NSMenu alloc] initWithTitle:@""];
+  char name[256];
+  if (player_open()) {
+    add_play(m, "Play", PM_PLAY);
+    if (player_episode_steps())
+      add_play(m, "Next episode", PM_NEXT_EP);
+    return m;
+  }
+  for (int n = 0; app_menu_continue(n, name, sizeof name); n++) {
+    if (!n)
+      add(m, S("Continue Watching"), nil, @"", 0, nil);
+    NSMenuItem *it = add(m, [NSString stringWithUTF8String:name] ?: @"?", @selector(go:), @"", 0, handler);
+    it.tag = PM_CONTINUE + n;
+    it.indentationLevel = 1;
+  }
+  if (m.numberOfItems)
+    [m addItem:[NSMenuItem separatorItem]];
+  if (app_search_ok()) {
+    add(m, S("Search"), @selector(search:), @"", 0, handler);
+    add_tabs(m, NO);
+  }
   return m;
 }
 static void build(void) {
@@ -129,6 +215,25 @@ static void build(void) {
   NSMenu *v = sub(bar, S("View"));
   add(v, S("Enter Full Screen"), @selector(fullscreen:), @"f", CMD | NSEventModifierFlagControl, handler);
 
+  goMenu = sub(bar, S("Go"));
+  goTabs = 0;
+
+  /* (without the letters the keyboard has for these over a film: as a menu's keys they would take the letters of every
+     text line) */
+  NSMenu *p = sub(bar, S("Playback"));
+  add_play(p, "Play", PM_PLAY);
+  add_play(p, "Skip Back", PM_BACKW);
+  add_play(p, "Skip Forward", PM_FORW);
+  [p addItem:[NSMenuItem separatorItem]];
+  add_play(p, "Next episode", PM_NEXT_EP);
+  add_play(p, "Previous episode", PM_PREV_EP);
+  [p addItem:[NSMenuItem separatorItem]];
+  add_play(p, "Faster", PM_FASTER);
+  add_play(p, "Slower", PM_SLOWER);
+  [p addItem:[NSMenuItem separatorItem]];
+  add_play(p, "Sound on or off", PM_MUTE);
+  add_play(p, "Mini player", PM_MINI);
+
   NSMenu *w = sub(bar, S("Window"));
   add(w, S("Close"), @selector(closeTop:), @"w", CMD, handler);
   add(w, S("Minimize"), @selector(performMiniaturize:), @"m", CMD, nil);
@@ -147,7 +252,9 @@ static void build(void) {
 }
 static void dump(void) {
   [NSApp.mainMenu update];
-  for (NSMenuItem *top in NSApp.mainMenu.itemArray) {
+  NSMenuItem *dock = [[NSMenuItem alloc] initWithTitle:@"(Dock)" action:nil keyEquivalent:@""];
+  dock.submenu = dock_menu();
+  for (NSMenuItem *top in [NSApp.mainMenu.itemArray arrayByAddingObject:dock]) {
     [top.submenu update];
     fprintf(stderr, "[menu] %s\n", top.title.UTF8String);
     for (NSMenuItem *it in top.submenu.itemArray) {
@@ -169,10 +276,19 @@ int plat_wheel_fine(void) {
 void plat_menu_init(void) {
   @autoreleasepool {
     handler = [OriginMenu new];
+    if (NSApp.delegate) /* (SDL's: it has no Dock menu of its own) */
+      class_addMethod([NSApp.delegate class], @selector(applicationDockMenu:), (IMP)dock_asked, "@@:@");
     [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskScrollWheel handler:^NSEvent *(NSEvent *ev) {
       fineWheel = ev.hasPreciseScrollingDeltas; /* (seen before SDL turns it into its event) */
       return ev.momentumPhase != NSEventPhaseNone && player_open() ? nil : ev;
     }];
+    /* (on the main thread, and the Mac waits for it to return before it sleeps) */
+    [NSWorkspace.sharedWorkspace.notificationCenter addObserverForName:NSWorkspaceWillSleepNotification
+                                                                object:nil
+                                                                 queue:nil
+                                                            usingBlock:^(NSNotification *n) {
+                                                              app_sleeps();
+                                                            }];
     build();
     if (getenv("SB_MENU_DUMP"))
       dump();
@@ -201,8 +317,13 @@ int plat_menu_poll(void) {
       if (getenv("SB_MENU_DUMP"))
         dump();
     }
-    if (++polls == 60)
+    if (polls % 30 == 0)
+      go_tick();
+    if (++polls == 60) {
       test_key();
+      if (getenv("SB_MENU_DUMP"))
+        dump();
+    }
   }
   if (!qn)
     return 0;

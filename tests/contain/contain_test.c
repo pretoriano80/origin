@@ -86,6 +86,23 @@ int main(void) {
     free(o);
     free(in);
   }
+  /* a white logo on a clear ground: a dark plate; a white picture without one keeps the light plate */
+  {
+    unsigned char *in = solid(100, 100, 255, 255, 255, 255);
+    for (int y = 0; y < 100; y++)
+      for (int x = 0; x < 100; x++)
+        if ((x / 10 + y / 10) & 1)
+          in[(y * 100 + x) * 4 + 3] = 0;
+    unsigned char *o = contain_on_plate(in, 100, 100, 200, 200);
+    CHECK(o && px(o, 200, 1, 1)[0] < 80 && px(o, 200, 1, 1)[3] == 255);
+    free(o);
+    for (int i = 0; i < 100 * 100; i++)
+      in[i * 4 + 3] = 255;
+    o = contain_on_plate(in, 100, 100, 200, 200);
+    CHECK(o && px(o, 200, 1, 1)[0] > 200);
+    free(o);
+    free(in);
+  }
   /* a poster-shaped box has no band: the plate fills it */
   {
     int bw = 200, bh = 300;

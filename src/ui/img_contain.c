@@ -7,6 +7,19 @@
 #define PLATE_R 244
 #define PLATE_G 244
 #define PLATE_B 246
+/* a white logo on a clear ground would be lost on it: that one gets a dark plate */
+#define DARK_R 40
+#define DARK_G 40
+#define DARK_B 45
+static int logo_is_white(const unsigned char *px, long n) {
+  long seen = 0, light = 0;
+  for (long i = 0; i < n; i++, px += 4)
+    if (px[3] >= 128) {
+      seen++;
+      light += px[0] * 3 + px[1] * 6 + px[2] > 2050; /* (of 2550) */
+    }
+  return seen && seen < n - n / 10 && light * 100 >= seen * 85;
+}
 int contain_band(int w, int h) {
   return w * 10 >= h * 13 ? (int)(h * 0.32f + 0.5f) : 0;
 }
@@ -99,10 +112,11 @@ unsigned char *contain_on_plate(const unsigned char *px, int w, int h, int boxw,
     return NULL;
   unsigned char *out = calloc((size_t)boxw * boxh, 4);
   if (out) {
+    int dark = logo_is_white(in, (long)dw * dh);
     for (long i = 0, n = (long)boxw * (boxh - band); i < n; i++) {
-      out[i * 4] = PLATE_R;
-      out[i * 4 + 1] = PLATE_G;
-      out[i * 4 + 2] = PLATE_B;
+      out[i * 4] = dark ? DARK_R : PLATE_R;
+      out[i * 4 + 1] = dark ? DARK_G : PLATE_G;
+      out[i * 4 + 2] = dark ? DARK_B : PLATE_B;
       out[i * 4 + 3] = 255;
     }
     int ox = (boxw - dw) / 2, oy = (boxh - band - dh) / 2;

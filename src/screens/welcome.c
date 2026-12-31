@@ -74,6 +74,7 @@
 #define TI_LH 78.0f
 #define LE_PX 34
 #define LE_LH 48.0f
+#define LE_MAX 6 /* the lead's most lines: the keys page's ends with where to add a key later */
 #define PO_PX 32
 #define PO_LH 42.0f
 #define CHIP 60.0f
@@ -107,7 +108,7 @@ static const struct {
     0 },
   { "Hold OK",
     "Hold OK on any poster or episode for all you can do with it.",
-    { "Hold to open its menu", "Add it to your Library or mark it as watched",
+    { "Hold to open its menu", "Add it to My List or mark it as watched",
       "Its trailer, start over, or something similar" },
     { "@ok", "plus", "similar" },
     PV_HOLD,
@@ -115,7 +116,7 @@ static const struct {
   { "The best stream",
     "Play picks the stream that plays best here, from:",
     { "Your internet speed", "What your TV plays: resolution, codecs, HDR", "For P2P, how many peers share it",
-      "Hold Play to show all streams", "Play the best stream automatically" },
+      "Hold Play to show all streams", "Play automatically. Change it in Settings \xe2\x80\xba Autoplay" },
     { "g_speed", "p_asp", "g_stack", "@ok", "g_bolt" },
     PV_STREAMS,
     1 },
@@ -157,7 +158,7 @@ static const struct {
 };
 #define NTOUR (int)(sizeof TOUR / sizeof TOUR[0])
 /* a remote without the colour keys (Google TV, Fire TV, most Android TV remotes): the remote page has three points, the
-   first reaching Settings and Search at the top left; kst() maps its points to the scenes of the four-key page */
+   first reaching Search and Settings from the tabs; kst() maps its points to the scenes of the four-key page */
 static int ckeys(void) {
   return plat_color_keys();
 }
@@ -182,6 +183,7 @@ static struct {
   Tween dot, focus, knob;
   Nudge nudge;
   unsigned lg;
+  float hintW; /* the widest row of keys at the bottom of the tour's pages */
   char speed[200];
   double doneAt;
   int speedFail;
@@ -336,11 +338,7 @@ static void hero(int i, float x, float y) {
   y += 46;
   text_draw_wrapped(it->description, x, y, 960, 3, 27, 400, WHITE_A(205), 0, ALIGN_LEFT, 40);
 }
-/* the top bar as the app draws it: Settings and Search at the corners with their key's dot, the tabs in the middle
-   (cur: the page you are on, -1 none; pill: the focused tab, -1 none), the clock. setF / searchF: the corner in focus
- */
-static float tabX[3], tabW[3];
-/* the bar's liquid glass over the scene's backdrop (its shading there laid over it, as the app's baked layers have it)
+/* a sheet of liquid glass over the scene's backdrop (its shading there laid over it, as the app's baked layers have it)
  */
 static void wglass(float x, float y, float w, float h, float r, float k, int seed) {
   float cx = x + w / 2, cy = y + h / 2, dh = 0.94f * cl01(1 - cx / 1400),
@@ -366,79 +364,79 @@ static void wglass(float x, float y, float w, float h, float r, float k, int see
   } /* Settings' or Search's page over it: its glows */
   wSoft = 1;
 }
-static void corner(float x, float f, const char *icon, uint32_t dot, float rot, int seed) {
-  float y = 50 - 38, pk = (wKey == K_RED && seed == 1) || (wKey == K_GREEN && seed == 2) ? wPress : 0,
-        ps = 1 - 0.12f * pk; /* its key pressed: it sinks and lights */
-  if (ps < 1)
-    gfx_scale_push(ps, ps, x + 38, y + 38);
-  wglass(x, y, 76, 76, 38, 0.85f + 0.3f * f + 0.5f * pk, seed);
-  if (f > 0.001f) {
-    float s = 0.78f + 0.22f * f;
-    gfx_opacity_push(f);
-    gfx_scale_push(s, s, x + 38, y + 38);
-    gfx_rrect_v(x, y, 76, 76, 38, col_alpha(ACC2 | 0xff000000u, 0.42f), col_alpha(ACC | 0xff000000u, 0.30f));
-    gfx_scale_pop();
-    gfx_opacity_pop();
-  } /* the accent */
-  icon_draw_rot(icon, x + 18, y + 18, 40, col_mix(WHITE_A(184), WHITE_A(255), f), rot);
-  float d = 1 - f;
-  if (d > 0.001f) {
-    uint32_t c = dot | 0xff000000u; /* the remote's colour key: a short arc along the top, just inside the rim */
-    gfx_clip_push(x, y, 76, 13);
-    gfx_ring(x + 3.5f, y + 3.5f, 69, 69, 34.5f, 1.75f, col_alpha(c, 0.32f * d));
-    gfx_clip_pop();
-    gfx_clip_push(x, y, 76, 9);
-    gfx_ring(x + 3.5f, y + 3.5f, 69, 69, 34.5f, 1.75f, col_alpha(c, 0.5f * d));
-    gfx_clip_pop();
-  }
-  if (pk > 0.01f)
-    gfx_ring_out(x, y, 76, 76, 38, 3 + 6 * pk,
-                 col_alpha(dot | 0xff000000u, 0.55f * pk)); /* the key's colour round it as it goes down */
-  if (ps < 1)
-    gfx_scale_pop();
-}
-static void topbar(int cur, float pill, float setF, float searchF, float libPing) {
-  static const char *NM[3] = { "Discover", "Home", "Library" };
-  float tot = 0;
-  for (int i = 0; i < 3; i++) {
-    tabW[i] = text_width(T(NM[i]), 32, i == cur ? 700 : 400, 0) + 80;
-    tot += tabW[i] + 18;
-  }
-  float x = SB_W / 2 - (tot - 18) / 2;
-  for (int i = 0; i < 3; i++) {
-    tabX[i] = x;
-    x += tabW[i] + 18;
-  }
-  wglass(tabX[0] - 8, 50 - 39, tabX[2] + tabW[2] + 8 - (tabX[0] - 8), 78, 39, pill >= 0 ? 1.15f : 0.85f,
-         0); /* the tabs' capsule */
-  if (pill >= 0) {
-    int a = (int)pill;
-    float f = pill - a;
-    int b = a < 2 ? a + 1 : 2;
-    float px = tabX[a] + (tabX[b] - tabX[a]) * f, pw = tabW[a] + (tabW[b] - tabW[a]) * f;
-    gfx_rrect_v(px, 50 - 31, pw, 62, 31, col_alpha(ACC2 | 0xff000000u, 0.46f), col_alpha(ACC | 0xff000000u, 0.36f));
-    gfx_rrect_v(px, 50 - 31, pw, 62, 31, WHITE_A(40), WHITE_A(0));
-    gfx_ring(px, 50 - 31, pw, 62, 31, 1.2f, WHITE_A(70));
-  } /* the focus: accent glass */
-  for (int i = 0; i < 3; i++) {
-    int on = i == cur || (pill >= 0 && fabsf(pill - i) < 0.5f);
-    if (i == cur && pill < 0) {
-      gfx_rrect(tabX[i], 50 - 30, tabW[i], 60, 30, WHITE_A(20));
-      gfx_ring(tabX[i], 50 - 30, tabW[i], 60, 30, 1, WHITE_A(46));
-    } /* the page shown: a softer piece of glass */
-    text_draw(T(NM[i]), tabX[i] + tabW[i] / 2, 50 - text_line_height(32) / 2.0f, 32, on ? 700 : 400,
-              on ? WHITE_A(255) : WHITE_A(184), 0, 0, ALIGN_CENTER);
-    if (i == 2 && libPing > 0) {
-      float k = libPing;
-      gfx_circle(tabX[i] + tabW[i] - 26, 34, 6 * fminf(1, 2 * k), ACC2);
-      gfx_ring_out(tabX[i] + tabW[i] - 26 - 6 - 14 * k, 34 - 6 - 14 * k, 12 + 28 * k, 12 + 28 * k, 6 + 14 * k, 2,
-                   col_alpha(ACC2, 1 - k));
+/* the top bar as the app draws it (app.c): the profile picture with its caret at the start, then Search and the tabs
+   as plain words in the middle. cur: the page you are on, -1 none; pill: the item with the focus, -1 none; ping: My
+   List lights up */
+enum { TB_SEARCH, TB_HOME, TB_SHOWS, TB_MOVIES, TB_CATALOGUE, TB_LIST, TB_N };
+#define BAR_Y 56.0f
+#define FOCUS_C RGB(0xd9, 0xd9, 0xd9) /* the app's focus: a light pill, dark words */
+#define FOCUS_INK RGB(0x14, 0x14, 0x14)
+static float tabX[TB_N], tabW[TB_N];
+static void topbar(int cur, float pill, float ping) {
+  static const char *NM[TB_N] = { NULL, "Home", "Shows", "Movies", "Catalogue", "My List" };
+  int px = 28;
+  float pad = 36, tot;
+  for (;;) {
+    tot = -8;
+    for (int i = 0; i < TB_N; i++) {
+      tabW[i] = i == TB_SEARCH ? 60 : text_width(T(NM[i]), px, 500, 0) + 2 * pad;
+      tot += tabW[i] + 8;
     }
+    if (tot <= SB_W - 400 || px == 24)
+      break;
+    px = 24; /* long words: smaller and closer, as the app's bar */
+    pad = 24;
   }
-  corner(128, searchF, "nav_search", RGB(0x2f, 0xd6, 0x6b), 0, 2);
-  corner(40, setF, "nav_set", RGB(0xef, 0x3b, 0x3b), 90 * ease_apply(EASE_OUT, setF), 1);
-  lglass_light(0);
-  app_clock_draw(SB_W - 56, 50, 1);
+  float x = (SB_W - tot) / 2;
+  for (int i = 0; i < TB_N; i++) {
+    tabX[i] = x;
+    x += tabW[i] + 8;
+  }
+  gfx_rrect_v(0, 0, SB_W, 160, 0, BLACK_A(130), BLACK_A(0)); /* the words read over a bright picture */
+  if (cur >= 0 && pill < 0)
+    gfx_rrect(tabX[cur], BAR_Y - 30, tabW[cur], 60, 30, WHITE_A(46));
+  if (pill >= 0) {
+    int a = (int)pill, b = a < TB_N - 1 ? a + 1 : a;
+    float f = pill - a;
+    gfx_rrect(tabX[a] + (tabX[b] - tabX[a]) * f, BAR_Y - 30, tabW[a] + (tabW[b] - tabW[a]) * f, 60, 30, FOCUS_C);
+  }
+  if (ping > 0)
+    gfx_rrect(tabX[TB_LIST], BAR_Y - 30, tabW[TB_LIST], 60, 30, WHITE_A((int)(110 * (1 - ping))));
+  for (int i = 0; i < TB_N; i++) {
+    uint32_t c = pill >= 0 && fabsf(pill - i) < 0.5f ? FOCUS_INK : WHITE_A(i == cur ? 255 : 230);
+    if (i == TB_SEARCH)
+      icon_draw("nav_search", tabX[i] + (tabW[i] - 32) / 2, BAR_Y - 16, 32, c);
+    else
+      text_draw(T(NM[i]), tabX[i] + tabW[i] / 2, BAR_Y - text_line_height(px) / 2.0f, px, 500, c, 0, 0, ALIGN_CENTER);
+  }
+  app_profile_pic(68, BAR_Y - 24, 48, 8);
+  app_caret_draw(136, BAR_Y, WHITE_A(217));
+}
+/* the menu the picture opens (profpanel.c), its Settings row lit; k 0..1 out of the picture */
+static void profile_menu(float k) {
+  if (k <= 0.004f)
+    return;
+  static const char *IC[3] = { "nav_set", "set_logs", "set_out" }, *LB[3] = { "Settings", "Share logs", "Exit" };
+  float tw = text_width(T("Account"), 28, 600, 0);
+  for (int i = 0; i < 3; i++)
+    tw = fmaxf(tw, text_width(T(LB[i]), 28, 500, 0));
+  float w = fmaxf(380, 104 + tw + 48), h = 24 + 96 + 3 * 72, cw = 112 + (w - 112) * k, ch = 104 + (h - 104) * k;
+  gfx_opacity_push(cl01(k * 4));
+  gfx_shadow(36, 4 + 18, cw, ch, 24, 48, BLACK_A(120));
+  gfx_rrect(36, 4, cw, ch, 24, RGBA(0x31, 0x31, 0x34, 248));
+  gfx_opacity_pop();
+  app_profile_pic(68, BAR_Y - 24, 48, 8);
+  gfx_opacity_push(cl01((k - 0.35f) / 0.65f));
+  text_draw(T("Account"), 140, BAR_Y - text_line_height(28) / 2.0f, 28, 600, WHITE_A(235), 0, 0, ALIGN_LEFT);
+  for (int i = 0; i < 3; i++) {
+    float y = 112 + i * 72;
+    if (!i)
+      lit_box(48, y, w - 24, 72, 16, FOCUS_C, ok_press());
+    uint32_t c = i ? WHITE_A(235) : FOCUS_INK;
+    icon_draw(IC[i], 76, y + 20, 32, c);
+    text_draw(T(LB[i]), 140, y + 36 - text_line_height(28) / 2.0f, 28, 500, c, 0, 0, ALIGN_LEFT);
+  }
+  gfx_opacity_pop();
 }
 /* Home: a title's backdrop and words, its row (focus: the card with the focus, -1 none; hold 0..1 held on it) */
 static float rowY(void) {
@@ -494,95 +492,95 @@ static void press(int key, const char *label, float k, float pr, float x, float 
 }
 #define PRESS_Y (SB_H - 120)
 
-/* Settings, as the page draws it: the categories, then Playback's rows, or About's (focus: a row lit, -1 none: the
+/* Settings, as the page draws it: the categories, then the rows of the one it is on (focus: a row lit, -1 none: the
    category; usbOn 0..1) */
-static void settings_page(float a, int focus, float usbOn, int about) {
+enum { SP_PREFS, SP_AUTOPLAY, SP_PLAYBACK, SP_ABOUT = 9 };
+#define SP_ROW 72.0f /* a row; one with words under it takes 32 more */
+static void settings_page(float a, int page, int focus, float usbOn) {
   if (a <= 0.004f)
     return;
   gfx_opacity_push(a);
   sgPage = a;
   gfx_rect(0, 0, SB_W, SB_H, PAGE);
   porbs(0, 1);
-  static const char *IC[7] = { "set_play", "set_subs", "set_aud", "set_look", "set_lang", "set_addon", "info" },
-                    *LB[7] = { "Playback", "Subtitles", "Audio", "Appearance", "Language", "Addons", "About" };
-  float cx = 160, y = 150;
-  text_draw(T("Watch"), cx + 20, y, 22, 600, WHITE_A(158), 0, 460, ALIGN_LEFT);
-  y += 44;
-  for (int i = 0; i < 7; i++) {
-    if (i == 3) {
-      text_draw(T("Screens"), cx + 20, y + 14, 22, 600, WHITE_A(158), 0, 460, ALIGN_LEFT);
-      y += 58;
-    }
-    if (i == 5) {
-      text_draw(T("Account and system"), cx + 20, y + 14, 22, 600, WHITE_A(158), 0, 460, ALIGN_LEFT);
-      y += 58;
-    }
-    int f = i == (about ? 6 : 0) && focus < 0, cur = i == (about ? 6 : 0);
-    if (f)
-      gfx_rrect(cx, y, 500, 64, 18, ACC | 0xff000000u);
-    icon_draw(IC[i], cx + 20, y + 17, 30, f ? ACC_FG : cur ? ACC3 : WHITE_A(140));
-    text_draw(T(LB[i]), cx + 70, y + 32 - text_line_height(27) / 2.0f, 27, 600,
-              f     ? ACC_FG
-              : cur ? WHITE_A(255)
-                    : WHITE_A(204),
-              -0.2f, 410, ALIGN_LEFT);
-    y += 64;
-  }
-  float px = 720, py = 150, pw = 1040, ph = 810;
-  gfx_rrect(px, py, pw, ph, 24, RGBA(21, 19, 28, 150));
-  gfx_rrect_v(px, py, pw, ph, 24, WHITE_A(10), WHITE_A(0));
-  gfx_ring(px, py, pw, ph, 24, 1, WHITE_A(22));
-  text_draw(T(about ? "About" : "Playback"), px + 54, py + 40, 38, 700, WHITE_A(255), -0.5f, 900, ALIGN_LEFT);
-  if (about) {
-    static const char *AL[3] = { "Check for updates", "Share logs", "Support the project" },
-                      *AD[3] = { "You have the latest version", "Share the code and describe the issue",
-                                 "A coffee, or a star on GitHub" };
-    float ry = py + 120;
-    for (int i = 0; i < 3; i++) {
-      int f = i == focus;
-      if (f) {
-        float pk = ok_press(), d = 6 * pk;
-        lit_box(px + 30, ry - 4, pw - 60, 112, 20, ACC | 0xff000000u, pk);
-        gfx_ring_out(px + 30 + d, ry - 4 + d * 0.6f, pw - 60 - 2 * d, 112 - 1.2f * d, 20, 4, acc_a(0.3f));
-      }
-      text_draw(T(AL[i]), px + 54, ry + 16, 28, 600, f ? ACC_FG : ACC3 | 0xff000000u, -0.2f, 900, ALIGN_LEFT);
-      text_draw(T(AD[i]), px + 54, ry + 54, 22, 400, f ? col_alpha(ACC_FG, 0.85f) : WHITE_A(199), 0, 900, ALIGN_LEFT);
-      ry += 118;
-    }
-    gfx_opacity_pop();
-    return;
-  }
   static const struct {
+    const char *ic, *l, *g;
+  } CT[10] = { { "g_heart", "Preferences", "Watch" }, /* (the rows of Screens and Account that fit) */
+               { "g_bolt", "Autoplay", NULL },
+               { "set_play", "Playback", NULL },
+               { "set_subs", "Subtitles", NULL },
+               { "set_aud", "Audio", NULL },
+               { "set_look", "Appearance", "Screens" },
+               { "set_lang", "Language", NULL },
+               { "set_acct", "Account", "Account and system" },
+               { "set_keys", "Keys", NULL },
+               { "info", "About", NULL } };
+  float cx = 160, y = 150 - 30;
+  for (int i = 0; i < 10; i++) {
+    if (CT[i].g) {
+      text_draw(T(CT[i].g), cx + 20, y + 30, 22, 500, WHITE_A(128), 0, 460, ALIGN_LEFT);
+      y += 68;
+    }
+    int cur = i == page, f = cur && focus < 0;
+    if (f)
+      gfx_rrect(cx, y, 500, 64, 18, FOCUS_C);
+    icon_draw(CT[i].ic, cx + 20, y + 17, 30, f ? FOCUS_INK : WHITE_A(179));
+    text_draw(T(CT[i].l), cx + 70, y + 32 - text_line_height(28) / 2.0f, 28, 500,
+              f     ? FOCUS_INK
+              : cur ? WHITE_A(255)
+                    : WHITE_A(217),
+              0, 410, ALIGN_LEFT);
+    y += 68;
+  }
+  /* sw: 1 a switch that is on, 2 the USB one, 3 the viewer's own Play automatically */
+  static const struct {
+    int page;
     const char *l, *d, *v;
     int sw;
-  } R[6] = { { "Play the best stream automatically", "Play starts the best stream for this TV and your internet speed",
-               NULL, 0 },
-             { "Seek step", "How far Left / Right jumps in the player", "10s", 0 },
-             { "Auto-play next episode", "When an episode ends, the next one starts", NULL, 1 },
-             { "Picture size", "Original, fill the screen or zoom", "Original", 0 },
-             { "Background trailers", "A trailer plays behind Home after a few seconds", NULL, 1 },
-             { "Cache P2P on USB", "USB drive \xc2\xb7 28 GB free. Faster seeks and less memory used", NULL, 2 } };
-  float ry = py + 120;
-  for (int i = 0; i < 6; i++) {
-    float L = px + 54, Rx = px + pw - 54;
-    int f = i == focus;
-    if (f) {
-      float pk = ok_press(), d = 6 * pk;
-      lit_box(px + 30, ry - 4, pw - 60, 112, 20, ACC | 0xff000000u, pk);
-      gfx_ring_out(px + 30 + d, ry - 4 + d * 0.6f, pw - 60 - 2 * d, 112 - 1.2f * d, 20, 4, acc_a(0.3f));
+  } R[] = {
+    { SP_PREFS, "Auto audio track", NULL, NULL, 1 },
+    { SP_PREFS, "Audio language", NULL, "English", 0 },
+    { SP_PREFS, "Subtitles", NULL, "English", 0 },
+    { SP_PREFS, "Resolution", "The highest picture autoplay picks", "Best this TV can show", 0 },
+    { SP_PREFS, "Source quality", "Unticked types are only played when nothing else is found", "All", 0 },
+    { SP_AUTOPLAY, "Play automatically", "Play starts the best stream for this TV and your internet speed", NULL, 3 },
+    { SP_PLAYBACK, "Seek step", NULL, "10s", 0 },
+    { SP_PLAYBACK, "Auto-play next episode", NULL, NULL, 1 },
+    { SP_PLAYBACK, "Picture size", NULL, "Original", 0 },
+    { SP_PLAYBACK, "Background trailers", NULL, NULL, 1 },
+    { SP_PLAYBACK, "Cache P2P on USB", NULL, NULL, 2 },
+    { SP_ABOUT, "Check for updates", "You have the latest version", NULL, 0 },
+    { SP_ABOUT, "Share logs", "Share the code and describe the issue", NULL, 0 },
+    { SP_ABOUT, "Support the project", "A coffee, or a star on GitHub", NULL, 0 },
+  };
+  float L = 774, Rx = 750 + 980 - 24, ry = 244;
+  text_draw(T(CT[page].l), L, 207 - text_line_height(40) / 2.0f, 40, 600, WHITE_A(255), -0.4f, 900, ALIGN_LEFT);
+  for (int i = 0, n = 0; i < (int)(sizeof R / sizeof R[0]); i++) {
+    if (R[i].page != page)
+      continue;
+    int f = n++ == focus;
+    float h = R[i].d ? SP_ROW + 32 : SP_ROW;
+    if (f)
+      lit_box(750, ry, 980, h - 4, 18, FOCUS_C, ok_press());
+    float rw = 0;
+    if (R[i].sw) {
+      float on = R[i].sw == 1 ? 1 : R[i].sw == 2 ? usbOn : best_on() ? 1 : 0, sy = ry + (h - 4) / 2 - 18;
+      gfx_rrect(Rx - 64, sy, 64, 36, 18,
+                f ? col_mix(BLACK_A(60), FOCUS_INK, on) : col_mix(WHITE_A(46), WHITE_A(255), on));
+      gfx_circle(Rx - 64 + 18 + 28 * on, sy + 18, 14, f ? WHITE_A(255) : col_mix(WHITE_A(179), FOCUS_INK, on));
+      rw = 64;
+    } else if (R[i].v) {
+      float vy = ry + (h - 4) / 2 - text_line_height(26) / 2.0f;
+      text_draw(" \xe2\x80\xba", Rx, vy, 26, 600, WHITE_A(153), 0, 0, ALIGN_RIGHT);
+      text_draw(T(R[i].v), Rx - 22, vy, 26, 500, WHITE_A(153), 0, 0, ALIGN_RIGHT);
+      rw = 22 + text_width(T(R[i].v), 26, 500, 0);
     }
-    text_draw(T(R[i].l), L, ry + 16, 28, 600, f ? ACC_FG : WHITE_A(255), -0.2f, 700, ALIGN_LEFT);
-    text_draw(T(R[i].d), L, ry + 16 + 38, 22, 400, f ? col_alpha(ACC_FG, 0.85f) : WHITE_A(199), 0, 760, ALIGN_LEFT);
-    if (R[i].v) {
-      text_draw(" \xe2\x80\xba", Rx, ry + 36, 26, 600, WHITE_A(115), 0, 0, ALIGN_RIGHT);
-      text_draw(T(R[i].v), Rx - 22, ry + 36, 26, 600, ACC3 | 0xff000000u, 0, 0, ALIGN_RIGHT);
-    } else {
-      float on = R[i].sw == 1 ? 1 : R[i].sw == 2 ? usbOn : best_on() ? 1 : 0;
-      uint32_t tr = f ? col_mix(WHITE_A(82), WHITE_A(255), on) : col_mix(WHITE_A(51), ACC | 0xff000000u, on);
-      gfx_rrect(Rx - 64, ry + 30, 64, 36, 18, tr);
-      gfx_circle(Rx - 64 + 18 + 28 * on, ry + 48, 14, f ? col_mix(WHITE_A(255), ACC | 0xff000000u, on) : WHITE_A(255));
-    }
-    ry += 118;
+    text_draw(T(R[i].l), L, ry + 34 - text_line_height(30) / 2.0f, 30, 500, f ? FOCUS_INK : WHITE_A(230), 0,
+              Rx - L - rw - 24, ALIGN_LEFT);
+    if (R[i].d)
+      text_draw(T(R[i].d), L, ry + 70 - text_line_height(24) / 2.0f, 24, 400,
+                f ? col_alpha(FOCUS_INK, 0.72f) : WHITE_A(153), 0, Rx - L - rw - 24, ALIGN_LEFT);
+    ry += h;
   }
   gfx_opacity_pop();
 }
@@ -655,6 +653,7 @@ static void search_page(float a, int typed, float res, float qrRing) {
 }
 
 /* -- 1. the remote -- */
+static float step_len(int pv, int st);
 /* the camera: the whole screen first, then in on what matters (fx, fy) by s, easing in from a and back out by b; the
    picture pops it after the scene */
 static int camOn;
@@ -674,20 +673,51 @@ static void cam(float t, float a, float b, float fx, float fy, float s) {
   gfx_offset_push(ox, oy);
   gfx_scale_push(sc, sc, fx, fy);
 }
+/* the camera let go before the scene ends: what comes next (a key, large) is drawn over the whole picture */
+static void cam_off(void) {
+  if (!camOn)
+    return;
+  gfx_scale_pop();
+  gfx_offset_pop();
+  camOn = 0;
+}
+/* no colour keys: Up to the tabs, Left to Search, Left again for the profile's menu, OK on its Settings, then Back */
+static void sc_menu(float t) {
+  float L = step_len(PV_KEYS, 0);
+  t = fmodf(t, L);
+  float up = sstep(0.7f, 0.9f, t), m = eo(2.7f, 3.0f, t) * (1 - eo(4.1f, 4.3f, t)), pa = vis(t, 4.1f, 7.4f, 0.3f),
+        s = 0.9f + 0.1f * ease_apply(EASE_OUT, pa);
+  cam(t, 0.1f, 4.4f, 40, 40, 1.5f); /* in on the bar's start; out as Settings fills the screen */
+  home(1, up > 0.5f && t < 7.2f ? -1 : 1, 0, 0);
+  if (pa > 0.004f) {
+    gfx_scale_push(s, s, SB_W / 2, SB_H / 2);
+    settings_page(pa, SP_PREFS, -1, 0);
+    gfx_scale_pop();
+  }
+  topbar(pa > 0.5f ? -1 : TB_HOME, up > 0.5f && t < 2.7f ? TB_HOME - glide(1.7f, t) : -1, 0);
+  profile_menu(m);
+  cam_off();
+  press(K_UP, T("Move"), vis(t, 0.3f, 1.3f, 0.2f), (t - 0.6f) / 0.35f, SB_W / 2, PRESS_Y);
+  press(K_LEFT, T("Search"), vis(t, 1.3f, 2.3f, 0.2f), (t - 1.6f) / 0.35f, SB_W / 2, PRESS_Y);
+  press(K_LEFT, T("Profile"), vis(t, 2.3f, 3.4f, 0.2f), (t - 2.6f) / 0.35f, SB_W / 2, PRESS_Y);
+  press(K_OK, T("Settings"), vis(t, 3.4f, 4.6f, 0.2f), (t - 3.9f) / 0.35f, SB_W / 2, PRESS_Y);
+  press(K_BACK, T("Back"), vis(t, 6.6f, 7.8f, 0.2f), (t - 7.0f) / 0.35f, SB_W / 2, PRESS_Y);
+}
 static void sc_keys(int st, float t) {
-  if (st == 0 || st == 1) { /* a colour key: its page comes out of its corner, then Back */
+  if (st == 0 && !ckeys())
+    sc_menu(t);
+  else if (st == 0 || st == 1) { /* a colour key: its page comes, then Back */
     float L = 7.0f;
     t = fmodf(t, L);
     int red = st == 0;
-    cam(t, 0.4f, 2.2f, red ? 78 : 166, 50, 1.9f); /* in on its key as it is pressed, out as its page fills the screen */
     float pa = vis(t, 1.4f, 5.4f, 0.3f), s = 0.9f + 0.1f * ease_apply(EASE_OUT, pa);
     home(-1, 1, 0, 0);
-    push(1.4f, L, red ? (ckeys() ? ORB_RED : ORB_OK) : ORB_GREEN, 1);
+    push(1.4f, L, red ? ORB_RED : ORB_GREEN, 1);
     push(5.1f, L, ORB_BACK, 0.7f);
     if (pa > 0.004f) {
-      gfx_scale_push(s, s, red ? 78 : 166, 50);
+      gfx_scale_push(s, s, SB_W / 2, SB_H / 2);
       if (red)
-        settings_page(pa, -1, 0, 0);
+        settings_page(pa, t < 3.2f ? SP_PREFS : SP_AUTOPLAY, -1, 0); /* (Autoplay: where Play automatically is) */
       else {
         int ty = t < 2.3f ? 0 : t < 2.6f ? 1 : t < 2.9f ? 2 : t < 3.2f ? 3 : 4;
         for (int k = 0; k < 4; k++)
@@ -696,15 +726,11 @@ static void sc_keys(int st, float t) {
       }
       gfx_scale_pop();
     }
-    topbar(pa > 0.5f ? -1 : 1, -1, red ? vis(t, 1.2f, 5.4f, 0.25f) : 0, red ? 0 : vis(t, 1.2f, 5.4f, 0.25f), 0);
-    if (ckeys())
-      press(red ? K_RED : K_GREEN, T(red ? "Settings" : "Search"), vis(t, 0.6f, 1.8f, 0.2f), (t - 1.0f) / 0.35f,
-            SB_W / 2, PRESS_Y);
-    else {
-      press(K_UP, T("Move"), vis(t, 0.2f, 1.0f, 0.2f), (t - 0.4f) / 0.35f, SB_W / 2,
-            PRESS_Y); /* no colour keys: up to the icons, then OK */
-      press(K_OK, T("Settings"), vis(t, 1.0f, 1.9f, 0.2f), (t - 1.1f) / 0.35f, SB_W / 2, PRESS_Y);
-    }
+    topbar(pa <= 0.5f ? TB_HOME : red ? -1 : TB_SEARCH, -1, 0);
+    press(red ? K_RED : K_GREEN, T(red ? "Settings" : "Search"), vis(t, 0.6f, 1.8f, 0.2f), (t - 1.0f) / 0.35f, SB_W / 2,
+          PRESS_Y);
+    if (red)
+      press(K_DOWN, T("Move"), vis(t, 2.6f, 3.8f, 0.2f), (t - 3.0f) / 0.35f, SB_W / 2, PRESS_Y);
     press(K_BACK, T("Back"), vis(t, 4.7f, 5.8f, 0.2f), (t - 5.0f) / 0.35f, SB_W / 2, PRESS_Y);
   } else if (st == 2) { /* the arrows along the row, then OK opens the title */
     float L = 7.0f;
@@ -712,7 +738,7 @@ static void sc_keys(int st, float t) {
     int f = t < 0.8f ? 0 : t < 1.6f ? 1 : t < 2.4f ? 2 : 3;
     float op = vis(t, 3.4f, 6.4f, 0.35f);
     home(-1, f, 0, 0);
-    topbar(1, -1, 0, 0, 0);
+    topbar(TB_HOME, -1, 0);
     if (op > 0.004f) {
       gfx_opacity_push(op);
       gfx_scale_push(0.96f + 0.04f * op, 0.96f + 0.04f * op, SB_W / 2, SB_H / 2);
@@ -737,7 +763,7 @@ static void sc_keys(int st, float t) {
   } else { /* Back: from a page's row to its tabs, then to Home */
     float L = 6.5f;
     t = fmodf(t, L);
-    float up = sstep(1.2f, 1.5f, t), home2 = sstep(3.3f, 3.8f, t), pill = up > 0.5f ? 0 + glide(3.3f, t) : -1;
+    float up = sstep(1.2f, 1.5f, t), home2 = sstep(3.3f, 3.8f, t), pill = up > 0.5f ? TB_SHOWS - glide(3.3f, t) : -1;
     gfx_offset_push(-90 * home2, 0);
     gfx_opacity_push(1 - home2);
     backdrop(5, 1);
@@ -754,7 +780,7 @@ static void sc_keys(int st, float t) {
       gfx_opacity_pop();
       gfx_offset_pop();
     }
-    topbar(home2 > 0.5f ? 1 : 0, pill, 0, 0, 0);
+    topbar(home2 > 0.5f ? TB_HOME : TB_SHOWS, pill, 0);
     push(1.2f, L, ORB_BACK, 0.6f);
     push(3.3f, L, ORB_TAB_R, 0.8f);
     press(K_BACK, T("Back"), vis(t, 0.7f, 4.4f, 0.2f), t < 2.5f ? (t - 1.0f) / 0.35f : (t - 3.1f) / 0.35f, SB_W / 2,
@@ -820,7 +846,7 @@ static void sc_hold(int st, float t) {
     float hp = cl01((t - 0.5f) / 1.2f), held = t > 0.4f && t < 1.8f ? hp : 0,
           m = eo(1.7f, 2.0f, t) * (1 - eo(4.4f, 4.7f, t));
     home(1, 1, held, 0);
-    topbar(1, -1, 0, 0, 0);
+    topbar(TB_HOME, -1, 0);
     menu(m, 0, 0);
     push(1.7f, L, ORB_HOLD, 1);
     press(K_OK, T("Hold"), vis(t, 0.2f, 2.0f, 0.2f), 0, 560, PRESS_Y);
@@ -844,11 +870,11 @@ static void sc_hold(int st, float t) {
       text_draw(s, cx + 300 - 14 - w / 2, cy + 34 - text_line_height(22) / 2.0f, 22, 700, ACC2, 0, 0, ALIGN_CENTER);
       gfx_opacity_pop();
     }
-    topbar(1, -1, 0, 0, vis(t, 3.85f, 5.0f, 0.1f) > 0 ? cl01((t - 3.85f) / 1.0f) : 0);
+    topbar(TB_HOME, -1, t > 3.85f ? cl01((t - 3.85f) / 1.0f) : 0);
     menu(m, sel, ck);
     if (c > 0 && c < 1) {
-      float e = ease_apply(EASE_IN_OUT, c), sx = cx + 150, sy = cy + 225, ex = tabX[2] + tabW[2] / 2, ey = 50,
-            px = bez(sx, (sx + ex) / 2, ex, e), py = bez(sy, fminf(sy, ey) - 120, ey, e), s = 1 - 0.55f * e;
+      float e = ease_apply(EASE_IN_OUT, c), sx = cx + 150, sy = cy + 225, ex = tabX[TB_LIST] + tabW[TB_LIST] / 2,
+            ey = BAR_Y, px = bez(sx, (sx + ex) / 2, ex, e), py = bez(sy, fminf(sy, ey) - 120, ey, e), s = 1 - 0.55f * e;
       const char *l = T("Added to Library");
       float w = text_width(l, 26, 600, 0) + 96;
       gfx_opacity_push(1 - sstep(0.85f, 1, c));
@@ -874,7 +900,7 @@ static void sc_hold(int st, float t) {
     t = fmodf(t, L);
     float sel = 3 + glide(1.2f, t) - ease_apply(GLIDE_EASE, (t - 3.2f) / GLIDE_DUR) * 2 + glide(4.4f, t) * 2;
     home(1, 1, 0, 0);
-    topbar(1, -1, 0, 0, 0);
+    topbar(TB_HOME, -1, 0);
     menu(1, sel, 0);
     push(1.2f, L, ORB_DOWN, 0.3f);
     push(3.2f, L, ORB_UP, 0.4f);
@@ -1076,7 +1102,10 @@ static void speed_pill(void) {
   int busy = best_speed_busy(), on = best_on();
   float since = W.doneAt > 0 ? (float)(app_now() - W.doneAt) : 99;
   char sp[120];
-  snprintf(sp, sizeof sp, "%s", T1("{n} Mbps \xc2\xb7 Play starts the best stream", "n", store_get("netMbps", "0")));
+  /* (on without a measured speed, as when the TV is not online yet: no "0 Mbps") */
+  snprintf(sp, sizeof sp, "%s",
+           best_net_mbps() > 0 ? T1("{n} Mbps \xc2\xb7 Play starts the best stream", "n", store_get("netMbps", "0"))
+                               : T("Play now starts the best stream"));
   const char *l = busy          ? T("Measuring your connection\xe2\x80\xa6")
                   : on          ? sp
                   : W.speedFail ? W.speed
@@ -1496,15 +1525,15 @@ static void sc_subs(int st, float t) {
 }
 
 /* -- 5. P2P streams -- */
-static void notice(float a, const char *s) { /* the app's notice capsule out of the Settings icon, with the red key */
+static void notice(float a, const char *s) { /* the app's notice (update.c): a capsule out of the profile picture */
   if (a <= 0.004f)
     return;
-  float w = text_width(s, 26, 700, 0) + 46 + 30 + 40, x = 40, y = 12;
   gfx_opacity_push(a);
-  lglass_shell(x, y, 76 + w * a, 76, 38, RGBA(14, 12, 22, 200), 1);
-  icon_draw("nav_set", x + 18, y + 18, 40, WHITE_A(255));
-  text_draw(s, x + 96, y + 38 - text_line_height(26) / 2.0f, 26, 700, WHITE_A(250), 0, 0, ALIGN_LEFT);
-  key_hint(x + 96 + text_width(s, 26, 700, 0) + 20, y + 38, ckeys() ? K_RED : K_OK, NULL, WHITE_A(250), 0);
+  gfx_rrect(54 - 36 * (1 - a), 26, 92 + text_width(s, 23, 600, 0.1f) + 16 + 46 + 26, 60, 30, RGBA(32, 32, 34, 240));
+  float w =
+      text_draw(s, 146 - 36 * (1 - a), BAR_Y - text_line_height(23) / 2.0f, 23, 600, WHITE_A(235), 0.1f, 0, ALIGN_LEFT);
+  key_hint(146 - 36 * (1 - a) + w + 16, BAR_Y, ckeys() ? K_RED : K_OK, NULL, WHITE_A(235), 0);
+  app_profile_pic(68, BAR_Y - 24, 48, 8);
   gfx_opacity_pop();
 }
 static void sc_p2p(int st, float t) {
@@ -1531,14 +1560,14 @@ static void sc_p2p(int st, float t) {
     float L = 7.0f;
     t = fmodf(t, L);
     float set = sstep(1.6f, 2.0f, t) * (1 - sstep(5.0f, 5.4f, t)), on = eo(3.2f, 3.5f, t);
-    cam(t, 2.2f, 4.9f, 1240, 912, 1.7f); /* the whole of Settings first, then in on the USB row while it is turned on */
+    cam(t, 2.2f, 4.9f, 1240, 566, 1.7f); /* the whole of Settings first, then in on the USB row while it is turned on */
     film(4);
     osd(1, NULL, T1("{n} peers", "n", "48"), 0);
     notice(vis(t, 0.3f, 1.8f, 0.3f), T("USB drive found"));
     if (set > 0.004f) {
-      gfx_scale_push(0.92f + 0.08f * set, 0.92f + 0.08f * set, 78, 50);
-      settings_page(set, 5, on, 0);
-      topbar(-1, -1, 1, 0, 0);
+      gfx_scale_push(0.92f + 0.08f * set, 0.92f + 0.08f * set, 92, BAR_Y);
+      settings_page(set, SP_PLAYBACK, 4, on);
+      topbar(-1, -1, 0);
       gfx_scale_pop();
     }
     if (t > 5.2f) {
@@ -1628,7 +1657,7 @@ static void sc_phone(int st, float t) {
               st == 0   ? 0.6f + 0.4f * sinf(t * 4)
               : st == 1 ? 1 - eo(1.0f, 1.6f, t) * 0.7f
                         : 0);
-  topbar(-1, -1, 0, 1, 0);
+  topbar(TB_SEARCH, -1, 0);
   if (st == 0) {
     press(ckeys() ? K_GREEN : K_OK, T("Search"), vis(t, 0.3f, 1.6f, 0.2f), (t - 0.6f) / 0.35f, 1300, PRESS_Y);
     push(0.6f, L, ckeys() ? ORB_GREEN : ORB_OK, 0.8f);
@@ -1887,9 +1916,9 @@ static void logs_howto(float t) {
   float L = 8.0f;
   t = fmodf(t, L);
   float card = eo(2.4f, 2.8f, t) * (1 - eo(7.4f, 7.8f, t));
-  cam(t, 0.9f, 2.5f, 1240, 440, 1.6f); /* About first, then in on Share logs as it is chosen, out as its card comes */
-  settings_page(1, t < 0.8f ? -1 : t < 1.4f ? 0 : 1, 0, 1);
-  topbar(-1, -1, 1, 0, 0);
+  cam(t, 0.9f, 2.5f, 1240, 398, 1.6f); /* About first, then in on Share logs as it is chosen, out as its card comes */
+  settings_page(1, SP_ABOUT, t < 0.8f ? -1 : t < 1.4f ? 0 : 1, 0);
+  topbar(-1, -1, 0);
   push(0.8f, L, ORB_RIGHT, 0.4f);
   push(1.4f, L, ORB_DOWN, 0.3f);
   push(2.4f, L, ORB_OK, 0.7f);
@@ -1943,10 +1972,10 @@ static void sc_news(float t) {
   }
   gfx_rrect(0, 0, SB_W, SB_H, 0, BLACK_A(90));
   sgDim = 90 / 255.0f; /* (a touch of the pages' dark: the words on the glass read) */
-  float pt = fmodf(t, 12.0f),
-        pill = pt < 8.0f ? 1 + glide(5.0f, pt)
-                         : 2 - glide(9.0f, pt); /* calm: on Home, now and then over to Library and back */
-  topbar(1, pill, 0, 0, 0);
+  float pt = fmodf(t, 12.0f), pill = pt < 8.0f
+                                         ? 1 + glide(5.0f, pt)
+                                         : 2 - glide(9.0f, pt); /* calm: on Home, now and then over to Shows and back */
+  topbar(TB_HOME, pill, 0);
   if (!W.gh[0] || W.tour)
     return; /* (in the tour: the codes are the thanks page's, never twice) */
   float Q = 500, sw = support_w(Q), h = support_h(Q), pw = sw + 120, phh = h + 110, px = SB_W / 2 - pw / 2,
@@ -1995,14 +2024,47 @@ static float colX(void) {
 static float frameX(void) {
   return app_rtl() ? MX : SB_W - MX - FW;
 }
+/* a key and its words, with the space beside them, as hints() draws them */
+static float hint_w(const char *s) {
+  return (38 + 10 + text_width(s, 22, 600, 0) + 44) * 1.25f;
+}
+/* the most that hints() takes on any page of the tour, in this language */
+static float hints_most(void) {
+  float most = 0;
+  for (int i = 0; i < W.n; i++) {
+    int last = i == W.n - 1;
+    float w = hint_w(T("Next"));
+    if (W.p[i].pv == PV_YOURKEYS)
+      w = fmaxf(w, fmaxf(hint_w(T("Show the code")), SB_WINDOWED ? hint_w(T("Add the key")) : 0));
+    if (W.p[i].pv == PV_THANKS)
+      w = fmaxf(w, fmaxf(hint_w(T("Buy me a coffee")), hint_w(T("Star on GitHub"))));
+    if (W.p[i].ctl)
+      w = fmaxf(w, fmaxf(hint_w(T("Turn on")), hint_w(T("Measuring\xe2\x80\xa6"))));
+    most = fmaxf(most, w + (last ? hint_w(T("Close")) : hint_w(T("Next page")) + hint_w(T("Skip"))));
+  }
+  return most;
+}
+/* the row of dots, whichever is the page: R their radius, STEP from one to the next, L the current page's pill */
+#define DOT_R 6.0f
+#define DOT_STEP 26.0f
+#define DOT_L 43.2f
+/* the dots are in the middle of the page, or under the words where the keys would reach them: one place on every page
+ */
+static float dots_x(void) {
+  float half = ((W.n - 1) * DOT_STEP + DOT_L) / 2;
+  if (SB_W / 2 + half <= SB_W - MX - W.hintW)
+    return SB_W / 2;
+  return app_rtl() ? SB_W - MX - half : MX + half;
+}
 static void measure(void) {
   if (W.lg == i18n_gen())
     return;
   W.lg = i18n_gen();
+  W.hintW = hints_most();
   for (int i = 0; i < W.n; i++) {
     Page *p = &W.p[i];
     p->nt = text_wrap_count(T(p->title), COLW, 2, TI_PX, 800, -1.4f);
-    p->nl = p->lead[0] ? text_wrap_count(T(p->lead), COLW, 3, LE_PX, 500, 0) : 0;
+    p->nl = p->lead[0] ? text_wrap_count(T(p->lead), COLW, LE_MAX, LE_PX, 500, 0) : 0;
     for (int b = 0; b < p->nb; b++)
       p->nbl[b] =
           text_wrap_count(T(p->b[b]), COLW - CHIP - 24 - (p->ctl && b == p->nb - 1 ? 90 : 0), 3, PO_PX, 700, -0.2f);
@@ -2088,7 +2150,7 @@ static void words(int i, float a, float dx) {
   } else {
     if (p->nl) {
       y += 20;
-      text_draw_wrapped(T(p->lead), x, y, COLW, 3, LE_PX, 500, WHITE_A(225), 0, al, LE_LH);
+      text_draw_wrapped(T(p->lead), x, y, COLW, LE_MAX, LE_PX, 500, WHITE_A(225), 0, al, LE_LH);
       y += p->nl * LE_LH;
     }
     y += 40;
@@ -2198,7 +2260,7 @@ static void frame_draw(int slot, float a, float dx) {
 static void page_dots(float cx, float y) {
   if (W.n < 2)
     return;
-  float r = 6, d = 2 * r, L = 3.6f * d, sp = 26 - d, w[MAXP], tot = 0, cur = W.dot.v;
+  float r = DOT_R, d = 2 * r, L = DOT_L, sp = DOT_STEP - d, w[MAXP], tot = 0, cur = W.dot.v;
   int n = W.n;
   for (int i = 0; i < n; i++) {
     float k = 1 - fabsf(i - cur);
@@ -2287,7 +2349,7 @@ static void close_guide(void) {
 static float step_len(int pv, int st) {
   switch (pv) {
   case PV_KEYS:
-    return kst(st) == 3 ? 6.5f : 7.0f;
+    return st == 0 && !ckeys() ? 8.5f : kst(st) == 3 ? 6.5f : 7.0f;
   case PV_HOLD:
     return st == 0 ? 5.0f : st == 1 ? 7.0f : 6.0f;
   case PV_STREAMS:
@@ -2561,7 +2623,7 @@ static void draw(void) {
   }
   gfx_ring(fx, FY, FW, FH, FR, 1.5f, WHITE_A(34));
   gfx_offset_pop();
-  page_dots(SB_W / 2, BOTY);
+  page_dots(dots_x(), BOTY);
   hints(1);
   gfx_opacity_pop();
 }
@@ -2756,9 +2818,9 @@ static void open_guide(int tour) {
       }
       pg->pv = TOUR[i].pv;
       pg->ctl = TOUR[i].ctl;
-      if (pg->pv == PV_KEYS && !ckeys()) { /* no colour keys: Settings and Search are reached at the top left */
+      if (pg->pv == PV_KEYS && !ckeys()) { /* no colour keys: Settings and Search are reached from the tabs */
         snprintf(pg->lead, sizeof pg->lead, "%s", "The arrows, OK and Back take you everywhere.");
-        snprintf(pg->b[0], sizeof pg->b[0], "%s", "Up, then Left: Settings and Search");
+        snprintf(pg->b[0], sizeof pg->b[0], "%s", "Up, then Left: Search, then your profile with Settings");
         pg->ic[0] = "k_up";
         for (int b = 1; b < 3; b++) {
           snprintf(pg->b[b], sizeof pg->b[b], "%s", TOUR[i].b[b + 1]);
@@ -2918,12 +2980,16 @@ static void tour_draw(void) {
   float ty = y + (big ? 100 : 12);
   text_draw(title, cx, ty, 22, 800, PH_TXT, 0, w - 32, ALIGN_CENTER);
   text_draw_wrapped(hint, cx, ty + 36, w - 36, h < 190 ? 2 : 4, PH_TX_BODY, 500, PH_TXT2, 0, ALIGN_CENTER, 19);
-  float by = y + h - 62, bw = (w - 44) / 2;
+  const char *no = T("Skip"), *yes = tourStep == 2 ? T("Done") : T("Next");
+  float by = y + h - 62, bw = (w - 44) / 2, least = text_width(no, PH_TX_BODY, 700, 0) + 18,
+        rest = w - 44 - text_width(yes, PH_TX_BODY, 700, 0) - 18;
+  bw =
+      fmaxf(fminf(bw, rest), least); /* (alike when both names fit, else each by its own: large text, a narrow phone) */
   if (h >= 230)
     for (int i = 0; i < 3; i++)
       gfx_circle(cx + (i - 1) * 14, by - 20, 3, i == tourStep ? PH_TXT : WHITE_A(60));
-  phone_button(T("Skip"), NULL, x + 16, by, bw, 46, 0, tour_act, 0, 0);
-  phone_button(tourStep == 2 ? T("Done") : T("Next"), NULL, x + 28 + bw, by, bw, 46, 1, tour_act, 1, 0);
+  phone_button(no, NULL, x + 16, by, bw, 46, 0, tour_act, 0, 0);
+  phone_button(yes, NULL, x + 28 + bw, by, w - 44 - bw, 46, 1, tour_act, 1, 0);
   ph_mirror_end(mirror);
 }
 static Screen tour = { NULL, NULL, tour_key, NULL, tour_draw };

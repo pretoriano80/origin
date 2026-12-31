@@ -39,12 +39,23 @@ void usenet_serve(const char *req, int (*snd)(void *ctx, const void *p, size_t n
 int plat_mem_free_mb(void) {
   return 600;
 }
-int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec) {
+NetJar *net_jar_new(const char *url, const char *headers) {
+  return NULL;
+}
+NetJar *net_jar_ref(NetJar *j) {
+  return j;
+}
+void net_jar_unref(NetJar *j) {}
+int net_pipe_jar(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec,
+                 NetJar *jar) {
   hs("HTTP/1.1 200 OK\r\n", ud);
   hs("Content-Length: 4\r\n", ud);
   hs("\r\n", ud);
   sink((const unsigned char *)"film", 4, ud);
   return 200;
+}
+int net_pipe_sync(const char *url, const char *headers, int head, NetHdrSink hs, NetSink sink, void *ud, int stallSec) {
+  return net_pipe_jar(url, headers, head, hs, sink, ud, stallSec, NULL);
 }
 int col_parse_text(const char *text, ColSet *out) {
   return -1;

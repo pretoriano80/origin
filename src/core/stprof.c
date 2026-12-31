@@ -57,10 +57,20 @@ int sp_local_only(void) {
   int cur = sp_current();
   return cur && cur != SP_MAIN;
 }
+/* whose profiles these are: the account's id, "x" while it is not known */
+static const char *scope_owner(void) {
+  const cJSON *u = store_node("user");
+  return js_str(u, "spOwner", js_str(u, "_id", "x"));
+}
+void sp_keep_scope(struct cJSON *user) {
+  const char *o = scope_owner();
+  if (sp_count() && strcmp(o, js_str(user, "_id", "x")))
+    cJSON_AddStringToObject(user, "spOwner", o);
+}
 void sp_scope(int id, char *out, size_t cap) {
   char o[96];
   size_t k = 0;
-  for (const char *p = js_str(store_node("user"), "_id", "x"); *p && k + 1 < sizeof o; p++)
+  for (const char *p = scope_owner(); *p && k + 1 < sizeof o; p++)
     if ((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9') || *p == '-')
       o[k++] = *p;
   o[k] = 0;

@@ -38,7 +38,7 @@ diff --color --color -ruN a/src/video/uikit/SDL_uikitappdelegate.m b/src/video/u
      }
  
      /* free the memory we used to hold copies of argc and argv */
-@@ -348,6 +355,170 @@
+@@ -348,6 +355,179 @@
  #endif /* !TARGET_OS_TV */
  
  @end
@@ -68,6 +68,7 @@ diff --color --color -ruN a/src/video/uikit/SDL_uikitappdelegate.m b/src/video/u
 +API_AVAILABLE(ios(13.0))
 +@implementation SDLUIKitSceneDelegate {
 +    UIWindow *launchWindow;
++    NSMutableArray<NSURL *> *launchURLs; /* what the app was started with, until SDL can take it */
 +}
 +
 ++ (NSString *)getSceneDelegateClassName
@@ -134,13 +135,15 @@ diff --color --color -ruN a/src/video/uikit/SDL_uikitappdelegate.m b/src/video/u
 +    /* register a callback for the idletimer hint */
 +    SDL_AddHintCallback(SDL_HINT_IDLE_TIMER_DISABLED, SDL_IdleTimerDisabledChanged, NULL);
 +
++    /* SDL is not initialized yet, and its queue throws away what comes before: postFinishLaunch passes these on */
++    launchURLs = [NSMutableArray array];
 +    for (NSUserActivity *activity in connectionOptions.userActivities) {
 +        if (activity.webpageURL) {
-+            [self sendDropFileForURL:activity.webpageURL];
++            [launchURLs addObject:activity.webpageURL];
 +        }
 +    }
 +    for (UIOpenURLContext *urlContext in connectionOptions.URLContexts) {
-+        [self sendDropFileForURL:urlContext.URL];
++        [launchURLs addObject:urlContext.URL];
 +    }
 +
 +    SDL_SetMainReady();
@@ -186,6 +189,12 @@ diff --color --color -ruN a/src/video/uikit/SDL_uikitappdelegate.m b/src/video/u
 +- (void)postFinishLaunch
 +{
 +    [self performSelector:@selector(hideLaunchScreen) withObject:nil afterDelay:0.0];
++
++    /* these run when the app first pumps its events, so after its SDL_Init */
++    for (NSURL *url in launchURLs) {
++        [self performSelector:@selector(sendDropFileForURL:) withObject:url afterDelay:0.0];
++    }
++    launchURLs = nil;
 +
 +    SDL_iPhoneSetEventPump(SDL_TRUE);
 +    exit_status = forward_main(forward_argc, forward_argv);

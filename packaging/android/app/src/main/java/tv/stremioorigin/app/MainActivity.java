@@ -10,6 +10,7 @@ import android.graphics.Matrix;
 import android.graphics.PixelFormat;
 import android.media.MediaCodecInfo;
 import android.media.MediaCodecList;
+import android.net.wifi.WifiManager;
 import android.os.Build;
 import android.os.Bundle;
 import android.system.Os;
@@ -17,6 +18,7 @@ import android.util.Log;
 import android.view.Display;
 import android.view.DisplayCutout;
 import android.view.HapticFeedbackConstants;
+import android.view.KeyCharacterMap;
 import android.view.KeyEvent;
 import android.view.InputDevice;
 import android.view.MotionEvent;
@@ -66,6 +68,19 @@ public class MainActivity extends SDLActivity {
         return touch ? super.createSDLSurface(c) : new TvSurface(c);
     }
 
+    /* A phone finds this TV by asking the whole network (src/core/cast.c). Many devices drop such packets on Wi-Fi unless
+       an app holds this lock. For as long as the app runs, as the receiver does; not on a phone, where it costs battery */
+    private static WifiManager.MulticastLock hearing;
+    private void hearPhones() {
+        try {
+            WifiManager w = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (w == null || hearing != null) return;
+            hearing = w.createMulticastLock("origin-cast");
+            hearing.setReferenceCounted(false);
+            hearing.acquire();
+        } catch (RuntimeException e) { Log.w(TAG, "phones may not find this TV on Wi-Fi", e); }
+    }
+
     @Override protected void onCreate(Bundle saved) {
         self = this;
         prepareEnvironment(getIntent());
@@ -73,11 +88,13 @@ public class MainActivity extends SDLActivity {
         super.onCreate(saved);
         if (mBrokenLibraries || mLayout == null) return;
         if (touch) {
+            SbDownloads.opened(this);
             applyBrowse();
             setRequestedOrientation(browseOrientation());
         } else {
             getWindow().addFlags(WindowManager.LayoutParams.FLAG_FULLSCREEN);
             getWindow().getDecorView().setBackgroundColor(Color.BLACK);
+            hearPhones();
         }
         // SDL's surface over the video: translucent, and on the media-overlay layer above the player's SurfaceView
         mSurface.getHolder().setFormat(PixelFormat.TRANSLUCENT);
@@ -97,7 +114,14 @@ public class MainActivity extends SDLActivity {
                 onNativeKeyDown(KeyEvent.KEYCODE_BACK);
                 onNativeKeyUp(KeyEvent.KEYCODE_BACK);
             });
-        takeLink(getIntent());
+        if (newLink(saved, getIntent())) takeLink(getIntent());
+        SbUpdater.goOn(this);
+    }
+    /* the intent the activity was made for is news only once. Android keeps it and hands it over again when it makes the
+       activity anew (saved: the system had ended the app) and when the app is picked from the recent ones: a link of days
+       ago is not what the viewer opened now. A new link then comes through onNewIntent */
+    static boolean newLink(Bundle saved, Intent i) {
+        return saved == null && i != null && (i.getFlags() & Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) == 0;
     }
 
     // Low-memory TVs (under 1200 MB, the same cut-off as the C-side tiers) draw the interface at 720p: it saves about
@@ -180,7 +204,7 @@ public class MainActivity extends SDLActivity {
         if (Build.VERSION.SDK_INT >= 24 && isInMultiWindowMode()) return;
         resumed = false; if (touch) SbPlayer.pause();
     }
-    @Override protected void onStop() { super.onStop(); resumed = false; if (touch) SbPlayer.pause(); }
+    @Override protected void onStop() { super.onStop(); resumed = false; if (touch || SbPlayer.held()) SbPlayer.pause(); }
     /* the screen unlocked with the small window still up: it never has the focus SDL waits for before its thread goes on */
     @Override protected void onStart() { if (SbPip.on) { mHasFocus = true; resumed = true; } super.onStart(); }
     @Override protected void onUserLeaveHint() { super.onUserLeaveHint(); SbPip.leaving(); }
@@ -344,6 +368,11 @@ public class MainActivity extends SDLActivity {
         MainActivity a = self; if (a == null) return 100;
         return Math.round(a.getResources().getConfiguration().fontScale * 100);
     }
+    /* pixels per dp now, in thousandths, for plat_density: Settings > Display > Display size changes it under the app */
+    public static int uiDensity() {
+        MainActivity a = self; if (a == null) return 0;
+        return Math.round(a.getResources().getDisplayMetrics().density * 1000);
+    }
     /* a screen reader (TalkBack: a service that speaks) is on, and the words it is to read out (core/a11y.c) */
     public static int uiScreenReader() {
         MainActivity a = self; if (a == null) return 0;
@@ -372,7 +401,12 @@ public class MainActivity extends SDLActivity {
         final android.net.Uri u = android.net.Uri.parse(url).normalizeScheme();
         final String sc = u.getScheme();
         if (!"https".equals(sc) && !"http".equals(sc) && !"stremio".equals(sc)) { Log.w(TAG, "open: scheme refused"); return false; }
-        try { Intent i = new Intent(Intent.ACTION_VIEW, u); i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK); a.startActivity(i); return true; }
+        try {
+            Intent i = new Intent(Intent.ACTION_VIEW, u); i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            final android.content.pm.ResolveInfo r = a.getPackageManager().resolveActivity(i, 0);
+            if (r != null && r.priority < 0) return false;   // (Android TV's own "no app can do this")
+            a.startActivity(i); return true;
+        }
         catch (Exception e) { Log.w(TAG, "open " + u.getHost() + ": " + e.getClass().getSimpleName()); return false; }
     }
     /* Settings > Playback > Player "Another app" (#507): the stream to a video player the user picks each time, with
@@ -381,7 +415,7 @@ public class MainActivity extends SDLActivity {
        when no other app here plays videos (the manifest's <queries> lets them be seen) */
     static final int EXTERNAL_PLAY = 0x5b07;
     static native void nativeExternalDone(long posMs, long durMs, boolean ended);
-    public static boolean uiPlayExternal(String url, String title, int posMs) {
+    public static boolean uiPlayExternal(String url, String title, int posMs, String serving) {
         final MainActivity a = self; if (a == null || url == null) return false;
         final Intent i = new Intent(Intent.ACTION_VIEW);
         i.setDataAndType(android.net.Uri.parse(url), "video/*");
@@ -393,8 +427,9 @@ public class MainActivity extends SDLActivity {
         if (posMs > 0) { i.putExtra("position", posMs); i.putExtra("startfrom", posMs); }
         i.putExtra("return_result", true);
         a.runOnUiThread(() -> {
+            if ("127.0.0.1".equals(android.net.Uri.parse(url).getHost())) SbServing.hold(a, serving);   // (this app's own server: it must go on running)
             try { a.startActivityForResult(Intent.createChooser(i, null), EXTERNAL_PLAY); }
-            catch (Exception e) { Log.w(TAG, "external player: " + e.getClass().getSimpleName()); nativeExternalDone(-1, -1, false); }
+            catch (Exception e) { SbServing.done(a); Log.w(TAG, "external player: " + e.getClass().getSimpleName()); nativeExternalDone(-1, -1, false); }
         });
         return true;
     }
@@ -403,6 +438,7 @@ public class MainActivity extends SDLActivity {
     @Override protected void onActivityResult(int req, int res, Intent data) {
         super.onActivityResult(req, res, data);
         if (req != EXTERNAL_PLAY) return;
+        SbServing.done(this);
         long pos = -1, dur = -1; Object end = null;
         try {
             Bundle b = data != null ? data.getExtras() : null;
@@ -424,6 +460,19 @@ public class MainActivity extends SDLActivity {
         return caps != null && caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 && (!wifiOnly || caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI));
     }
+    /* whether the internet comes over the phone's own data now (a VPN over it says so too) */
+    public static boolean uiMobileData() {
+        MainActivity a = self;
+        if (a == null) return false;
+        android.net.ConnectivityManager cm = a.getSystemService(android.net.ConnectivityManager.class);
+        android.net.Network network = cm == null ? null : cm.getActiveNetwork();
+        android.net.NetworkCapabilities caps = network == null ? null : cm.getNetworkCapabilities(network);
+        return caps != null && caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)
+                && !caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI);
+    }
+    public static void uiDownloadWords(byte[] lines) {
+        SbDownloads.words(new String(lines, java.nio.charset.StandardCharsets.UTF_8));
+    }
     public static boolean uiDownloadStatus(int progress, boolean visible) {
         MainActivity a = self;
         return a != null && touch && SbDownloads.update(a, progress, visible);
@@ -434,7 +483,9 @@ public class MainActivity extends SDLActivity {
     @Override protected void onDestroy() {
         SbSession.release();
         SbPlayer.release();
+        boolean left = SbDownloads.left();
         super.onDestroy();
+        if (left) SbDownloads.stopped(this);
         Log.i(TAG, "activity gone: ending the process");
         android.os.Process.killProcess(android.os.Process.myPid());
     }
@@ -461,6 +512,7 @@ public class MainActivity extends SDLActivity {
         }
     }
 
+    boolean hookOurs;   // the headphones' button went down with a film open: its release is the film's too
     /* the remote's keys SDL has no name for, as keys it does (plat_map_key reads them back); every key as a
        keyboard's, so a remote that calls itself a gamepad still sends keys and not joystick buttons */
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
@@ -474,6 +526,14 @@ public class MainActivity extends SDLActivity {
             case KeyEvent.KEYCODE_CHANNEL_DOWN: m = KeyEvent.KEYCODE_PAGE_DOWN; break;
             case KeyEvent.KEYCODE_MEDIA_PLAY: m = KeyEvent.KEYCODE_MEDIA_EJECT; break;   // SDL has no name for Play: Eject (no remote has it) carries it, plat_map_key reads it as K_PLAY, so a Play key never pauses
             case KeyEvent.KEYCODE_MEDIA_PAUSE: m = KeyEvent.KEYCODE_BREAK; break;
+            // skip keys of some remotes, and the button on wired headphones: SDL knows neither, and takes them all the same. That
+            // button pauses the film; with none open it is left to the system, for the app that plays music behind this one
+            case KeyEvent.KEYCODE_MEDIA_SKIP_FORWARD: case KeyEvent.KEYCODE_MEDIA_STEP_FORWARD: m = KeyEvent.KEYCODE_MEDIA_FAST_FORWARD; break;
+            case KeyEvent.KEYCODE_MEDIA_SKIP_BACKWARD: case KeyEvent.KEYCODE_MEDIA_STEP_BACKWARD: m = KeyEvent.KEYCODE_MEDIA_REWIND; break;
+            case KeyEvent.KEYCODE_HEADSETHOOK:
+                if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) hookOurs = SbSession.session != null && SbSession.session.isActive();
+                if (!hookOurs) return false;
+                m = KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE; break;
             case KeyEvent.KEYCODE_BUTTON_A: m = KeyEvent.KEYCODE_DPAD_CENTER; break;
             case KeyEvent.KEYCODE_BUTTON_B: m = KeyEvent.KEYCODE_BACK; break;
             default: break;
@@ -482,7 +542,28 @@ public class MainActivity extends SDLActivity {
         boolean pad = (src & InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD || (src & InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK;
         if (m != k || pad)
             e = new KeyEvent(e.getDownTime(), e.getEventTime(), e.getAction(), m, e.getRepeatCount(), e.getMetaState(), e.getDeviceId(), e.getScanCode(), e.getFlags(), InputDevice.SOURCE_KEYBOARD);
+        if (!touch && !pad && e.getAction() == KeyEvent.ACTION_DOWN && isTextInputEvent(e))
+            typed(e);
         return super.dispatchKeyEvent(e);
+    }
+
+    /* A letter of a real keyboard on a TV. SDL drops text while no field has the system's keyboard, so Search never got
+       it: the native side takes it then (and leaves it to SDL while a field has that keyboard). An accent key waits for
+       its letter. */
+    static native void nativeTyped(String text, boolean letters);
+    private int accent;
+    private void typed(KeyEvent e) {
+        int c = e.getUnicodeChar();
+        if ((c & KeyCharacterMap.COMBINING_ACCENT) != 0) { accent = c & KeyCharacterMap.COMBINING_ACCENT_MASK; return; }
+        if (accent != 0 && c != 0) {
+            int both = KeyCharacterMap.getDeadChar(accent, c);
+            if (both != 0) c = both;
+            accent = 0;
+        }
+        if (c < ' ' || c == 127) return;
+        InputDevice d = e.getDevice(); // (a remote may have digits; one with letters too is a keyboard)
+        boolean letters = d != null && d.getKeyboardType() == InputDevice.KEYBOARD_TYPE_ALPHABETIC;
+        try { nativeTyped(new String(Character.toChars(c)), letters); } catch (UnsatisfiedLinkError x) { /* the native library is not loaded */ }
     }
 
     static String exitReason(int r) {
@@ -498,7 +579,7 @@ public class MainActivity extends SDLActivity {
        a native crash, an ANR, the system ending the app for memory, or a signal) and, from every Java crash, the exception and the
        memory it happened in (written by crashNote below), which tells a Java out-of-memory from a native crash */
     void noteLastExit() {
-        env.remove("SB_ANDROID_LAST_EXIT"); env.remove("SB_ANDROID_LAST_CRASH");
+        env.remove("SB_ANDROID_LAST_EXIT"); env.remove("SB_ANDROID_LAST_CRASH"); env.remove("SB_ANDROID_LAST_TRACE");
         try {
             File f = new File(getFilesDir(), "last-crash.txt");
             if (f.exists()) {
@@ -522,9 +603,27 @@ public class MainActivity extends SDLActivity {
             setenv("SB_ANDROID_LAST_EXIT", ("reason=" + info.getReason() + "(" + exitReason(info.getReason()) + ") status=" + info.getStatus()
                 + " importance=" + info.getImportance() + " rssKb=" + info.getRss() + " at=" + info.getTimestamp()
                 + " desc=" + info.getDescription()).replace('\n', ' '));
+            keepTrace(info);
         } catch (Exception e) {
             Log.d("StremioOrigin", "Previous process exit information unavailable");
         }
+    }
+    /* the system's own record of that end, for src/platform/android/crashrec.c: a native crash with its abort message and the
+       functions it was in (Android 12+), or the threads of an app that did not respond. Kept few and not for long, so it can be missing */
+    private void keepTrace(android.app.ApplicationExitInfo info) {
+        int why = info.getReason();
+        boolean anr = why == android.app.ApplicationExitInfo.REASON_ANR;
+        if (!anr && (why != android.app.ApplicationExitInfo.REASON_CRASH_NATIVE || Build.VERSION.SDK_INT < 31)) return;
+        File f = new File(getFilesDir(), "last-trace.bin");
+        try (InputStream in = info.getTraceInputStream()) {
+            if (in == null) return;
+            try (OutputStream o = new FileOutputStream(f)) {
+                byte[] b = new byte[65536];
+                int n, left = anr ? 1 << 20 : 8 << 20;   // (a cut record still gives its first part)
+                while (left > 0 && (n = in.read(b, 0, Math.min(b.length, left))) > 0) { o.write(b, 0, n); left -= n; }
+            }
+            setenv("SB_ANDROID_LAST_TRACE", (anr ? "anr:" : "native:") + f.getAbsolutePath());
+        } catch (Exception e) { Log.d(TAG, "The system's record of the previous end is unavailable"); }
     }
     /* a Java crash leaves one line behind (the exception type and the memory) for the next start; then the system's own handler
        goes on as before (the app ends). Written by the crashing thread, so it does no more than it must */
@@ -693,6 +792,9 @@ public class MainActivity extends SDLActivity {
             try {
                 Display d = a.getWindowManager().getDefaultDisplay();
                 for (Display.Mode m : d.getSupportedModes()) if (Math.min(m.getPhysicalWidth(), m.getPhysicalHeight()) >= 2160) maxRes = 2160;
+                // a TV whose own menus are drawn at 1080p lists only that mode, and says its panel's size elsewhere: Media3 knows where
+                android.graphics.Point panel = androidx.media3.common.util.Util.getCurrentDisplayModeSize(a, d);
+                if (Math.min(panel.x, panel.y) >= 2160 && maxRes < 2160) { maxRes = 2160; Log.i(TAG, "the screen's modes stop at 1080p, its panel is " + panel.x + "x" + panel.y); }
                 Display.HdrCapabilities hc = d.getHdrCapabilities();
                 if (hc != null) for (int t : hc.getSupportedHdrTypes()) {
                     if (t == Display.HdrCapabilities.HDR_TYPE_HDR10) hdr = 1;

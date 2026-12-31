@@ -20,6 +20,10 @@ static void tick(void) {
 const char *T(const char *en) {
   return en;
 }
+const char *Tn(const char *en, long n) {
+  (void)n;
+  return en;
+}
 const char *T1(const char *en, const char *k, const char *v) {
   (void)k;
   (void)v;
@@ -55,6 +59,9 @@ int sb_stream_is_limit(const Stream *s) {
 }
 const char *subs_lang_name(const char *code) {
   return code;
+}
+const char *i18n_lang_said(const char *name) {
+  return name;
 }
 /* the addons asked for the title, by the index their answers come with, and the viewer's order of the installed ones */
 static unsigned long long asked[4], prioKeys[8];
@@ -361,7 +368,32 @@ static void addon_priority_flow(void) {
   storedRank = storedOrder = NULL;
 }
 
+/* a series' running time as the details tell it (best_series_min's cases are in rank_test.c) */
+int sb_runtime_min(const char *s) {
+  return atoi(s);
+}
+static int told(const char *type, const char *id, const char *runtime, int episodes) {
+  cJSON *m = cJSON_CreateObject(), *v = cJSON_AddArrayToObject(m, "videos");
+  cJSON_AddStringToObject(m, "type", type);
+  cJSON_AddStringToObject(m, "id", id);
+  cJSON_AddStringToObject(m, "runtime", runtime);
+  for (int i = 0; i < episodes; i++) {
+    cJSON *e = cJSON_CreateObject();
+    cJSON_AddNumberToObject(e, "season", 1);
+    cJSON_AddItemToArray(v, e);
+  }
+  int min = best_runtime(m);
+  cJSON_Delete(m);
+  return min;
+}
+static void runtimes(void) {
+  assert(told("series", "tt1", "45 min", 10) == 45 && told("series", "tt1", "1014 min", 18) == 56);
+  assert(told("series", "tt1", "2 min", 12) == 0);
+  assert(told("series", "kitsu:12", "2 min", 12) == 2); /* (a short is told as a short there) */
+  assert(told("movie", "tt2", "3 min", 2) == 3 && told("movie", "tt2", "240 min", 4) == 240);
+}
 int main(void) {
+  runtimes();
   addon_priority_flow();
   next_episode_flow();
   next_source_flow();
@@ -569,6 +601,39 @@ int main(void) {
   on_done(2, (void *)(uintptr_t)1);
   assert(calls == 1 && !F.on && strstr(lastTitle, "seeds"));
   p2pOk = 0;
+  /* the wanted language's sources after a choice in another one */
+  static const struct {
+    const char *want, *a, *b, *rank;
+    int left;
+  } LEFT[] = {
+    { "spa", "Movie 1080p WEB-DL English 4 GB", "Movie 720p WEB-DL Castellano 2 GB", "picture", BEST_LEFT_LOWER },
+    { "spa", "Movie 1080p WEB-DL 4 GB", "Movie 2160p WEB-DL Castellano 9 GB", "picture", BEST_LEFT_UNPLAYED },
+    { "spa", "Movie 1080p WEB-DL 4 GB", "Movie 720p WEB-DL French 2 GB", "picture", BEST_LEFT_NONE },
+    { "spa", "Movie 1080p WEB-DL English 9 GB", "Movie 1080p WEB-DL Castellano 2 GB", "picture", BEST_LEFT_NONE },
+    { "spa", "Movie 1080p WEB-DL 4 GB", "Movie WEB-DL Castellano 2 GB", "picture", BEST_LEFT_NONE },
+    { "spa", "Movie WEB-DL 4 GB", "Movie 720p HDTV Castellano 1 GB", "size", BEST_LEFT_NONE },
+    { "spa", "Movie 1080p WEB-DL 4 GB", "\xe2\x8f\xb3 Movie 1080p WEB-DL Castellano 9 GB", "picture", BEST_LEFT_NONE },
+    { "spa", "Movie 1080p WEB-DL 4 GB", "Movie 1080p TS Castellano 9 GB", "picture", BEST_LEFT_NONE },
+    { "spa", "Movie 1080p WEB-DL Castellano 4 GB", "Movie 720p WEB-DL Castellano 2 GB", "picture", BEST_LEFT_NONE },
+    { "spa", "Movie 1080p WEB-DL English 4 GB", "Movie 720p WEB-DL Castellano 2 GB", "lang", BEST_LEFT_NONE },
+    { "eng", "Movie 1080p WEB-DL 4 GB", "Movie 720p WEB-DL English 2 GB", "picture", BEST_LEFT_NONE },
+    { "", "Movie 1080p WEB-DL 4 GB", "Movie 720p WEB-DL Castellano 2 GB", "picture", BEST_LEFT_NONE },
+  };
+  for (size_t i = 0; i < sizeof LEFT / sizeof *LEFT; i++) {
+    start("100");
+    snprintf(F.vid, sizeof F.vid, "tt%zu", i);
+    want_lang(LEFT[i].want, 0);
+    want_order(LEFT[i].rank, "");
+    offer_as(LEFT[i].a, 0);
+    offer_as(LEFT[i].b, 1);
+    on_done(2, (void *)(uintptr_t)1);
+    char vid[8];
+    snprintf(vid, sizeof vid, "tt%zu", i);
+    if (calls != 1 || best_lang_left(vid) != LEFT[i].left || best_lang_left("tt")) {
+      printf("FAILED left %zu: %d, want %d (%s)\n", i, best_lang_left(vid), LEFT[i].left, lastTitle);
+      return 1;
+    }
+  }
   /* a failed stream stays out when its addon gives the same file a new address on the next request (#494) */
   {
     Stream a = { 0 }, b = { 0 }, c = { 0 }, d = { 0 };
@@ -596,6 +661,20 @@ int main(void) {
     now = failedAt + 1900;
     assert(!was_skipped(&a) && !was_skipped(&b) && first_usable_and_fresh(&b) && was_skipped(&d));
     now = failedAt;
+    /* one that broke while it played: a fresh link to the same file is let through once */
+    Stream f = a, g = a;
+    f.size = g.size = 12000000000;
+    snprintf(f.url, sizeof f.url, "https://aio.test/sealed/FFF/movie.mkv");
+    snprintf(g.url, sizeof g.url, "https://aio.test/sealed/GGG/movie.mkv");
+    best_skip_link(&f);
+    assert(was_skipped(&f) && !was_skipped(&g));
+    best_skip_link(&g);
+    assert(was_skipped(&g));
+    snprintf(g.url, sizeof g.url, "https://aio.test/sealed/HHH/movie.mkv");
+    assert(was_skipped(&g));
+    snprintf(e.url, sizeof e.url, "https://plain.test/z.mkv"); /* no file named: its address, as before */
+    best_skip_link(&e);
+    assert(was_skipped(&e));
   }
   puts("early autoplay flow passed");
 }

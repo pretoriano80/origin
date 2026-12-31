@@ -8,5 +8,5 @@ cc -std=c11 -D_GNU_SOURCE -Wall -Wextra -Wno-unused-parameter -Wno-deprecated-de
   ${EXTRA_CFLAGS:-} "$ROOT/tests/resume/resume_test.c" "$ROOT/src/core/httpd.c" "$ROOT/src/core/cast.c" \
   "$ROOT/src/core/hproxy.c" "$ROOT/src/core/dcache.c" "$ROOT/src/core/hlsrw.c" "$ROOT/src/core/wsframe.c" "$ROOT/src/core/debuglog.c" "$ROOT/third_party/cjson/cJSON.c" \
   "$ROOT/third_party/crypto/sbcrypto.c" "$ROOT/third_party/crypto/sha256.c" "$ROOT/third_party/crypto/aes.c" \
-  -lpthread -lm -o "$ROOT/build/resume_test"
+  -lpthread -lz -lm -o "$ROOT/build/resume_test"
 "$ROOT/build/resume_test"

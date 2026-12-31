@@ -1,0 +1,16 @@
+{
+  "1 rating": "تقييم واحد",
+  "The update folder cannot be used, or another update is under way": "تعذّر استخدام مجلد التحديث، أو أن تحديثًا آخر قيد التنفيذ",
+  "The last download cannot be replaced: its installer may still be running": "تعذّر استبدال التنزيل السابق: قد يكون مثبّته لا يزال قيد التشغيل",
+  "The download could not be saved": "تعذّر حفظ التنزيل",
+  "The installer did not start": "لم يبدأ المثبّت",
+  "Installing: Origin opens again in a moment": "جارٍ التثبيت: سيُعاد فتح Origin بعد لحظات",
+  "{n} likes#two": "إعجابان",
+  "{n} likes#few": "{n} إعجابات",
+  "{n} replies#two": "ردّان",
+  "{n} replies#few": "{n} ردود",
+  "{n} ratings#two": "تقييمان",
+  "{n} ratings#few": "{n} تقييمات",
+  "Check the Simkl app registration and request a new code": "تحقّق من تسجيل تطبيق Simkl واطلب رمزًا جديدًا",
+  "Set up this service in history-apps.json first": "أعِدّ هذه الخدمة في history-apps.json أولًا"
+}

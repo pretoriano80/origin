@@ -4,7 +4,10 @@
 #define SB_TARGET_H
 #define SB_NATIVE_TEXT_FIRST 1
 #define SB_TEXT_SELECTION_ACK 1
+#define SB_MPV 1 /* films play with mpv (core/video.h: video_has_end) */
 #define SB_AUDIO_DELAY 1 /* the player's Audio list moves the sound earlier or later (mpv) */
+#define SB_CUT_OFF 1 /* video_cut_off (core/video.h) */
+#define SB_TEXT_LOOK 1 /* video_text_look (core/video.h): the subtitles mpv draws take the viewer's style */
 #define SB_GAMEPAD 1
 #define SB_NOWPLAYING \
   1 /* the system media controls, as Apple's Now Playing (platform/apple/nowplaying.h, smtc_win.c) */
@@ -52,4 +55,5 @@ const char *win_font_dir(void); /* (plat_win.c: where Windows keeps its fonts) *
 #define SB_FONT_DIR win_font_dir()
 #define SB_FONTS_EXACT 1
 #define SB_FONT_TABLE "fonts_win.h" /* the exact list of system fonts to use, by file name */
+#define SB_HAS_VOICES 1 /* Settings > Audio > Clearer voices: this player folds surround down to stereo itself */
 #endif

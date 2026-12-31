@@ -32,4 +32,6 @@ void vid_picture(const char *url, char *out, size_t cap);
 /* a channel's videos in the order shown: newest first, those with no date after them, in the addon's order. idx: the
    places in `videos` (max of them at most); the count. An entry that only links to a web page is left out */
 int vid_order(const cJSON *videos, int *idx, int max);
+/* a web address of one of YouTube's videos (its page, a short, a youtu.be link): the video's id into out; 0: not one */
+int vid_link(const char *url, char *out, size_t cap);
 #endif

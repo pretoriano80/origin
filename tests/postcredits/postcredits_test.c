@@ -36,6 +36,15 @@ int main(void) {
   CHECK(!pc_chapter_is_scene("chapter 12"), "a numbered chapter");
   CHECK(!pc_chapter_is_scene(""), "no name");
 
+  /* does more of the episode come after the credits */
+  PcScenes stinger = { 1, { { 1400, 1450 } } }, no = { 0 };
+  CHECK(pc_more(&stinger, 1, 1390, 1460, 1300), "a scene ahead");
+  CHECK(pc_more(&stinger, 1, 1390, 1460, 1420), "in the scene");
+  CHECK(!pc_more(&stinger, 1, 1450, 1460, 1452), "past it");
+  CHECK(pc_more(&no, 1, 1290, 1500, 1295), "the credits end long before the file");
+  CHECK(!pc_more(&no, 1, 1490, 1500, 1300), "the credits go on to the end");
+  CHECK(!pc_more(NULL, 0, 0, 1500, 1300), "nothing marked");
+
   /* a scene must fit the file */
   CHECK(pc_fits(7200, 7000, 7100), "late scene");
   CHECK(pc_fits(7200, 7100, 7230), "a little past the end is rounding");
@@ -89,6 +98,24 @@ int main(void) {
   CHECK(pc_target(&b, 6900, 7260) < 0, "after the last");
   /* a seek past the first scene still offers the second */
   CHECK(pc_target(&b, 6900, 7150) == 7200, "seeked past the first");
+
+  /* the card with the next episode: a file of 1500 s, the last 15 of them late */
+#define CARD(sc, marked, ce, t) pc_card(sc, marked, ce, 1500, t, (marked) ? (t) >= 1200 : (t) >= 1485, (t) >= 1485)
+  CHECK(CARD(&none, 0, 0, 1400) == 0 && CARD(&none, 0, 0, 1485) == 2, "nothing marked: the last seconds");
+  CHECK(CARD(&none, 1, 1500, 1200) == 2, "credits to the end: it counts from their start");
+  CHECK(CARD(&none, 1, 1440, 1200) == 2, "a preview of a minute after them: the same");
+  CHECK(CARD(&none, 1, 1290, 1199) == 0, "before the credits");
+  CHECK(CARD(&none, 1, 1290, 1200) == 1, "more of the episode after the credits: no countdown");
+  CHECK(CARD(&none, 1, 1290, 1290) == 0, "... past them the card is away");
+  CHECK(CARD(&none, 1, 1290, 1485) == 2, "... and counts at the end of the file");
+  static const double last[][2] = { { 1300, 1500 } }, mid[][2] = { { 1300, 1350 } };
+  PcScenes l = scenes(1, last), m = scenes(1, mid);
+  CHECK(CARD(&l, 1, 1500, 1200) == 1, "a scene ahead: no countdown");
+  CHECK(CARD(&l, 1, 1290, 1297) == 0 && CARD(&l, 1, 1290, 1400) == 0, "in the scene the card is away");
+  CHECK(CARD(&l, 1, 1290, 1490) == 0, "... to its last second");
+  CHECK(CARD(&m, 1, 1500, 1250) == 1 && CARD(&m, 1, 1500, 1320) == 0, "a scene inside the credits");
+  CHECK(CARD(&m, 1, 1500, 1350) == 2, "... after the last one it counts");
+  CHECK(CARD(&m, 0, 0, 1250) == 0, "a scene with no credits marked: as with nothing marked");
 
   if (fails)
     printf("%d FAILED\n", fails);

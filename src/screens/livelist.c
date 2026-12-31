@@ -54,7 +54,7 @@
 
 /* ---- what is on ---- */
 #define NSHOW 24
-#define NCACHE 64
+#define NCACHE 96
 typedef struct {
   char id[64];
   unsigned stamp, use;
@@ -100,6 +100,7 @@ static const Shows *shows_of(const Item *it, time_t now) {
     e = old;
     snprintf(e->id, sizeof e->id, "%s", it->id);
     e->stamp = ~st;
+    e->n = 0;
   }
   e->use = ++useClock;
   if (fillFrame != gfx_frame()) {
@@ -109,7 +110,16 @@ static const Shows *shows_of(const Item *it, time_t now) {
   if (e->stamp != st && (fresh || fills < 4)) { /* (a minute gone by: the page's cards in turn, not all in one frame) */
     fills++;
     e->stamp = st;
-    e->n = live_fill_shows(it, now, e->s, NSHOW);
+    if (iptv_is_id(it->id) || sb_meta_cached(it->type, it->id))
+      e->n = live_fill_shows(it, now, e->s, NSHOW);
+    else { /* (the details of few titles stay in memory: what they said of this channel is still true, less what ended)
+            */
+      int n = 0;
+      for (int i = 0; i < e->n; i++)
+        if (e->s[i].stop > now)
+          e->s[n++] = e->s[i];
+      e->n = n;
+    }
   }
   return e;
 }
@@ -145,6 +155,7 @@ static struct {
   char chipName[96];
   double chipAt;
   Tween chX, top, rowsA, guideK, gTop;
+  int chOwn; /* the wheel moved the chips: they stay there until the focus goes to another chip (this one + 1) */
   int fresh; /* the rows start in place, without gliding there */
   FPill pill;
   int pillOn;
@@ -517,6 +528,14 @@ int livelist_key(int k) {
                               : key_guide(k, &r, row, col, time(NULL));
 }
 
+/* the chip the row of them is centred on, the room it has and how long it is */
+static int chip_at(void) {
+  return L.pane == ON_CHIPS && L.hl < nchip ? L.hl : L.chip;
+}
+static float chips_view(void) {
+  return SB_W - 2 * X0 - chipW[nchip] - GAP;
+}
+static float chipsW;
 /* ---- the pointer ---- */
 static void chip_click(int i, int unused) {
   (void)unused;
@@ -550,6 +569,87 @@ static void show_focus(int col, int show) {
       L.at = e->s[show].start > now ? e->s[show].start : now;
   }
 }
+#if SB_WINDOWED
+static void channel_focus(int col, int unused) { /* the guide: a channel's name, or its line without a programme */
+  (void)unused;
+  int row, c;
+  board_live_focus(&row, &c);
+  topnav_leave();
+  board_live_go(row, col);
+  LiveRow r;
+  if (board_live_row(row, &r) && col < r.n) {
+    time_t now = time(NULL);
+    const Shows *e = shows_of(&r.items[col], now);
+    show_set(e, show_at(e, now));
+    L.at = now;
+  }
+}
+#endif
+#if SB_PRECISE_POINTER_NAV
+#define WHEEL_CHIPS NCAT /* (after the lines of channels) */
+#define WHEEL_GUIDE (NCAT + 1)
+int livelist_wheel_row(float y) {
+  if (L.guideK.to > 0)
+    return WHEEL_GUIDE;
+  if (y >= chipsY && y < chipsY + CHIP_H)
+    return WHEEL_CHIPS;
+  for (int si = 0; !L.chip && si < nsec; si++) {
+    float t = rowsY + secs[si].y - L.top.v;
+    if (y >= rowsY && y >= t && y < t + headH + cardH)
+      return si;
+  }
+  return -1;
+}
+static int rows_fit(void);
+/* the guide: half an hour on or back, from now to the end of what its lines in view have */
+static void guide_wheel(int dir) {
+  LiveRow r;
+  int row, col;
+  if (L.pane != ON_GUIDE || !focus_row(&r, &row, &col) || col >= r.n)
+    return;
+  time_t now = time(NULL), to = L.hours + dir * G_STEP, end = 0;
+  for (int i = (int)L.gTop.to; i < r.n && i < (int)L.gTop.to + rows_fit(); i++) {
+    const Shows *e = shows_of(&r.items[i], now);
+    if (e->n && e->s[e->n - 1].stop > end)
+      end = e->s[e->n - 1].stop;
+  }
+  if (to < guide_base(now) || (dir > 0 && end <= L.hours + G_SPAN))
+    return;
+  L.hours = to;
+  /* the focus stays on its show while that is in view */
+  const Shows *e = shows_of(&r.items[col], now);
+  const LiveShow *s = L.show < e->n ? &e->s[L.show] : NULL;
+  if (s && s->stop > to && s->start < to + G_SPAN)
+    return;
+  L.at = dir < 0 ? to + G_SPAN - G_STEP : to > now ? to : now;
+  show_set(e, show_at(e, L.at));
+}
+void livelist_wheel_step(int si, int dir) {
+  if (si == WHEEL_GUIDE) {
+    guide_wheel(dir);
+    return;
+  }
+  if (si == WHEEL_CHIPS) {
+    float x = L.chX.to + (float)dir * 200, max = chipsW - chips_view();
+    L.chOwn = chip_at() + 1;
+    glide(&L.chX, x > max ? max < 0 ? 0 : max : x < 0 ? 0 : x, app_motion_reduced());
+    return;
+  }
+  if (si >= nsec || L.chip)
+    return;
+  const Sec *c = &secs[si];
+  int *f = &L.first[c->row], last = c->n > cols ? c->n - cols : 0, row, col;
+  *f = *f + dir < 0 ? 0 : *f + dir > last ? last : *f + dir;
+  topnav_leave();
+  board_live_focus(&row, &col);
+  if (row != c->row)
+    return;
+  /* the line with the focus: the focus stays in view, where rows_tick() leaves the line as it is */
+  int lo = *f ? *f + 1 : 0, hi = *f == last ? c->n - 1 : *f + cols - 2;
+  if (col < lo || col > hi)
+    board_live_go(row, col < lo ? lo : hi);
+}
+#endif
 static void open_click(int a, int b) {
   (void)a;
   (void)b;
@@ -1032,6 +1132,11 @@ static void guide_draw(int row, int col, const LiveRow *r, float a, time_t now) 
     text_draw(it->name, X0 + 146, y + (h - text_line_height(25)) / 2, 25, 600, WHITE_A(i == col ? 250 : 200), 0,
               G_CH_W - 16 - 160, ALIGN_LEFT);
     const Shows *e = shows_of(it, now);
+#if SB_WINDOWED
+    hit_add(X0, y, G_CH_W - 16, h, channel_focus, NULL, i, 0);
+    if (!e->n)
+      hit_add(gx, y, gw, h, channel_focus, NULL, i, 0);
+#endif
     if (!e->n)
       text_draw(T("No guide for this channel"), gx + 16, y + (h - text_line_height(22)) / 2, 22, 500, WHITE_A(90), 0,
                 gw - 32, ALIGN_LEFT);
@@ -1178,15 +1283,19 @@ void livelist_tick(float dt) {
     rows_tick(row, col);
   if (n && col < n)
     hero_tick(&r.items[col], dt);
-  float x = 0, vw = SB_W - 2 * X0 - chipW[nchip] - GAP, tot = -CHIP_GAP;
-  int at = L.pane == ON_CHIPS && L.hl < nchip ? L.hl : L.chip;
+  float x = 0, vw = chips_view(), tot = -CHIP_GAP;
+  int at = chip_at();
   for (int i = 0; i < nchip; i++) {
     if (i < at)
       x += chipW[i] + CHIP_GAP;
     tot += chipW[i] + CHIP_GAP;
   }
   x += chipW[at] / 2 - vw / 2;
-  glide(&L.chX, tot <= vw || x < 0 ? 0 : x > tot - vw ? tot - vw : x, app_motion_reduced());
+  chipsW = tot;
+  if (L.chOwn != at + 1)
+    L.chOwn = 0;
+  if (!L.chOwn)
+    glide(&L.chX, tot <= vw || x < 0 ? 0 : x > tot - vw ? tot - vw : x, app_motion_reduced());
   int fresh = row != L.row;
   L.row = row;
   glide(&L.gTop, scroll_for(fresh ? 0 : L.gTop.to, col, n, rows_fit()), fresh);

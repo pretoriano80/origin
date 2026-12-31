@@ -276,7 +276,7 @@ static int clip_score(const Stream *s) {
     return -1; /* HDR / Dolby Vision: the TV changes mode */
   const char *r = best_res_of(lb);
   int sc;
-  if (!strcmp(r, "4K") || !strcmp(r, "1440p"))
+  if (!strcmp(r, "8K") || !strcmp(r, "4K") || !strcmp(r, "1440p"))
     return -1;
   sc = !strcmp(r, "720p") ? 100 : !strcmp(r, "1080p") ? 80 : !strcmp(r, "SD") ? 55 : 50;
   if (strstr(lb, "\xe2\x8f\xb3") || strstr(lb, "\xe2\x9d\x8c") || strstr(lb, "ncached") || strstr(lb, "ownload"))

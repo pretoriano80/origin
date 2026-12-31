@@ -279,7 +279,10 @@ static int new_app_has(const char *ver) {
   cJSON_Delete(j);
   return has;
 }
+static int askedMeanwhile; /* the viewer asked while the check of the start was out: its answer is for them too */
 static void done(const Rel *best, int manual) {
+  manual |= askedMeanwhile;
+  askedMeanwhile = 0;
   char at[32];
   snprintf(at, sizeof at, "%.0f", now_ms());
   store_set("updAt", at);
@@ -303,6 +306,13 @@ static void done(const Rel *best, int manual) {
       else
         pill_show();
     } /* (never over a film: after it) */
+  } else if (!best && !reached && U.has) { /* no answer: the version found before is still there to install */
+    U.state = UPD_AVAIL;
+    fprintf(stderr, "[update] could not check; %s is still on offer\n", U.avail.ver);
+    if (manual)
+      toast(T("Could not check for updates"), 2000, NULL);
+    if (U.started)
+      nextAt = app_now() + 600;
   } else {
     int none = best || reached;
     U.has = 0;
@@ -432,6 +442,8 @@ static void on_releases(int st, const unsigned char *body, size_t len, void *ud)
 }
 void update_check(int manual) {
   read_current();
+  if (U.state == UPD_CHECKING && manual)
+    askedMeanwhile = 1;
   if (U.state == UPD_CHECKING || U.state == UPD_INSTALLING)
     return;
   const char *gh = getenv("SB_UPD_GH"); /* development: another release list (a local server) */
@@ -852,6 +864,9 @@ void update_tick(float dt) {
   }
 #if SB_PLAT_INSTALLER
   if (U.state == UPD_INSTALLING && !U.room) {
+    static int held;
+    if (held != !!player_open())
+      plat_install_hold(held = !held); /* (the app closes for an update: never under a film) */
     char m[240], tm[300];
     int st = plat_install_poll(m, sizeof m);
     poll_text(m, tm, sizeof tm);

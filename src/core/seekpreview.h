@@ -14,20 +14,23 @@ typedef int (*SpFrame)(SpFile *f, double seconds, unsigned char *rgb);
 typedef void (*SpClose)(SpFile *f);
 typedef const char *(*SpWhy)(void);
 
-/* What reading a film's head and index, and then each picture, may spend. The reasons are named in the log. */
-#define SP_OPEN_MS 8000
-#define SP_OPEN_READS 24
-#define SP_OPEN_BYTES (8 << 20)
+/* What reading a film's head and index, and then each picture, may spend. The reasons are named in the log. The index
+   of an MP4 film of two hours is 4 to 8 MB, and it is read beside the film: no seek waits for all of it. */
+#define SP_OPEN_MS 25000
+#define SP_OPEN_READS 64
+#define SP_OPEN_BYTES (16 << 20)
+/* An index not read this many times in one film is not tried again */
+#define SP_OPEN_TRIES 2
 #define SP_BUDGET_MS 2500
 #define SP_BUDGET_READS 16
 #define SP_BUDGET_BYTES (6 << 20)
-/* The free memory (MB) a picture must leave, and what reading the index wants to find */
+/* The free memory (MB) a picture and the reading of the index must leave, and what the latter wants to find */
 #define SP_LEAVE_MB 50
 #define SP_OPEN_MB 60
 /* A queued seek waits for its picture at most this long (s) past its moment, and leaves it on screen this long (ms) */
 #define SP_WAIT_S 2.5
 #define SP_SHOW_MS 700
-enum { SP_LIM_NONE, SP_LIM_TIME, SP_LIM_READS, SP_LIM_BYTES };
+enum { SP_LIM_NONE, SP_LIM_TIME, SP_LIM_READS, SP_LIM_BYTES, SP_LIM_MEMORY };
 /* The limit the read about to be made (the calls-th of this attempt, after `bytes` bytes) would break, in the order
    the reader checks them; SP_LIM_NONE when it may go ahead */
 static inline int sp_limit(int opening, unsigned elapsedMs, int calls, int bytes) {
@@ -36,11 +39,16 @@ static inline int sp_limit(int opening, unsigned elapsedMs, int calls, int bytes
          : bytes >= (opening ? SP_OPEN_BYTES : SP_BUDGET_BYTES) ? SP_LIM_BYTES
                                                                 : SP_LIM_NONE;
 }
+/* Whether an index that was not read would end the same way each time: nothing stopped the reading, or its size did */
+static inline int sp_index_never(int limit, int fail) {
+  return limit == SP_LIM_READS || limit == SP_LIM_BYTES || (!limit && !fail);
+}
 static inline const char *sp_limit_name(int limit) {
-  return limit == SP_LIM_TIME    ? "time budget used up"
-         : limit == SP_LIM_READS ? "read count used up"
-         : limit == SP_LIM_BYTES ? "byte budget used up"
-                                 : "no limit";
+  return limit == SP_LIM_TIME     ? "time budget used up"
+         : limit == SP_LIM_READS  ? "read count used up"
+         : limit == SP_LIM_BYTES  ? "byte budget used up"
+         : limit == SP_LIM_MEMORY ? "free memory used up"
+                                  : "no limit";
 }
 /* Free memory in MB as the platform reports it (-1: unknown, which is let through) against what is needed */
 static inline int sp_memory_ok(int freeMb, int needMb) {

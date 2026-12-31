@@ -20,8 +20,9 @@ typedef struct {
   int refreshing;
   int state; /* IPTV_OK, or why the last fetch failed */
   int truncated; /* more channels than are kept */
+  int skipped; /* channels left out: their address is not http or https (udp, rtp, rtsp...) */
 } IptvInfo;
-enum { IPTV_OK = 0, IPTV_NEW, IPTV_NO_ANSWER, IPTV_NOT_A_LIST };
+enum { IPTV_OK = 0, IPTV_NEW, IPTV_NO_ANSWER, IPTV_NOT_A_LIST, IPTV_NO_ADDRESS };
 
 int iptv_count(void);
 int iptv_info(int i, IptvInfo *out); /* 1 when there is a playlist i */

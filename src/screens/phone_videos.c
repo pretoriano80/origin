@@ -19,6 +19,7 @@ typedef struct {
   Scroller page, cats, opts;
   unsigned gen;
   int pullArmed, last;
+  GridPlace place;
   double refreshAt;
 } Pg;
 static Pg V, H; /* the tab, a channel's page */
@@ -165,6 +166,11 @@ static float grid(Pg *p, float y, float top, float bottom) {
   if (cols < (l->channels ? 3 : 1))
     cols = l->channels ? 3 : 1;
   float w = (W - (cols - 1) * gap) / cols, h = l->channels ? w : w * 9 / 16, row = h + (l->channels ? 42 : 80);
+  if (p == &V) { /* (a channel's page has its head above the cards) */
+    float was = p->page.off;
+    grid_place(&p->page, &p->place, SB_W, cols, row);
+    y += was - p->page.off;
+  }
   p->last = 0;
   if (l->loading) {
     phone_pending();

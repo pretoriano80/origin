@@ -83,6 +83,7 @@ static int scope_write_to(cJSON *o, const char *path) { /* takes o; 1 when the f
   return 0;
 }
 void storescope_held_retry(void) {
+  int made = 0;
   for (int i = 0; i < HELD_MAX; i++) {
     char path[1300];
     pthread_mutex_lock(&heldMu);
@@ -90,9 +91,64 @@ void storescope_held_retry(void) {
     held[i].o = NULL;
     snprintf(path, sizeof path, "%s", held[i].path);
     pthread_mutex_unlock(&heldMu);
-    if (o && scope_write_to(o, path))
+    if (o && !made++) { /* (the folder itself may be what could not be made) */
+      char d[1100];
+      snprintf(d, sizeof d, "%s/acct", store_data_dir());
+      mkdir(d, 0755);
+    }
+    if (o && scope_write_to(o, path)) {
       fprintf(stderr, "[store] %s written at last\n", path);
+      store_root_touched(); /* (state.json is written again without it) */
+    }
   }
+}
+/* the file's name of one that is kept, when it is in this data folder; NULL: not */
+static const char *held_name(const char *path) {
+  char d[1300];
+  int n = snprintf(d, sizeof d, "%s/acct/", store_data_dir());
+  return n > 0 && !strncmp(path, d, (size_t)n) ? path + n : NULL;
+}
+cJSON *storescope_held_refs(int *ok) {
+  cJSON *all = NULL;
+  *ok = 1;
+  pthread_mutex_lock(&heldMu);
+  for (int i = 0; i < HELD_MAX && *ok; i++) {
+    const char *name = held[i].o ? held_name(held[i].path) : NULL;
+    if (!name)
+      continue;
+    if (!all)
+      all = cJSON_CreateObject();
+    *ok = all && cJSON_AddItemReferenceToObject(all, name, held[i].o);
+  }
+  pthread_mutex_unlock(&heldMu);
+  if (!*ok) {
+    cJSON_Delete(all);
+    all = NULL;
+  }
+  return all;
+}
+void storescope_held_from(cJSON *o) {
+  while (o && o->child) {
+    cJSON *it = cJSON_DetachItemViaPointer(o, o->child);
+    const char *n = it->string ? it->string : "";
+    size_t l = strlen(n);
+    char path[1300];
+    int k = snprintf(path, sizeof path, "%s/acct/%s", store_data_dir(), n);
+    if (!cJSON_IsObject(it) || l < 6 || strcmp(n + l - 5, ".json") || strpbrk(n, "/\\") || k >= (int)sizeof path ||
+        !held_put(it, path))
+      cJSON_Delete(it);
+  }
+  cJSON_Delete(o);
+}
+/* a key removed for good goes from what is kept too */
+static void held_scrub(const char *key, const cJSON *same) {
+  pthread_mutex_lock(&heldMu);
+  for (int i = 0; i < HELD_MAX; i++) {
+    const cJSON *v = held[i].o ? cJSON_GetObjectItemCaseSensitive(held[i].o, key) : NULL;
+    if (v && same && cJSON_Compare(v, same, 1))
+      cJSON_Delete(cJSON_DetachItemFromObjectCaseSensitive(held[i].o, key));
+  }
+  pthread_mutex_unlock(&heldMu);
 }
 static void scope_write(ScopeJob *j) {
   scope_write_to(j->o, j->path);
@@ -345,6 +401,7 @@ int store_disconnect_scoped_key(const char *key) {
   scope_wait();
   cJSON *same = store_node(key) ? cJSON_Duplicate(store_node(key), 1) : NULL;
   store_remove(key);
+  held_scrub(key, same);
   int ok = 1;
   char d[1100];
   snprintf(d, sizeof d, "%s/acct", store_data_dir());
@@ -377,15 +434,25 @@ int store_disconnect_scoped_key(const char *key) {
 static const char *const SEEN_KEYS[] = { "adOn_*",     "hrow_*",      "heroSource",   "liveAddon", "showsTab",
                                          "moviesTab",  "animeTab",    "catalogueTab", "liveTab",   "homeCollections",
                                          "homeMyList", "recsNoAnime", "recsOn",       "seOn_*",    "sugLang",
-                                         "addonMeta",  "videosTab",    "cwUpcoming",
+                                         "addonMeta",  "videosTab",   "cwUpcoming",   "services",  "recsPauses",
                                          "cwNext",     "homeNext" };
+/* These came to the list later: a file without them leaves the ones in use too. (But a paused history is the choice of
+   who paused it: a profile opened for the first time learns from what is watched there, see store_scope_swap) */
+static const char *const SEEN_LATER[] = { "recsPaused", "recsHideCinema" };
+#define NLATER ((int)(sizeof SEEN_LATER / sizeof *SEEN_LATER))
+static int seen_later(const char *k) {
+  for (int i = 0; k && i < NLATER; i++)
+    if (!strcmp(k, SEEN_LATER[i]))
+      return 1;
+  return 0;
+}
 static int seen_key(const char *k) {
   for (unsigned i = 0; k && i < sizeof SEEN_KEYS / sizeof *SEEN_KEYS; i++) {
     size_t l = strlen(SEEN_KEYS[i]) - 1;
     if (SEEN_KEYS[i][l] == '*' ? !strncmp(k, SEEN_KEYS[i], l) : !strcmp(k, SEEN_KEYS[i]))
       return 1;
   }
-  return 0;
+  return seen_later(k);
 }
 static cJSON *seen_copy(void) { /* NULL: no memory (the file is then as one from before) */
   cJSON *o = cJSON_CreateObject(), *it;
@@ -399,13 +466,16 @@ static cJSON *seen_copy(void) { /* NULL: no memory (the file is then as one from
       return NULL;
     }
   }
+  for (int i = 0; o && i < NLATER; i++)
+    if (!cJSON_GetObjectItemCaseSensitive(o, SEEN_LATER[i]))
+      cJSON_AddStringToObject(o, SEEN_LATER[i], "false"); /* (said, so that "off" is not taken for an older file) */
   return o;
 }
 static void seen_put(cJSON *o) { /* o's in the place of the ones in use; takes o */
   cJSON *root = store_root_live(), *it = root->child;
   while (it) {
     cJSON *next = it->next;
-    if (seen_key(it->string))
+    if (seen_key(it->string) && (!seen_later(it->string) || cJSON_GetObjectItemCaseSensitive(o, it->string)))
       cJSON_Delete(cJSON_DetachItemViaPointer(root, it));
     it = next;
   }
@@ -417,6 +487,15 @@ static void seen_put(cJSON *o) { /* o's in the place of the ones in use; takes o
       cJSON_Delete(it);
   }
   cJSON_Delete(o);
+}
+static const char *was_key(const char *k, char o[64]) {
+  snprintf(o, 64, "%sWas", k);
+  return o;
+}
+void store_scope_note(const char *k) {
+  char wk[64];
+  if (seen_later(k) && !store_get(was_key(k, wk), NULL))
+    store_set(wk, store_get(k, "false"));
 }
 void store_scope_swap(const char *from, const char *to, const char *const *keys, int n) {
   if (scopeObserver)
@@ -484,10 +563,27 @@ void store_scope_swap(const char *from, const char *to, const char *const *keys,
         cJSON_AddItemToObject(store_root_live(), keys[i], v);
     }
   seen = in ? cJSON_DetachItemFromObjectCaseSensitive(in, SEEN) : NULL;
+  int said = 0; /* which of SEEN_LATER the file has */
+  for (int i = 0; i < NLATER; i++)
+    said |= (cJSON_GetObjectItemCaseSensitive(seen, SEEN_LATER[i]) != NULL) << i;
   if (cJSON_IsObject(seen))
     seen_put(seen);
   else
     cJSON_Delete(seen);
+  /* from one profile to another whose file says nothing of these: one kept from when they were the device's has them as
+     they were then (store_scope_note), not as another profile set them since; and a new profile's history is not paused
+   */
+  if (from && !strncmp(from, to, 3) && (!strncmp(to, "nv-", 3) || !strncmp(to, "sp-", 3)))
+    for (int i = 0; i < NLATER; i++) {
+      char wk[64];
+      cJSON *root = store_root_live(), *was = cJSON_GetObjectItemCaseSensitive(root, was_key(SEEN_LATER[i], wk));
+      int fresh = !in && !present && !strcmp(SEEN_LATER[i], "recsPaused");
+      if (said >> i & 1 || (!fresh && !was))
+        continue;
+      cJSON_DeleteItemFromObjectCaseSensitive(root, SEEN_LATER[i]);
+      if (!fresh)
+        cJSON_AddItemToObject(root, SEEN_LATER[i], cJSON_Duplicate(was, 1));
+    }
   if (in)
     live_marker(to, 1);
   cJSON_Delete(in);
@@ -498,13 +594,17 @@ void store_scope_forget(const char *prefix) {
   char d[1100], held_prefix[1300];
   snprintf(d, sizeof d, "%s/acct", store_data_dir());
   int hl = snprintf(held_prefix, sizeof held_prefix, "%s/%s", d, prefix);
+  int gone = 0;
   pthread_mutex_lock(&heldMu);
   for (int i = 0; i < HELD_MAX; i++)
     if (held[i].o && hl > 0 && !strncmp(held[i].path, held_prefix, (size_t)hl)) {
       cJSON_Delete(held[i].o);
       held[i].o = NULL;
+      gone = 1;
     }
   pthread_mutex_unlock(&heldMu);
+  if (gone)
+    store_root_touched(); /* (state.json may hold it) */
   DIR *h = opendir(d);
   if (!h)
     return;

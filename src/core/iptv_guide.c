@@ -1,4 +1,5 @@
 #include "core/iptv_guide.h"
+#include "core/clockfmt.h"
 #include "core/iptv.h"
 #include <ctype.h>
 #include <stdint.h>
@@ -322,7 +323,9 @@ static int format_shows(const IptvGuide *g, const char *id, time_t now, char *ou
     if (!t)
       continue;
     size_t off = strlen(out);
-    int n = snprintf(out + off, cap - off, "%s%02d:%02d %s", count ? " · " : "", t->tm_hour, t->tm_min, s->title);
+    char at[16];
+    clock_hm(at, sizeof at, t->tm_hour, t->tm_min);
+    int n = snprintf(out + off, cap - off, "%s%s %s", count ? " · " : "", at, s->title);
     count++;
     if (n < 0 || (size_t)n >= cap - off)
       break;

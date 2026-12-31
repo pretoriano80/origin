@@ -48,6 +48,13 @@ double app_now(void) {
 int plat_mem_total_mb(void) {
   return 0;
 }
+void net_cancel_queued(unsigned id) {
+  (void)id;
+}
+static int linkDown;
+int net_link_down(void) {
+  return linkDown;
+}
 unsigned store_serial(void) {
   return 1;
 }
@@ -193,10 +200,163 @@ static void results(void) {
   keep_fitting();
   shown("");
 }
+static void ask(const char *q, int ncat) { /* a search with nothing answered yet */
+  drop_asked();
+  snprintf(S.q, sizeof S.q, "%s", q);
+  snprintf(S.askedQ, sizeof S.askedQ, "%s", q);
+  S.topDone = S.catGone = 1;
+  S.ncat = ncat;
+  memset(S.catCine, 0, sizeof S.catCine);
+  memset(S.catDone, 0, sizeof S.catDone);
+  memset(S.catFail, 0, sizeof S.catFail);
+}
+static void late_answers(void) {
+  itemlist_clear(&S.items);
+  S.zone = 0;
+  ask("star", 3);
+  put(&S.cat[0], "a1", "Star 1");
+  put(&S.cat[0], "a2", "Star 2");
+  put(&S.cat[0], "a3", "Star 3");
+  merge();
+  shown("Star 1|Star 2|Star 3|");
+  /* the focus is on the keys: a late addon takes its turns among the others */
+  put(&S.cat[1], "b1", "Stark 1");
+  put(&S.cat[1], "b2", "Stark 2");
+  merge();
+  shown("Star 1|Stark 1|Star 2|Stark 2|Star 3|");
+  /* it is among the results: nothing on show moves or changes, a title already there is not shown twice, and what is
+     new comes after */
+  S.zone = 2;
+  S.ri = 3;
+  put(&S.cat[2], "c1", "Starman");
+  put(&S.cat[2], "b2", "Stark 2 by another name");
+  put(&S.cat[2], "c3", "STAR 3");
+  put(&S.cat[2], "c4", "Starship");
+  merge();
+  shown("Star 1|Stark 1|Star 2|Stark 2|Star 3|Starman|Starship|");
+  assert(S.ri == 3);
+  /* the next search: titles of the last one that still fit stay until the first answer, then go, unless the viewer
+     has moved to one of them since */
+  ask("star", 1);
+  put(&S.cat[0], "d1", "Star Trek");
+  merge();
+  shown("Star Trek|");
+  ask("star", 1);
+  S.pickTok = S.tok;
+  put(&S.cat[0], "e1", "Star Wars");
+  merge();
+  shown("Star Trek|Star Wars|");
+  /* a phone has no focus: its results stay while they are scrolled */
+  S.zone = 0;
+  S.hold = 1;
+  ask("star", 1);
+  put(&S.cat[0], "f1", "Star Dust");
+  merge();
+  shown("Star Trek|Star Wars|Star Dust|");
+  S.hold = 0;
+  merge();
+  shown("Star Dust|");
+}
+static void all_shown(void) { /* what the addons found is all there, whoever they are */
+  itemlist_clear(&S.items);
+  ask("n", NCAT);
+  for (int c = 0; c < NCAT; c++) {
+    S.cat[c].items = calloc(20, sizeof(Item));
+    for (int i = 0; i < 20; i++) {
+      Item *it = &S.cat[c].items[S.cat[c].n++];
+      snprintf(it->id, sizeof it->id, "n%d.%d", c, i);
+      snprintf(it->name, sizeof it->name, "n %d %d", c, i);
+      snprintf(it->poster, sizeof it->poster, "https://p.test/%d.%d", c, i);
+    }
+  }
+  merge();
+  assert(S.items.n == NCAT * 20 && S.npu == S.items.n);
+  assert(!strcmp(S.items.items[NCAT].id, "n0.1") && !strcmp(S.pu[S.items.n - 1], "https://p.test/31.19"));
+}
+static void says(const char *want) {
+  merge();
+  const char *got = S.fail ? search_failed_words() : "";
+  if (strcmp(got, want))
+    fprintf(stderr, "said \"%s\", want \"%s\"\n", got, want);
+  assert(!strcmp(got, want) && search_failed() == (want[0] != 0));
+}
+static void failures(void) {
+  itemlist_clear(&S.items);
+  store_set("seOn_#imdb", "true");
+  assert(sb_search_imdb());
+  S.topFail = 0;
+  ask("zz", 2);
+  S.catDone[0] = 1;
+  S.catFail[0] = 1;
+  says(""); /* (one is still out) */
+  S.catDone[1] = 1;
+  says("Some of your addons did not answer");
+  S.catFail[1] = 1;
+  says("Your addons did not answer");
+  S.topFail = 1;
+  says("Search is unavailable right now. Try again in a moment");
+  linkDown = 1;
+  says("No internet connection");
+  linkDown = 0;
+  S.catFail[0] = S.catFail[1] = 0;
+  S.topFail = 0;
+  says(""); /* (all answered: there is no such title) */
+  linkDown = 1;
+  says(""); /* (they did answer) */
+  S.catFail[0] = 1;
+  says("Some of your addons did not answer"); /* (its server is gone, not the network) */
+  S.catFail[1] = 1;
+  says("Your addons did not answer"); /* (IMDb did) */
+  S.catFail[1] = 0;
+  linkDown = 0;
+  put(&S.cat[1], "z1", "ZZ Top");
+  says("");
+}
+/* the drawn keyboard: every key has its place and its letter, in the Latin letters and in an alphabet of its own */
+static int alphabet;
+const char *osk_alphabet(int r, int up) {
+  static const char *const LO[] = { "йцукенгшщз", "хъфывапрол", "джэячсмить", "бюё.,-_@" }, *const UP[] = {
+    "ЙЦУКЕНГШЩЗ", "ХЪФЫВАПРОЛ", "ДЖЭЯЧСМИТЬ", "БЮЁ.,-_@"
+  };
+  return !alphabet ? NULL : up ? UP[r] : LO[r];
+}
+static void keyboard(void) {
+  char t[8];
+  for (int i = 0; i < 3; i++) {
+    alphabet = i > 0;
+    latinKeys = i > 1;
+    assert(keys_of() == (i == 1 ? 38 : SEARCH_NK) && row_len(SEARCH_KROWS) == (i ? 4 : 3));
+    for (int k = 0; k < keys_of() + row_len(SEARCH_KROWS); k++) {
+      int r, c;
+      float x, y, w;
+      key_rc(k, &r, &c);
+      assert(r <= SEARCH_KROWS && c < row_len(r) && key_at(r, c) == k);
+      key_pos(k, &x, &y, &w);
+      assert(x >= 0 && x + w <= 552 && y == r * SEARCH_KROWH);
+      if (k < keys_of()) {
+        key_text(k, 0, t, sizeof t);
+        assert(t[0]);
+      }
+    }
+    assert(key_at(3, 30) == keys_of() - 1); /* (a key that the other letters do not have) */
+  }
+  key_text(10, 1, t, sizeof t);
+  assert(!strcmp(t, "Q"));
+  latinKeys = 0;
+  key_text(10, 1, t, sizeof t);
+  assert(!strcmp(t, "Х"));
+  key_text(37, 0, t, sizeof t);
+  assert(!strcmp(t, "@"));
+  alphabet = 0;
+}
 int main(void) {
+  keyboard();
   sources();
   language();
   results();
+  late_answers();
+  all_shown();
+  failures();
   puts("search sources, suggestion language and results passed");
   return 0;
 }

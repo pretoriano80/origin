@@ -10,6 +10,8 @@
 #include "platform/mem.h"
 #include "core/keys.h"
 #include "core/applog.h"
+#include "core/videos.h"
+#include "platform/tvos/remote.h"
 #include <CoreFoundation/CoreFoundation.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -220,8 +222,8 @@ void plat_safe_area(int *top, int *bottom, int *left, int *right) {
   *top = *bottom = *left = *right = 0;
 }
 int plat_open_url(const char *url) {
-  (void)url;
-  return 0; /* (tvOS has no browser) */
+  char id[20];
+  return vid_link(url, id, sizeof id) && remote_open_youtube(id); /* (tvOS has no browser) */
 }
 int plat_brightness_get(void) {
   return -1;

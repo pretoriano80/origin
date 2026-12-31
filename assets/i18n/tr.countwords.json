@@ -1,0 +1,11 @@
+{
+  "1 rating": "1 puan",
+  "Watched#one": "İzlendi",
+  "The update folder cannot be used, or another update is under way": "Güncelleme klasörü kullanılamıyor veya başka bir güncelleme sürüyor",
+  "The last download cannot be replaced: its installer may still be running": "Önceki indirme değiştirilemiyor: yükleyicisi hâlâ açık olabilir",
+  "The download could not be saved": "İndirme kaydedilemedi",
+  "The installer did not start": "Yükleyici başlamadı",
+  "Installing: Origin opens again in a moment": "Yükleniyor: Origin birazdan yeniden açılacak",
+  "Check the Simkl app registration and request a new code": "Simkl uygulama kaydını kontrol edip yeni bir kod isteyin",
+  "Set up this service in history-apps.json first": "Önce bu hizmeti history-apps.json içinde ayarlayın"
+}

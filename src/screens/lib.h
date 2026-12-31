@@ -17,4 +17,5 @@ int lib_ph_filters(const char **labels, int *counts, int max);
 int lib_ph_sort(void);
 void lib_ph_next_sort(void);
 const char *lib_ph_sort_label(void);
+int lib_pick(void); /* Pick for me: opens a title of the category shown, at random (0: there is none) */
 #endif

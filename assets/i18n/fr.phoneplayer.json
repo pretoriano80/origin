@@ -6,6 +6,7 @@
   "This device can’t play HEVC 10-bit video": "Cet appareil ne peut pas lire la vidéo HEVC 10-bit",
   "This device can’t play Dolby Vision video": "Cet appareil ne peut pas lire la vidéo Dolby Vision",
   "This device can’t play 4K video": "Cet appareil ne peut pas lire la vidéo 4K",
+  "This device can’t play 8K video": "Cet appareil ne peut pas lire la vidéo 8K",
   "This device can’t show HDR video": "Cet appareil ne peut pas afficher la vidéo HDR",
   "This device can’t play this video’s sound (DTS or TrueHD)": "Cet appareil ne peut pas lire le son de cette vidéo (DTS ou TrueHD)",
   "The video format isn’t supported by this device": "Le format de la vidéo n'est pas pris en charge par cet appareil",

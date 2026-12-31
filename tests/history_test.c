@@ -264,6 +264,102 @@ int main(void) {
   answer("{\"access_token\":\"updated\",\"refresh_token\":\"second\",\"expires_in\":600}");
   assert(strstr(hdr, "Bearer updated") && strstr(data, "tt003"));
   history_disconnect();
+  /* the token is due and the service cannot be reached, or is busy: nothing is said, and what waits goes out with the
+     first answer, once */
+  const char *due =
+      "{\"service\":\"trakt\",\"client\":\"test\",\"token\":\"old\",\"refresh\":\"rotate\",\"expires\":1}";
+  int passing[] = { 0, 429, 502, 503, 200 /* (a hotspot's own page) */ };
+  for (int i = 0; i < 5; i++) {
+    grant = cJSON_Parse(due);
+    toasted[0] = 0;
+    before = sent;
+    history_completed("tt010", 0, 0, 0);
+    reply(passing[i], (const unsigned char *)"<html>", 6, context);
+    history_tick();
+    assert(!toasted[0] && grant && sent == before + 1);
+    history_completed("tt011", 0, 0, 0); /* (waits with the first one) */
+    assert(sent == before + 1);
+    now += 31;
+    history_tick();
+    history_tick();
+    assert(sent == before + 2 && !strcmp(url, "https://auth.trakt.tv/oauth/token"));
+    reply(503, NULL, 0, context);
+    now += 31; /* (the second wait is longer) */
+    history_tick();
+    assert(sent == before + 2);
+    now += 31;
+    kids = 1;
+    history_tick();
+    assert(sent == before + 2);
+    kids = 0;
+    history_tick();
+    assert(sent == before + 3);
+    answer("{\"access_token\":\"new\",\"refresh_token\":\"rotated\",\"expires_in\":9999}");
+    assert(sent == before + 5 && strstr(data, "tt011") && strstr(hdr, "Bearer new") && !toasted[0]);
+    now += 100000;
+    history_tick();
+    assert(sent == before + 5);
+    history_disconnect();
+  }
+  /* a grant that is refused, at once or after a fault */
+  int refused[] = { 400, 401 };
+  for (int i = 0; i < 2; i++) {
+    grant = cJSON_Parse(due);
+    before = sent;
+    history_completed("tt012", 0, 0, 0);
+    if (i) {
+      reply(0, NULL, 0, context);
+      now += 31;
+      history_tick();
+    }
+    toasted[0] = 0;
+    reply(refused[i], (const unsigned char *)"{}", 2, context);
+    assert(!strcmp(toasted, "Reconnect watch history in Settings"));
+    now += 100000;
+    history_tick();
+    assert(sent == before + 1 + i);
+    history_disconnect();
+  }
+  /* a service that stays down is not asked for ever */
+  grant = cJSON_Parse(due);
+  before = sent;
+  toasted[0] = 0;
+  history_completed("tt013", 0, 0, 0);
+  double began = now;
+  for (int seen = before; now < began + 86400; now += 10) {
+    if (sent != seen) {
+      seen = sent;
+      assert(!toasted[0]);
+      reply(503, NULL, 0, context);
+    }
+    history_tick();
+  }
+  assert(sent == before + 8 && !strcmp(toasted, "Could not sync watch history") && grant);
+  /* disconnected while it waits: over */
+  history_completed("tt014", 0, 0, 0);
+  reply(0, NULL, 0, context);
+  before = sent;
+  history_disconnect();
+  now += 31;
+  history_tick();
+  assert(sent == before);
+  /* another profile comes into use while it waits: the token is renewed for the one that is away */
+  grant = cJSON_Parse(due);
+  history_completed("tt015", 0, 0, 0);
+  reply(0, NULL, 0, context);
+  observe("A", "B");
+  inactive = grant;
+  grant = NULL;
+  before = sent;
+  now += 31;
+  history_tick();
+  assert(sent == before + 1);
+  answer("{\"access_token\":\"new\",\"refresh_token\":\"rotated\"}");
+  finish_write();
+  assert(sent == before + 2 && strstr(data, "tt015"));
+  assert(!strcmp(cJSON_GetObjectItem(inactive, "refresh")->valuestring, "rotated"));
+  cJSON_Delete(inactive);
+  inactive = NULL;
   remove("history-apps.json");
   puts("history tests passed");
 }

@@ -1,9 +1,9 @@
 #include "core/anime_page.h"
-#include "core/isotime.h"
 #include "core/anime_addon.h"
 #include "core/anime_map.h"
 #include "core/anime_taste.h"
 #include "core/i18n.h"
+#include "core/isodate.h"
 #include "core/json.h"
 #include "core/net.h"
 #include "core/recs.h"
@@ -200,39 +200,45 @@ static void keep8(ItemList *dst, const ItemList *l) {
    id as Shows does). The user's own history under the native ids keeps the native card. Seasons of one show fold into
    one card. Never waits: ids not known yet are asked, the list goes on as it is (the board runs this again later). */
 #define MAP_MAX 128
-/* the user's own record under a native id: on My List, or left by playing (a removed/temp record that holds a resume
-   point or watched episodes) */
-static int native_hist(const char *id) {
+/* the user's own record under an id: on My List, or left by playing (a removed/temp record that holds a resume point or
+   watched episodes). When it was last watched, "" for never; NULL: there is none */
+static const char *own_hist(const char *id) {
   cJSON *r = lib_get(id);
   if (!r)
-    return 0;
-  if (!js_bool(r, "removed", 1))
-    return 1;
+    return NULL;
   const cJSON *st = js_obj(r, "state");
-  return st && (js_num(st, "timeOffset", 0) > 0 || js_num(st, "timesWatched", 0) > 0 || js_str(st, "watched", "")[0] ||
-                js_str(st, "video_id", "")[0]);
+  if (js_bool(r, "removed", 1) && !(st && (js_num(st, "timeOffset", 0) > 0 || js_num(st, "timesWatched", 0) > 0 ||
+                                           js_str(st, "watched", "")[0] || js_str(st, "video_id", "")[0])))
+    return NULL;
+  return js_str(st, "lastWatched", "");
 }
-/* history under any native id of the show: every season's AniList id and each Kitsu id */
-/* 2: history under this entry's own ids; 1: under another season's (any alias of the show); 0: none */
-static int map_native_owned(int alid, const char *tt) {
-  int al[32], ki[32], n = 0;
+/* The user's history of the show under a native id, every season's AniList id and each Kitsu id looked at. 2: under
+   this entry's own ids; 1: under another season's (any alias of the show); 0: none, or the IMDb title was watched
+   since. id: the one this entry's card opens, the record's own, so the page has its place and marks and there is no
+   second card in Continue Watching. For another season's it is this entry's id of the same kind */
+static int map_native_owned(int alid, const char *tt, char id[40]) {
+  int al[32], ki[32], n = 0, got = 0, kitsu = 0, mine = anime_map_kitsu(alid);
   char k[40];
+  const char *last = "", *w;
   if (tt)
     n = anime_map_aliases(tt, al, ki, 32);
-  for (int i = -1; i < n; i++) {
-    int a = i < 0 ? alid : al[i], kid = i < 0 ? anime_map_kitsu(alid) : ki[i];
-    if (a > 0) {
-      snprintf(k, sizeof k, "anilist:%d", a);
-      if (native_hist(k))
-        return i < 0 ? 2 : 1;
+  for (int i = -1; i < n && got < 2; i++)
+    for (int kind = 0; kind < 2; kind++) {
+      int num = kind ? (i < 0 ? mine : ki[i]) : i < 0 ? alid : al[i];
+      snprintf(k, sizeof k, "%s:%d", kind ? "kitsu" : "anilist", num);
+      if (num <= 0 || !(w = own_hist(k)) || (got && strcmp(w, last) <= 0))
+        continue;
+      got = i < 0 ? 2 : 1;
+      last = w;
+      kitsu = kind;
     }
-    if (kid > 0) {
-      snprintf(k, sizeof k, "kitsu:%d", kid);
-      if (native_hist(k))
-        return i < 0 ? 2 : 1;
-    }
-  }
-  return 0;
+  if (got && tt && (w = own_hist(tt)) && strcmp(w, last) > 0)
+    return 0;
+  if (kitsu && mine > 0)
+    snprintf(id, 40, "kitsu:%d", mine);
+  else
+    snprintf(id, 40, "anilist:%d", alid);
+  return got;
 }
 static int map_list(ItemList *l, int dropOwned, int fold) {
   if (!l || !l->items || l->n <= 0)
@@ -248,7 +254,7 @@ static int map_list(ItemList *l, int dropOwned, int fold) {
   if (na)
     anime_map_want(ask, na);
   const char *key[MAP_MAX];
-  char native[MAP_MAX], gone[MAP_MAX];
+  char native[MAP_MAX], gone[MAP_MAX], own[MAP_MAX][40];
   int unmapped = 0, keptNative = 0;
   for (int i = 0; i < n; i++) {
     const Item *it = &l->items[i];
@@ -261,7 +267,7 @@ static int map_list(ItemList *l, int dropOwned, int fold) {
       key[i] = a > 0 ? anime_map_imdb(a) : NULL;
       if (!key[i])
         unmapped++;
-      else if ((native[i] = (char)map_native_owned(a, key[i]))) {
+      else if ((native[i] = (char)map_native_owned(a, key[i], own[i]))) {
         keptNative++;
       } else if (dropOwned && lib_has(key[i]))
         gone[i] = 1;
@@ -306,6 +312,10 @@ static int map_list(ItemList *l, int dropOwned, int fold) {
       o->poster[0] = o->background[0] = o->logo[0] = 0;
       o->anime = 1;
       changed++;
+    } else if (native[i] && strcmp(o->id, own[i])) {
+      snprintf(o->id, sizeof o->id, "%s", own[i]); /* (the entry's own art stays) */
+      o->anime = 1;
+      changed++;
     }
   }
   int total = l->total == l->n;
@@ -322,6 +332,14 @@ static int map_list(ItemList *l, int dropOwned, int fold) {
     fprintf(stderr, "[anime] map: %d -> %d cards (%d folded), %d unmapped, %d kept native\n", n, nk, folded, unmapped,
             keptNative);
   return changed;
+}
+void anime_page_map_item(Item *it) {
+  Item m = *it;
+  ItemList l = { .items = &m, .n = 1, .total = 1 };
+  if (strncmp(it->id, "anilist:", 8) || it->cw || own_hist(it->id) || !map_list(&l, 0, 0))
+    return;
+  snprintf(it->id, sizeof it->id, "%s", m.id); /* (its art stays: it is on the screen) */
+  it->anime = 1;
 }
 int anime_page_map_list(ItemList *l) {
   return map_list(l, 0, 1);
@@ -487,7 +505,7 @@ int anime_page_mylist(ItemList *out) {
     if (js_bool(it, "removed", 0) || js_bool(it, "temp", 0) || !js_str(it, "name", "")[0] || !lib_item_is_anime(it))
       continue;
     pk[n].it = it;
-    pk[n++].at = iso_time_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"));
+    pk[n++].at = sb_iso_ms(cJSON_GetObjectItemCaseSensitive(it, "_mtime"));
   }
   if (n) {
     qsort(pk, (size_t)n, sizeof pk[0], pick_cmp);

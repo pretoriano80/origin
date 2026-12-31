@@ -112,6 +112,10 @@ void qrcard_note(const char *msg) {
   snprintf(Q.note, sizeof Q.note, "%s", msg ? msg : "");
 }
 static int key(int k) {
+  if (Q.closing && k == K_BACK) { /* (once more while it fades: gone at once) */
+    finish();
+    return 1;
+  }
   if (form_touch()) {
     if (k == K_BACK || k == K_EXIT)
       qrcard_close();
@@ -282,7 +286,8 @@ static void draw(void) {
     }
     {
       const char *pl = T("Paste"), *cl = T("Close");
-      float w1 = 38 + 10 + text_width(pl, 22, 600, 0), w2 = 38 + 10 + text_width(cl, 22, 600, 0), gap = 36,
+      float sign = form_touch() ? 0 : 38 + 10; /* (the key's own: a phone's hint is the words alone) */
+      float w1 = sign + text_width(pl, 22, 600, 0), w2 = sign + text_width(cl, 22, 600, 0), gap = 36,
             sx = cx - (w1 + gap + w2) / 2;
       key_hint(sx, yy + 18 + 19, K_OK, pl, WHITE_A(209), 0);
       key_hint(sx + w1 + gap, yy + 18 + 19, K_BACK, cl, WHITE_A(209), 0);
@@ -305,7 +310,7 @@ static void draw(void) {
     yy += 18 + text_line_height(23);
     {
       const char *cl = T("Close");
-      float kw = 38 + 10 + text_width(cl, 22, 600, 0);
+      float kw = (form_touch() ? 0 : 38 + 10) + text_width(cl, 22, 600, 0);
       key_hint(cx - kw / 2, yy + 18 + 19, K_OK, cl, WHITE_A(209), 0);
     } /* the way out: the remote's OK */
   }
@@ -313,7 +318,7 @@ static void draw(void) {
   gfx_offset_pop();
   gfx_opacity_pop();
 }
-static Screen card = { NULL, NULL, key, tick, draw, NULL, NULL, NULL };
+static Screen card = { .key = key, .tick = tick, .draw = draw, .light = 1 };
 void qrcard_show(const QrCardOpts *o) {
   if (Q.open)
     finish(); /* one card at a time: the one there is replaced */

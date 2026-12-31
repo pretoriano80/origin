@@ -166,6 +166,28 @@ void logo_look(const unsigned char *px, int w, int h, LogoLook *out) {
   if (n && dark * 2 > n)
     out->ground = LOGO_LIGHT;
 }
+int logo_ink(unsigned char *px, int w, int h) {
+  LogoLook l;
+  logo_look(px, w, h, &l);
+  if (l.ground != LOGO_LIGHT)
+    return 0;
+  long seen = 0, black = 0, n = (long)w * h;
+  for (long i = 0; i < n; i++) {
+    const unsigned char *p = px + i * 4;
+    if (p[3] < 128)
+      continue;
+    int hi = p[0] > p[1] ? p[0] : p[1], lo = p[0] < p[1] ? p[0] : p[1];
+    hi = p[2] > hi ? p[2] : hi;
+    lo = p[2] < lo ? p[2] : lo;
+    seen++;
+    black += hi < 90 && hi - lo < 24;
+  }
+  if (black * 100 < seen * 97)
+    return 0;
+  for (long i = 0; i < n * 4; i += 4)
+    px[i] = px[i + 1] = px[i + 2] = 245;
+  return 1;
+}
 /* deep enough for white words over it, however bright the logo is */
 unsigned logo_tint(const Palette *p) {
   const Swatch *s = p->vibrant.ok ? &p->vibrant : p->dark.ok ? &p->dark : p->light.ok ? &p->light : NULL;

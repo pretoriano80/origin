@@ -7,7 +7,7 @@
 #include <unistd.h>
 #include "core/seekpreview.c"
 
-static atomic_int ticks, reads, blocked, refuse, conns, open_conns, memory = 512;
+static atomic_int ticks, reads, blocked, refuse, late, conns, open_conns, memory = 512;
 static const char *wanted; /* the address the next reads are for */
 static int textures, freed;
 static const char *movie;
@@ -62,6 +62,10 @@ int net_range_get(NetRange *r, const char *url, long long start, long len, unsig
     usleep(1000);
   if (refuse)
     return NR_HTTP;
+  if (late) { /* the read is cut at its time limit */
+    ticks += timeout;
+    return NR_TIMEOUT;
+  }
   FILE *f = fopen(movie, "rb");
   assert(f && !fseek(f, 0, SEEK_END));
   *total = ftell(f);
@@ -220,17 +224,74 @@ int main(int argc, char **argv) {
   ticks += SP_SHOW_MS;
   assert(!seek_preview_wait(3, 0));
   seek_preview_clear();
+  /* a picture that takes too long: the film stays open with its index, only the address is asked for again */
+  late = 1;
+  ticks += 1000;
+  assert(!seek_preview(url, 5));
+  ticks += 1000;
+  assert(!seek_preview(url, 5));
+  wait_done();
+  assert(!seek_preview(url, 5) && S.file && conns == 4 && !S.at[0]);
+  seek_preview_clear();
+  late = 0;
+  wanted = url;
+  ticks += 1000;
+  assert(!seek_preview(url, 4));
+  ticks += 1000;
+  assert(!seek_preview(url, 4));
+  wait_done();
+  assert(seek_preview(url, 4) == 5 && conns == 4 && !strcmp(S.at, "https://cdn.invalid/token"));
+  wanted = NULL;
+  seek_preview_clear();
   seek_preview_end();
+  /* an index that comes slowly: a seek does not wait for all of it, and it still serves the next one */
+  blocked = 1;
+  count = reads;
+  ticks = 5000;
+  assert(!seek_preview(url, 4));
+  ticks = 5600;
+  assert(!seek_preview(url, 4) && seek_preview_wait(4, 0));
+  for (int i = 0; i < 5000 && reads == count; ++i)
+    usleep(1000);
+  ticks += (int)(SP_WAIT_S * 1000);
+  assert(running() && !seek_preview_wait(4, 0));
+  blocked = 0;
+  wait_done();
+  assert(S.file);
+  seek_preview_clear();
+  seek_preview_end();
+  /* a server that does not answer is tried again, and then no more in this film */
+  refuse = 1;
+  for (int i = 0; i < 4; i++) {
+    count = reads;
+    ticks += 1000;
+    assert(!seek_preview(url, i));
+    ticks += 1000;
+    assert(!seek_preview(url, i));
+    wait_done();
+    assert(!S.file && (reads > count) == (i < SP_OPEN_TRIES) && !seek_preview_wait(i, 0));
+    seek_preview_clear();
+  }
+  refuse = 0;
+  seek_preview_end();
+  /* the memory runs out while the index is read */
+  memory = SP_LEAVE_MB - 1;
+  Request few = { .film = film, .opening = 1, .start = ticks };
+  S.r = &few;
+  assert(read_part(NULL, 0, &tmp, 1, &size) < 0 && few.limit == SP_LIM_MEMORY);
+  S.r = NULL;
+  memory = 512;
   /* not a film the library knows: asked once */
   movie = "OpenGL/gl.h"; /* (any text) */
   seek_preview_warm(url);
   wait_done();
   count = reads;
   assert(!S.file && count > 0 && !seek_preview(url, 2));
-  ticks = 6000;
+  ticks += 1000;
   assert(!seek_preview(url, 2) && !running() && reads == count && !seek_preview_wait(2, 0));
   seek_preview_clear();
   seek_preview_end();
-  puts("debounce, cancellation, low memory, one connection a film, reading ahead, the wait of a queued seek, texture "
-       "reuse and cleanup OK");
+  puts(
+      "debounce, cancellation, low memory, a slow, failing or too large index, one connection a film, reading ahead, the wait of a queued seek, texture "
+      "reuse and cleanup OK");
 }

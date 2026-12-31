@@ -96,6 +96,21 @@ int main(void) {
   check("GET /t/0123456789abcdef/tmdb/set?key=test HTTP/1.1\r\n\r\n", 404);
   check("POST /t/0123456789abcdef/tmdb/set HTTP/1.1\r\nContent-Length: 8\r\n\r\ntest", 400);
   assert(saves == 2);
+  /* no page has an id twice: a script would take the wrong field (the Xtream password was the page's background) */
+  void (*pages[])(Buf *) = { search_page, tmdb_page, trakt_page, iptv_page, col_page };
+  for (int i = 0; i < 5; i++) {
+    Buf page = { 0 };
+    pages[i](&page);
+    for (char *p = page.p; (p = strstr(p, " id=\"")); p += 5) {
+      char tag[48];
+      snprintf(tag, sizeof tag, " id=\"%.*s\"", (int)strcspn(p + 5, "\""), p + 5);
+      if (strstr(p + 5, tag)) {
+        fprintf(stderr, "page %d has%s twice\n", i, tag);
+        abort();
+      }
+    }
+    free(page.p);
+  }
   addresses();
   puts("httpkeys passed");
   return 0;

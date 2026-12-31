@@ -26,8 +26,34 @@ public final class SbDownloads {
     private static volatile int progress = IDLE;
     private static volatile boolean running;
     private static boolean scheduled;
+    private static final int STOPPED = ID + 1;
+    // the notifications' words in the app's language (plat_download_status): the channel, at work, stopped
+    private static volatile String[] words = { "Video downloads", "Downloading for offline viewing", "Downloads stopped. Open Origin to go on." };
 
     private SbDownloads() {}
+
+    static void words(String lines) {
+        String[] w = lines.split("\n");
+        if (w.length == words.length) words = w;
+    }
+
+    /** Files are still to come. (The C side's end makes it IDLE: asked before) */
+    static boolean left() { return progress != IDLE; }
+
+    /** The activity goes with files left (swiped away in the recent apps), and the process with it: said, as nothing
+        else would tell why the film is not there later. */
+    static void stopped(Context context) {
+        try {
+            context.getSystemService(NotificationManager.class).notify(STOPPED, builder(context)
+                    .setSmallIcon(android.R.drawable.stat_sys_warning)
+                    .setContentText(words[2]).setAutoCancel(true).build());
+        } catch (RuntimeException e) { android.util.Log.w("StremioOrigin", "the downloads' last word", e); }
+    }
+
+    /** The app is open again: its downloads go on. */
+    static void opened(Context context) {
+        if (Build.VERSION.SDK_INT >= 23) context.getSystemService(NotificationManager.class).cancel(STOPPED);
+    }
 
     static boolean update(MainActivity activity, int value, boolean visible) {
         boolean changed = progress != value;
@@ -81,22 +107,24 @@ public final class SbDownloads {
         }
     }
 
-    private static Notification notification(Context context) {
+    private static Notification.Builder builder(Context context) {
         Notification.Builder builder;
         if (Build.VERSION.SDK_INT >= 26) {
-            NotificationChannel channel = new NotificationChannel(CHANNEL, "Video downloads", NotificationManager.IMPORTANCE_LOW);
+            NotificationChannel channel = new NotificationChannel(CHANNEL, words[0], NotificationManager.IMPORTANCE_LOW);
             context.getSystemService(NotificationManager.class).createNotificationChannel(channel);
             builder = new Notification.Builder(context, CHANNEL);
         } else {
             builder = new Notification.Builder(context);
         }
         Intent show = new Intent(context, MainActivity.class);
+        return builder.setContentTitle("Origin").setContentIntent(PendingIntent.getActivity(context, ID, show,
+                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT));
+    }
+
+    private static Notification notification(Context context) {
         int value = progress;
-        return builder.setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("Origin")
-                .setContentText("Downloading for offline viewing")
-                .setContentIntent(PendingIntent.getActivity(context, ID, show,
-                        PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT))
+        return builder(context).setSmallIcon(android.R.drawable.stat_sys_download)
+                .setContentText(words[1])
                 .setOnlyAlertOnce(true)
                 .setOngoing(true)
                 .setProgress(100, Math.max(0, value), value < 0)
