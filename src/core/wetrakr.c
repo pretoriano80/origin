@@ -1176,9 +1176,14 @@ static void planning_export_answer(int status, const unsigned char *body, size_t
   int errorMovies = cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(errored, "movies"));
   int errorShows = cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(errored, "shows"));
   int confirmedMovies = (int)js_num(addedPlanning, "movies", 0) +
-                        (int)js_num(existingPlanning, "movies", 0);
+                        (int)js_num(existingPlanning, "movies", 0) +
+                        cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(added, "movies")) +
+                        cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(existing, "movies"));
   int confirmedShows = (int)js_num(addedPlanning, "shows", 0) +
-                       (int)js_num(existingPlanning, "shows", 0);
+                       (int)js_num(existingPlanning, "shows", 0) +
+                       cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(added, "shows")) +
+                       cJSON_GetArraySize(cJSON_GetObjectItemCaseSensitive(existing, "shows"));
+  /* (what it has already comes as a list too: {"existing":{"movies":[{"ids":{..},"status":"planning"}]}}) */
   planningSync.exportRejected += (size_t)missingMovies + (size_t)missingShows +
                                  (size_t)errorMovies + (size_t)errorShows;
   int expectedMovies = cJSON_GetArraySize(planningSync.exportMovies);
@@ -2848,8 +2853,8 @@ int wetrakr_local_watch_episodes(const cJSON *show_ids, const cJSON *episodes,
     fprintf(stderr, "[wetrakr-outbox] could not durably queue local episode batch\n");
     return 0;
   }
-  fprintf(stderr, "[wetrakr-outbox] queued key=%s action=add episodes=%d origin=%s\n",
-          key, cJSON_GetArraySize(episodes), origin);
+  fprintf(stderr, "[wetrakr-outbox] queued key=%s action=%s episodes=%d origin=%s\n",
+          key, watched ? "add" : "unwatch", cJSON_GetArraySize(episodes), origin);
   outboxRetryAt = 0;
   return 1;
 }
@@ -3340,6 +3345,7 @@ static void drops_tick(time_t now, int busy) {
   }
   dropsDue = known ? 0 : 2;
   int n = lib_wetrakr_drops_apply(known);
+  if (known) n += lib_wetrakr_removed_apply();
   if (n) toast(Tn("Removed from My List: {n}", n), 4000, NULL);
 }
 static void import_tick(time_t now, int busy) {

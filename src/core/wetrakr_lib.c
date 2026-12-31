@@ -217,6 +217,7 @@ static cJSON *history_wetrakr_ids(const char *type, const char *id) {
     if (sb_is_imdb(nested_imdb)) imdb = nested_imdb;
   }
   if (!imdb && sb_is_imdb(id)) imdb = id;
+  if (!imdb && (imdb = id_alias_get(type, id)) && !sb_is_imdb(imdb)) imdb = NULL; /* (its details are not in memory) */
   if (imdb) cJSON_AddStringToObject(ids, "imdb", imdb);
 #define ADD_STR(dst, src) do { history_add_id_string(ids, meta, dst, src); if (!cJSON_GetObjectItemCaseSensitive(ids, dst)) history_add_id_string(ids, nested, dst, dst); } while (0)
 #define ADD_NUM(dst, src) do { history_add_id_number(ids, meta, dst, src); if (!cJSON_GetObjectItemCaseSensitive(ids, dst)) history_add_id_number(ids, nested, dst, dst); } while (0)
@@ -265,6 +266,8 @@ int lib_wetrakr_planning_wanted(const cJSON *l) {
 }
 static const cJSON *own_of(const cJSON *l, const char *key);
 static int drop_known(const char *type, const char *id);
+static void out_note(const cJSON *l);
+static void out_forget(const char *type, const char *id);
 static void drop_note(const char *type, const char *id);
 static void on_added(const Item *it, cJSON *l) { /* saved by the viewer, not by an import */
   if (strcmp(it->type, "movie") && strcmp(it->type, "series"))
@@ -273,6 +276,7 @@ static void on_added(const Item *it, cJSON *l) { /* saved by the viewer, not by 
   mark_set(l, TAKEN_OUT, 0);
   mark_set(l, UNDONE, 0);
   pending_set(l, 1);
+  out_forget(it->type, it->id);
   if (lib_wetrakr_drop_waiting(it->type, it->id)) drop_note(it->type, it->id); /* (saved after that drop) */
   /* Planning takes it out of Dropped there; one already begun or watched does not go to Planning, so it is taken out by
      itself */
@@ -294,6 +298,7 @@ static void on_removed(const Item *it, cJSON *l) {
   mark_set(l, TAKEN_OUT, 1);
   if (!wetrakr_connected() || lib_item_watched(it))
     return;
+  out_note(l);
   cJSON *ids = history_wetrakr_ids(it->type, js_str(l, "_id", ""));
   if (!ids)
     return;
@@ -2192,6 +2197,7 @@ static void tell_saved(cJSON *l, const cJSON *target, const cJSON *ids) {
   const char *type = js_str(l, "type", ""), *id = js_str(l, "_id", ""), *why = NULL;
   const char *at = ids ? wetrakr_tracking_status(type, ids) : NULL;
   int movie = !strcmp(type, "movie");
+  if (!js_bool(l, "removed", 0)) out_forget(type, id);
   int begun = plays_at_wetrakr(cJSON_GetObjectItemCaseSensitive(target, "state")) ||
               (movie ? lib_movie_watched(l) : series_begun(l));
   if (js_bool(l, "removed", 0)) why = "not saved any more";
@@ -2293,12 +2299,118 @@ static void tell_taken(cJSON *l, const cJSON *ids) {
   SB_DEBUG_LOG("[wetrakr-tell] %.60s (%s), taken out of My List on another device: %s\n", js_str(l, "name", "-"), id,
                why ? why : "out of Planning");
   if (js_bool(l, "removed", 0)) pending_set(l, 0);
+  if (!why || !strcmp(why, "not in Planning")) out_note(l);
   if (why) return;
   if (movie) wetrakr_local_remove_planning_movie(ids);
   else wetrakr_local_remove_planning_show(ids);
 }
 int lib_wetrakr_taken_out(const cJSON *l) {
   return js_bool(l, "removed", 0) && cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(l, TELL), "taken");
+}
+/* ---- Taken out of My List, for the other account ----
+   A title not begun that the viewer took out of one account's My List, here or in that account's own app, goes out of the
+   other's when that one is in use next. Planning alone cannot say so: WeTrakr takes titles out of it by itself. In the
+   store's "wetrakrRemoved", oldest first: {"movie tt1": {at, by: the account, ids: what else it goes by, done: [the
+   accounts it was dealt with in]}} */
+#define OUT_NODE "wetrakrRemoved"
+#define OUT_MAX 300
+#define OUT_KEEP_MS (90 * 86400000.0)
+#define OUT_PLANNED_MS 86400000.0 /* in Planning still, this long after: it was planned again */
+static int begun_here(const cJSON *l) {
+  if (strcmp(js_str(l, "type", ""), "movie")) return series_begun(l);
+  const cJSON *s = cJSON_GetObjectItemCaseSensitive(l, "state");
+  return lib_movie_watched(l) || js_num(s, "timeOffset", 0) > 0 || plays_at_wetrakr(s);
+}
+static void out_note(const cJSON *l) {
+  char scope[320], key[160];
+  const char *type = js_str(l, "type", ""), *id = js_str(l, "_id", ""), *other = id_alias_get(type, id);
+  if (!*id || (strcmp(type, "movie") && strcmp(type, "series")) || begun_here(l) ||
+      !wetrakr_origin_scope(scope, sizeof scope) || !scope[0])
+    return;
+  cJSON *all = store_branch(OUT_NODE, 0), *e = cJSON_CreateObject(), *ids = cJSON_AddArrayToObject(e, "ids"),
+        *done = cJSON_AddArrayToObject(e, "done");
+  snprintf(key, sizeof key, "%s %s", type, id);
+  if (!all || !ids || !done) {
+    cJSON_Delete(e);
+    return;
+  }
+  cJSON_AddNumberToObject(e, "at", tell_now());
+  cJSON_AddStringToObject(e, "by", scope);
+  cJSON_AddItemToArray(ids, cJSON_CreateString(id));
+  if (other) cJSON_AddItemToArray(ids, cJSON_CreateString(other));
+  cJSON_DeleteItemFromObjectCaseSensitive(all, key);
+  if (!cJSON_AddItemToObject(all, key, e)) cJSON_Delete(e);
+  while (cJSON_GetArraySize(all) > OUT_MAX) cJSON_DeleteItemFromArray(all, 0);
+  store_touch_lazy();
+}
+static int out_names(const cJSON *e, const char *key, const char *type, const char *id) { /* is this record of that title */
+  const char *other = id_alias_get(type, id);
+  size_t n = strlen(type);
+  if (strncmp(key, type, n) || key[n] != ' ') return 0;
+  const cJSON *ids = cJSON_GetObjectItemCaseSensitive(e, "ids");
+  return id_in(ids, id) || (other && id_in(ids, other));
+}
+static void out_forget(const char *type, const char *id) { /* saved again */
+  cJSON *all = store_node(OUT_NODE) ? store_branch(OUT_NODE, 0) : NULL, *e, *next;
+  for (e = all ? all->child : NULL; e; e = next) {
+    next = e->next;
+    if (!out_names(e, e->string, type, id)) continue;
+    cJSON_Delete(cJSON_DetachItemViaPointer(all, e));
+    store_touch_lazy();
+  }
+}
+static int out_planned(const cJSON *e, const char *key) {
+  const cJSON *row;
+  int movie = !strncmp(key, "movie ", 6);
+  cJSON_ArrayForEach(row, wetrakr_tracking_list()) {
+    char ids[3][40];
+    if (strcmp(js_str(row, "status", ""), "planning") || movie != !strcmp(js_str(row, "type", ""), "movie")) continue;
+    for (int i = row_ids(row, ids) - 1; i >= 0; i--)
+      if (id_in(cJSON_GetObjectItemCaseSensitive(e, "ids"), ids[i])) return 1;
+  }
+  return 0;
+}
+int lib_wetrakr_removed_apply(void) {
+  char scope[320];
+  cJSON *all = store_node(OUT_NODE) ? store_branch(OUT_NODE, 0) : NULL, *e, *next, *l;
+  int n = 0;
+  if (!all || !wetrakr_tracking_list() || !wetrakr_origin_scope(scope, sizeof scope) || !scope[0]) return 0;
+  for (e = all->child; e; e = next) {
+    next = e->next;
+    cJSON *done = cJSON_GetObjectItemCaseSensitive(e, "done");
+    double age = tell_now() - js_num(e, "at", 0);
+    int planned = 0, again = 0;
+    if (age < OUT_KEEP_MS && (!strcmp(js_str(e, "by", ""), scope) || id_in(done, scope))) continue;
+    if (age < OUT_KEEP_MS) planned = out_planned(e, e->string);
+    if (planned && age < OUT_PLANNED_MS) continue; /* (WeTrakr is not told yet: it would be brought back from there) */
+    if (!planned && age < OUT_KEEP_MS) cJSON_ArrayForEach(l, lib_all()) {
+      const char *type = js_str(l, "type", ""), *id = js_str(l, "_id", "");
+      if (js_bool(l, "removed", 0) || !out_names(e, e->string, type, id)) continue;
+      if (cJSON_GetObjectItemCaseSensitive(cJSON_GetObjectItemCaseSensitive(l, TELL), "saved")) {
+        again = 1; /* (saved in this account's own app since) */
+        break;
+      }
+      int begun = begun_here(l);
+      SB_DEBUG_LOG("[wetrakr-tell] %.60s (%s), taken out of My List on the other account: %s\n", js_str(l, "name", "-"), id,
+                   begun ? "begun here, stays" : "here too");
+      if (begun) continue;
+      changed_now(l);
+      mark_set(l, "removed", 1);
+      pending_set(l, 0);
+      mark_set(l, IMPORTED, 0);
+      mark_set(l, UNDONE, 1);
+      history_push_note(id);
+      n++;
+    }
+    if (planned || again || age >= OUT_KEEP_MS) cJSON_Delete(cJSON_DetachItemViaPointer(all, e));
+    else cJSON_AddItemToArray(done, cJSON_CreateString(scope));
+    store_touch_lazy();
+  }
+  if (n) {
+    lib_commit_lazy();
+    lib_history_push_flush();
+  }
+  return n;
 }
 /* A few are the viewer's choices. Many at once are a list that was emptied or came short: nothing is taken back then */
 #define TELL_UNDO_MAX 5

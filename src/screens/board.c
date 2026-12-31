@@ -1093,7 +1093,9 @@ static void kind_ask(Board *b, int ri) {
   if (!r->hasDef || r->asked)
     return;
   r->asked = 1;
-  int n = b->kind == 0 ? 16 : 20; /* (Home's rows keep the 16 cards they had when every row was asked at once) */
+  int n = b->kind == 0 || (b->dtype == 3 && !form_touch())
+              ? 16
+              : 20; /* (Home's rows keep the 16 cards they had when every row was asked at once) */
   void (*cb)(ItemList *, int, void *) = r->lazyHome ? on_home_catalog : on_catalog;
   void *ud = r->lazyHome ? home_request(r, ri) : tok(b, ri);
   if (r->def.noAnime)
@@ -1125,6 +1127,23 @@ static void home_ask(Board *b, int anchor) {
     }
   }
   filling = 0;
+}
+/* The TV's Catalogue: a kept row is read from the flash and answered at once, so the page's 60 together held it for a
+   second and more. One a frame, as far as KIND_ASK rows under the focus; rows that came back empty do not count */
+static int cat_lazy(const Board *b) {
+  return b->kind == 1 && b->dtype == 3 && !form_touch();
+}
+static void cat_ask(Board *b) {
+  int left = KIND_ASK + 1;
+  for (int i = b->rowIdx > 0 ? b->rowIdx : 0; i < b->n && left > 0; i++) {
+    Row *r = &b->rows[i];
+    if (r->hasDef && !r->asked) {
+      kind_ask(b, i);
+      return;
+    }
+    if (!r->hidden || (r->hasDef && !r->resolved))
+      left--;
+  }
 }
 static int kindb(const Board *b) {
   return b->kind == 1 && (b->dtype == 1 || b->dtype == 2 || b->dtype == 4 || b->dtype == 5);
@@ -1528,7 +1547,10 @@ static void build_catalog_rows(Board *b, int disc, int keep) {
     int ri = (int)(r - b->rows);
     row_set_def(r, &defs[d]);
     r->lazyHome = lazyHome;
-    if (!kb && !live && !phCat && !lazyHome) {
+    if (cat_lazy(b)) { /* (reloaded in place: down to the row that had the focus, which finds it again) */
+      if (ri < (hadN && oldRow > 0 ? oldRow + KIND_ASK : 2))
+        kind_ask(b, ri);
+    } else if (!kb && !live && !phCat && !lazyHome) {
       r->asked = 1;
       sb_catalog(&defs[d], on_catalog, tok(b, ri));
     } else if (!lazyHome && ri < 6)
@@ -3825,7 +3847,8 @@ static void board_tick(float dt) {
   if (ll)
     livelist_tick(dt);
   if (b->n && b->rows[b->rowIdx].hidden &&
-      (kindb(b) || (b->kind == 0 && b->rows[b->rowIdx].lazyHome && b->rows[b->rowIdx].resolved)) &&
+      (kindb(b) || (cat_lazy(b) && b->rows[b->rowIdx].resolved) ||
+       (b->kind == 0 && b->rows[b->rowIdx].lazyHome && b->rows[b->rowIdx].resolved)) &&
       !(ll && b->rows[b->rowIdx].hasDef && !b->rows[b->rowIdx].resolved)) { /* (the list's category on its way stays) */
     int first = first_visible_row(b, b->rowIdx + 1, 1);
     if (first < 0)
@@ -3936,6 +3959,8 @@ static void board_tick(float dt) {
 #endif
   if ((b->kind == 0 || kindb(b)) && b->winRow != b->rowIdx)
     rows_window(b); /* (the focused row changed) */
+  if (cat_lazy(b))
+    cat_ask(b);
   if (lay0(b)) { /* the focused row's details make room under it; the rows dock under the bar */
     int fo = focusOn(b);
     for (int i = 0; i < b->n; i++)

@@ -45,6 +45,12 @@ A title you save in Origin goes to Planning. So does one you save in Stremio's o
 
 To take a title out of both, remove it in Origin. Removing it in Stremio's or Nuvio's own app does the same, a minute or two after that comes to Origin. A title you already began keeps its place at WeTrakr.
 
+If you use both a Stremio and a Nuvio account, a title you have not begun and take out of one of them also leaves the other's My List, the next time that account is in use and WeTrakr's lists were read:
+- It stays if you began it on the other account, or saved it again in either.
+- If more than five disappear at once in Stremio's or Nuvio's own app, none is taken out of the other account.
+- If it is still in Planning a day later, it counts as planned again and stays.
+- Taking a title out of Planning on WeTrakr's own site does not remove it from My List.
+
 With **Debug logs** on, `[wetrakr-untold]` also lists what is saved here, not begun, and not in Planning, such as titles from before Origin first synced the account. To send one, remove it from My List and save it again.
 
 WeTrakr keeps each title in one list only. A series you already began is therefore never sent to Planning, as that would take it out of Watching or Waiting. If you take back every watched mark of a series that is still saved, it is planned again.

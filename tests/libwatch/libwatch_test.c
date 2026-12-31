@@ -15,7 +15,7 @@
 #include <unistd.h>
 #include <sys/wait.h>
 
-static cJSON *lib, *dismissed, *kept, *aliases, *addons;
+static cJSON *lib, *dismissed, *kept, *aliases, *addons, *takenOut;
 static const char *cwUpcoming, *cwNext, *acctKind;
 static unsigned ticks;
 static int cwStale;
@@ -38,6 +38,8 @@ cJSON *store_branch(const char *key, int create) {
   }
   if (!strcmp(key, "idAliases"))
     return aliases;
+  if (!strcmp(key, "wetrakrRemoved"))
+    return takenOut ? takenOut : (takenOut = cJSON_CreateObject());
   if (!strcmp(key, "wetrakrDropsSeen"))
     return drops ? drops : (drops = cJSON_CreateObject());
   return !strcmp(key, "cwDismissed") ? dismissed : NULL;
@@ -50,6 +52,7 @@ cJSON *store_node(const char *key) {
          : !strcmp(key, "wetrakrDropsSeen") ? drops
          : !strcmp(key, "wetrakrTellSince") ? tellSince
          : !strcmp(key, "wetrakrTakenBack") ? takenBack
+         : !strcmp(key, "wetrakrRemoved")   ? takenOut
          : !strcmp(key, "idAliases")        ? aliases
          : !strcmp(key, "addons")           ? addons
                                             : NULL;

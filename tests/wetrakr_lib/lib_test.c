@@ -442,6 +442,68 @@ static void taken_test(double later) { /* taken out of My List in the account's 
   cJSON_Delete(tracking);
   tracking = NULL;
 }
+/* taken out of My List in one account: out of the other's (from tell_test) */
+static void other_test(double later) {
+  const char *old = "2026-01-01T00:00:00.000Z";
+  char id[16];
+  cJSON *mine = lib, *other = cJSON_CreateObject();
+  cJSON_Delete(takenOut);
+  takenOut = NULL;
+  for (int i = 0; i < 6; i++) { /* the same six films and a series saved in both */
+    snprintf(id, sizeof id, "tt000060%d", i);
+    account_save(id, "movie", 0, old);
+    lib = other;
+    account_save(id, "movie", 0, old);
+    lib = mine;
+    lib_invalidate();
+  }
+  lib = other;
+  cJSON *begun = cJSON_GetObjectItem(at("tt0000602"), "state");
+  cJSON_AddNumberToObject(begun, "timeOffset", 600000); /* begun on the other one */
+  lib = mine;
+  /* one in the account's own app, the others here; one of those is saved again */
+  tracking = cJSON_Parse("[{\"type\":\"movie\",\"status\":\"planning\",\"ids\":{\"imdb\":\"tt0000600\"}},"
+                         "{\"type\":\"movie\",\"status\":\"planning\",\"ids\":{\"imdb\":\"tt0000604\"}}]");
+  account_save("tt0000600", "movie", 1, old);
+  tell_run(later);
+  for (int i = 1; i < 5; i++) {
+    Item it = { .type = "movie", .name = "T" };
+    snprintf(it.id, 16, "tt000060%d", i % 10);
+    lib_toggle(&it);
+    assert(!lib_has(it.id));
+    if (i == 3)
+      assert(lib_toggle(&it) && lib_has(it.id));
+  }
+  assert(cJSON_GetArraySize(takenOut) == 4);
+  assert(!lib_wetrakr_removed_apply()); /* the account it was done in */
+  lib = other;
+  lib_forget_kept();
+  lib_invalidate();
+  scopeNow = "nuvio|tell";
+  /* WeTrakr still has 600 and 604 in Planning: they wait, or the import would bring them back */
+  assert(lib_wetrakr_removed_apply() == 1);
+  assert(lib_has("tt0000600") && !lib_has("tt0000601") && lib_has("tt0000602") && lib_has("tt0000603") &&
+         lib_has("tt0000605"));
+  cJSON_DeleteItemFromArray(tracking, 0);
+  assert(lib_wetrakr_removed_apply() == 1 && !lib_has("tt0000600") && lib_has("tt0000604"));
+  assert(!lib_wetrakr_removed_apply());
+  /* saved again here: it stays */
+  Item it = { .id = "tt0000601", .type = "movie", .name = "T" };
+  assert(lib_toggle(&it) && !lib_wetrakr_removed_apply() && lib_has("tt0000601"));
+  /* still in Planning a day later: planned again, so it is not taken out, then or later */
+  cJSON *e = cJSON_GetObjectItem(takenOut, "movie tt0000604");
+  cJSON_ReplaceItemInObject(e, "at", cJSON_CreateNumber(((double)time(NULL) - 2 * 86400) * 1000));
+  assert(!lib_wetrakr_removed_apply() && !cJSON_GetObjectItem(takenOut, "movie tt0000604"));
+  cJSON_DeleteItemFromArray(tracking, 0);
+  assert(!lib_wetrakr_removed_apply() && lib_has("tt0000604"));
+  scopeNow = "stremio|tell";
+  cJSON_Delete(tracking);
+  tracking = NULL;
+  cJSON_Delete(other);
+  lib = mine;
+  lib_forget_kept();
+  lib_invalidate();
+}
 static void tell_test(void) {
   const double later = ((double)time(NULL) + 100) * 1000;
   cJSON *rest = lib;
@@ -562,6 +624,7 @@ static void tell_test(void) {
 
   undone_test(later);
   taken_test(later);
+  other_test(later);
 
   /* Nuvio's note (nuvio_merge.c): each episode with its own day; one unmarked since is left out */
   acctKind = "nuvio";

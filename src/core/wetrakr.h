@@ -66,6 +66,7 @@ int lib_wetrakr_lists_log(void); /* debug log: titles this account has and the o
    again since stay. Once wetrakr_tracking_list() was read. whole: the account's own list was too; without, a drop whose
    title is not here stays to be looked at again */
 int lib_wetrakr_drops_apply(int whole);
+int lib_wetrakr_removed_apply(void); /* taken out of the other account's My List: out of this one's too; how many */
 int lib_wetrakr_drop_waiting(const char *type, const char *id); /* newly dropped, and not taken out yet */
 const cJSON *wetrakr_tracking_list(void); /* [{type,ids,status}] of Planning and Dropped; NULL: not read yet */
 int wetrakr_origin_scope(char *out, size_t cap); /* the account and profile here, as text; 0: signed out */
