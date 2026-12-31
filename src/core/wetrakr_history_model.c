@@ -773,6 +773,50 @@ WetrakrHistoryResult wetrakr_history_model_apply_journal(
                       event->watched_at_unknown) ? WETRAKR_HISTORY_APPLIED : WETRAKR_HISTORY_INVALID;
 }
 
+static const cJSON *known_show_ids(const WetrakrHistoryModel *m, const cJSON *episodes, const char *show_id) {
+  const cJSON *ids = get(index_get(&m->shows, show_id), "ids"), *r;
+  if (cJSON_IsObject(ids)) return ids;
+  size_t n = strlen(show_id);
+  cJSON_ArrayForEach(r, episodes)
+    if (r->string && !strncmp(r->string, show_id, n) && r->string[n] == ':' && cJSON_IsObject(get(r, "show_ids")))
+      return get(r, "show_ids");
+  return NULL;
+}
+size_t wetrakr_history_model_fill_show_ids(WetrakrHistoryModel *m, size_t *filled) {
+  size_t missing = 0, got = 0;
+  cJSON *episodes = m ? (cJSON *)get(m->root, "episodes") : NULL, *r;
+  char last[32] = "";
+  const cJSON *ids = NULL;
+  cJSON_ArrayForEach(r, episodes) {
+    if (!r->string || cJSON_IsObject(get(r, "show_ids"))) continue;
+    char show_id[32];
+    size_t n = strcspn(r->string, ":");
+    if (!n || n >= sizeof show_id) continue;
+    memcpy(show_id, r->string, n);
+    show_id[n] = 0;
+    if (strcmp(show_id, last)) {
+      ids = known_show_ids(m, episodes, show_id);
+      memcpy(last, show_id, n + 1);
+    }
+    int watched = cJSON_GetNumberValue(get(r, "play_count")) > 0;
+    if (ids && copy_ids_if_better(r, ids, "show_ids")) got += (size_t)watched;
+    else missing += (size_t)watched;
+  }
+  if (filled) *filled = got;
+  return missing;
+}
+int wetrakr_history_model_show_ids_row(WetrakrHistoryModel *m, const cJSON *row) {
+  int64_t show_id = 0;
+  int season, number;
+  char key[96];
+  const cJSON *ids = get(row, "show_ids");
+  if (!m || !cJSON_IsObject(ids) || !ids->child || !positive_id(row, "show_id", &show_id) ||
+      !nonnegative_int(row, "season_number", &season) || !nonnegative_int(row, "number", &number)) return 0;
+  snprintf(key, sizeof key, "%lld:%d:%d", (long long)show_id, season, number);
+  cJSON *record = index_get(&m->episodes, key);
+  return record && !cJSON_IsObject(get(record, "show_ids")) && copy_ids_if_better(record, ids, "show_ids");
+}
+
 static const cJSON *lookup(const WetrakrHistoryModel *m, const ObjIndex *idx, const char *key) {
   return m ? index_get(idx, key) : NULL;
 }

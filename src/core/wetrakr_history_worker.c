@@ -385,6 +385,47 @@ static int response_error_is_journal_expired(const cJSON *json) {
   return cJSON_IsString(error) && !strcmp(error->valuestring, "JOURNAL_EXPIRED");
 }
 
+/* The shows of the episodes the Journal told of: their ids are in the watched history (`from`: what changed since,
+ * NULL: all of it). Not getting them is no failure: they are asked for again at the next start of the worker. Returns
+ * how many watched episodes got them. */
+static size_t fetch_show_ids(const HistoryTask *task, WetrakrHistorySyncState *state, const char *from) {
+  static char given_up[WETRAKR_HISTORY_WORKER_SCOPE_CAP]; /* (one worker at a time) */
+  static size_t given_up_n;
+  size_t filled = 0, got = 0, missing = wetrakr_history_model_fill_show_ids(state->model, &filled);
+  if (!missing || (missing == given_up_n && !strcmp(given_up, state->scope))) return filled;
+  char after[WETRAKR_HISTORY_CURSOR_CAP] = "", since[WETRAKR_SYNC_STAMP_CAP * 3] = "";
+  if (from && !url_encode(from, since, sizeof since)) return filled;
+  size_t asked = missing;
+  int whole = 0;
+  for (int page = 0; missing && !whole && page < HISTORY_MAX_PAGES; page++) {
+    char url[WETRAKR_HISTORY_CURSOR_CAP * 3 + WETRAKR_SYNC_STAMP_CAP * 3 + 256];
+    if (!task_current(task) || !compact_history_url("episodes", after, url, sizeof url)) return filled;
+    size_t n = strlen(url);
+    if (*since) snprintf(url + n, sizeof url - n, "&from_date=%s", since);
+    HistoryHttp response;
+    cJSON *json = NULL;
+    int status = request_json(task, url, &json, &response), rows = cJSON_GetArraySize(json);
+    if (status != 200 || !cJSON_IsArray(json) || response.header_error) {
+      cJSON_Delete(json); http_clear(&response); break;
+    }
+    const cJSON *row;
+    cJSON_ArrayForEach(row, json) got += (size_t)wetrakr_history_model_show_ids_row(state->model, row);
+    snprintf(after, sizeof after, "%s", response.next_seen ? response.next : "");
+    whole = !after[0] || !rows;
+    cJSON_Delete(json); http_clear(&response);
+    size_t others = 0;
+    missing = wetrakr_history_model_fill_show_ids(state->model, &others);
+    got += others;
+  }
+  if (!from && whole && missing) {
+    snprintf(given_up, sizeof given_up, "%s", state->scope);
+    given_up_n = missing;
+  }
+  SB_DEBUG_LOG("[wetrakr-history] shows of %zu episode(s) asked for%s: %zu still without an id\n", asked,
+               from ? "" : " in the whole history", missing);
+  return filled + got;
+}
+
 static int journal_catchup(const HistoryTask *task, WetrakrHistorySyncState *state,
                            const char *path, size_t *applied_total, int finish_bootstrap) {
   unsigned page = 1;
@@ -479,6 +520,8 @@ static int journal_catchup(const HistoryTask *task, WetrakrHistorySyncState *sta
     page++;
   }
   if (!wetrakr_journal_cursor_set_visible(&state->journal_cursor, target_visible)) return 0;
+  (void)fetch_show_ids(task, state, from_date);
+  if (!task_current(task)) return -2;
   if (finish_bootstrap && !wetrakr_history_state_finish(state)) return 0;
   return save_state(state, path) ? 1 : 0;
 }
@@ -637,6 +680,16 @@ static int run_bootstrap(const HistoryTask *task, const char *scope,
     if (!loaded) state = wetrakr_history_state_new(scope);
     if (!state) { snprintf(message, message_cap, "could not allocate history state"); return 0; }
     if (state->phase == WETRAKR_HISTORY_SYNC_READY && state->shows_done) {
+      /* Episodes left out of the Library for want of these: all is gone through once more, now that they have them */
+      if (fetch_show_ids(task, state, NULL)) {
+        state->library_snapshot_applied = 0;
+        if (!task_current(task) || !save_state(state, path)) {
+          int current = task_current(task);
+          wetrakr_history_state_free(state);
+          snprintf(message, message_cap, "could not keep the shows of the watched episodes");
+          return current ? 0 : -1;
+        }
+      }
       int counted = model_counts(state, movie_count, episode_count);
       if (!counted) {
         wetrakr_history_state_free(state);

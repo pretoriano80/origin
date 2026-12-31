@@ -150,6 +150,28 @@ int main(void) {
         "season membership inherits parent show external IDs from the show map");
   cJSON_Delete(eventJson);
 
+  /* a show the Journal names by WeTrakr's number alone */
+  static const char *const told[] = { "1", "2" };
+  for (int i = 0; i < 2; i++) {
+    char text[400];
+    snprintf(text, sizeof text, "{\"entry_id\":\"n%s\",\"category\":\"watched\",\"status\":\"added\","
+             "\"action_at\":\"2026-12-08T11:00:00Z\",\"type\":\"episode\",\"id\":80%s,\"media_id\":80,\"season_number\":1,"
+             "\"number\":%s,\"play_id\":\"n-%s\",\"watched_at\":\"2026-12-08T10:00:00Z\"}", told[i], told[i], told[i], told[i]);
+    eventJson = parse_event(text, &event, &eventResult);
+    check(wetrakr_history_model_apply_journal(model, seen, &event) == WETRAKR_HISTORY_APPLIED, "an episode of a new show");
+    cJSON_Delete(eventJson);
+  }
+  size_t filled = 9;
+  check(wetrakr_history_model_fill_show_ids(model, &filled) == 2 && filled == 0, "both wait for the show's ids");
+  cJSON *none = parse("{\"type\":\"episode\",\"show_id\":80,\"show_ids\":{},\"season_number\":1,\"number\":2}"),
+        *other = parse("{\"type\":\"episode\",\"show_id\":8,\"show_ids\":{\"imdb\":\"tt8\"},\"season_number\":1,\"number\":1}"),
+        *ids_row = parse("{\"type\":\"episode\",\"show_id\":80,\"show_ids\":{\"imdb\":\"tt80\"},\"season_number\":1,\"number\":2}");
+  check(!wetrakr_history_model_show_ids_row(model, none) && !wetrakr_history_model_show_ids_row(model, other),
+        "a row with no id, and one of another show, give nothing");
+  check(wetrakr_history_model_show_ids_row(model, ids_row) == 1 &&
+        wetrakr_history_model_fill_show_ids(model, &filled) == 0 && filled == 1, "one row is enough for all its episodes");
+  cJSON_Delete(none); cJSON_Delete(other); cJSON_Delete(ids_row);
+
   cJSON *serialized = wetrakr_history_model_to_json(model);
   WetrakrHistoryModel *roundtrip = serialized ? wetrakr_history_model_from_json(serialized) : NULL;
   check(roundtrip != NULL, "model survives JSON persistence round trip and rebuilds indexes");

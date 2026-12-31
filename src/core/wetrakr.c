@@ -2305,6 +2305,9 @@ static int history_apply_batch_now(time_t now) {
     const cJSON *ids = cJSON_GetObjectItemCaseSensitive(first, "ids");
     const char *remoteShow = js_str(first, "remote_id", "");
     if (!cJSON_IsObject(ids) || !remoteShow[0] || js_bool(first, "unresolved", 0)) {
+      if (js_bool(first, "watched", 0))
+        SB_DEBUG_LOG("[wetrakr-history] show %s: WeTrakr gave no id to find it by, %d episode(s) not applied\n",
+                     remoteShow, count);
       cJSON_Delete(updates);
       goto advance_manifest_page;
     }

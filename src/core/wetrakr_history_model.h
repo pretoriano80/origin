@@ -51,6 +51,14 @@ WetrakrHistoryResult wetrakr_history_model_apply_journal(
     WetrakrHistoryModel *model, WetrakrHistorySeen *seen,
     const WetrakrWatchedJournalEntry *event);
 
+/* A Journal row names an episode's show by WeTrakr's own number alone, and the Library
+ * finds a show by its IMDb or TMDB one. fill_show_ids gives such episodes the ids known
+ * from the show or from another episode of it (*filled, may be NULL: how many watched
+ * episodes got them) and returns how many watched ones still have none. show_ids_row
+ * takes them from a compact watched/history/episodes row; 1 when its episode got them. */
+size_t wetrakr_history_model_fill_show_ids(WetrakrHistoryModel *model, size_t *filled);
+int wetrakr_history_model_show_ids_row(WetrakrHistoryModel *model, const cJSON *row);
+
 const cJSON *wetrakr_history_model_movie(const WetrakrHistoryModel *model, int64_t movie_id);
 const cJSON *wetrakr_history_model_episode(const WetrakrHistoryModel *model, int64_t show_id,
                                            int season, int episode);

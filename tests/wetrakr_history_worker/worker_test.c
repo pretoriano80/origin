@@ -69,6 +69,20 @@ static const char *journal_page_two =
   "\"ids\":{\"tmdb\":550},\"play_id\":\"movie-play-4\","
   "\"watched_at\":\"2026-12-23T11:30:00.000Z\"}]}";
 
+/* A show begun after the first sync: the Journal has its number at WeTrakr and no id */
+static const char *journal_new_show =
+  "{\"retention_days\":30,\"visible_until\":\"2026-12-25T12:00:10.000Z\",\"journal\":["
+  "{\"entry_id\":\"f001\",\"category\":\"watched\",\"status\":\"added\","
+  "\"action_at\":\"2026-12-25T12:00:01.000Z\",\"type\":\"episode\",\"id\":61,"
+  "\"media_id\":600,\"season_number\":1,\"number\":1,\"play_id\":\"new-play-1\","
+  "\"watched_at\":\"2026-12-25T11:00:00.000Z\"},"
+  "{\"entry_id\":\"f002\",\"category\":\"watched\",\"status\":\"added\","
+  "\"action_at\":\"2026-12-25T12:00:02.000Z\",\"type\":\"episode\",\"id\":62,"
+  "\"media_id\":600,\"season_number\":1,\"number\":2,\"play_id\":\"new-play-2\","
+  "\"watched_at\":\"2026-12-25T11:30:00.000Z\"}]}";
+static const char *episodes_since;
+static char last_episode_url[4096];
+
 static int send_response(NetHdrSink hs, NetSink sink, void *ud, int status,
                          const char *headers, const char *body) {
   char line[256];
@@ -115,6 +129,9 @@ int net_pipe_sync(const char *url, const char *headers, int head,
   }
   if (strstr(url, "/watched/history/episodes")) {
     episode_calls++;
+    snprintf(last_episode_url, sizeof last_episode_url, "%s", url);
+    if (scenario == 9)
+      return episodes_since ? send_response(hs, sink, ud, 200, "Content-Type: application/json", episodes_since) : 0;
     return send_response(hs, sink, ud, 200, "Content-Type: application/json", episode_page);
   }
   if (strstr(url, "/sync/tracking/watched/shows")) {
@@ -129,6 +146,9 @@ int net_pipe_sync(const char *url, const char *headers, int head,
   }
   if (strstr(url, "/sync/journal")) {
     journal_calls++;
+    if (scenario == 9)
+      return send_response(hs, sink, ud, 200, "Content-Type: application/json\nX-Pagination-Page-Count: 1",
+                           journal_new_show);
     if (scenario == 7)
       return send_response(hs, sink, ud, 400, "Content-Type: application/json",
           "{\"error\":\"JOURNAL_EXPIRED\",\"message\":\"expired\"}");
@@ -173,6 +193,73 @@ static int wait_worker(WetrakrHistoryWorkerResult *result, char *message, size_t
     usleep(1000);
   }
   return 0;
+}
+
+/* how many episodes of show 600 have its ids in the saved state; `strip`: take them out, as an older version left it */
+static int new_show_ids(const char *path, const char *scope, int strip, int *applied) {
+  WetrakrHistorySyncState *state = NULL;
+  int n = 0;
+  if (wetrakr_history_state_load_file(path, scope, &state) != 1) return -1;
+  *applied = state->library_snapshot_applied;
+  cJSON *model = wetrakr_history_model_to_json(state->model), *r;
+  cJSON_ArrayForEach(r, cJSON_GetObjectItemCaseSensitive(model, "episodes")) {
+    if (strncmp(r->string, "600:", 4)) continue;
+    n += cJSON_IsObject(cJSON_GetObjectItemCaseSensitive(r, "show_ids"));
+    if (strip) cJSON_DeleteItemFromObjectCaseSensitive(r, "show_ids");
+  }
+  if (strip) {
+    wetrakr_history_model_free(state->model);
+    state->model = wetrakr_history_model_from_json(model);
+    state->library_snapshot_applied = 1;
+    check(state->model && wetrakr_history_state_save_file(state, path), "a state as an older version left it");
+  } else cJSON_Delete(model);
+  wetrakr_history_state_free(state);
+  return n;
+}
+static void new_show_test(void) {
+  char dir[] = "/tmp/wetrakr-history-newshow-XXXXXX", scope[65], path[1200], message[256], got[65];
+  WetrakrHistoryWorkerResult result;
+  size_t m, e, j;
+  int applied = 0;
+  check(mkdtemp(dir) && wetrakr_sync_scope_hash("42", "nuvio", "new-show", scope), "a place for the new show");
+  snprintf(path, sizeof path, "%s/wetrakr.history.%s.json", dir, scope);
+#define RUN() (wetrakr_history_worker_start("client-test", "token-test", 11, 3, "nuvio", "new-show", dir) == 1 && \
+               wait_worker(&result, message, sizeof message, got, &m, &e, &j) && result > 0)
+  static const char *both =
+    "[{\"type\":\"episode\",\"id\":61,\"show_id\":600,\"show_ids\":{\"imdb\":\"tt600\"},\"season_number\":1,"
+    "\"number\":1,\"play_id\":\"new-play-1\",\"watched_at\":\"2026-12-25T11:00:00.000Z\"}]";
+  scenario = 3;
+  activities_json = "{\"journal_visible_until\":\"2026-12-23T12:00:00.000Z\",\"movies\":{},\"shows\":{},\"episodes\":{}}";
+  check(RUN(), "the first sync, before the show");
+
+  scenario = 9;
+  episode_calls = 0;
+  episodes_since = both;
+  activities_json = "{\"journal_visible_until\":\"2026-12-25T12:00:10.000Z\","
+                    "\"movies\":{\"last_tracking_watched_at\":\"2026-12-25T12:00:02.000Z\"},"
+                    "\"shows\":{\"last_tracking_watched_at\":\"2026-12-25T12:00:02.000Z\"},"
+                    "\"episodes\":{\"last_tracking_watched_at\":\"2026-12-25T12:00:02.000Z\"}}";
+  check(RUN(), "two episodes of a new show");
+  check(episode_calls == 1 && strstr(last_episode_url, "from_date="), "its ids: only what changed since is asked for");
+  check(new_show_ids(path, scope, 1, &applied) == 2, "both episodes have the show's ids, from one row of it");
+
+  episode_calls = 0;
+  episodes_since = NULL;
+  check(RUN(), "no answer to it is no failure of the sync");
+  check(new_show_ids(path, scope, 0, &applied) == 0 && applied && episode_calls == 1, "nothing changed then");
+  episodes_since = both;
+  check(RUN(), "episodes an older version left without ids");
+  check(episode_calls == 2 && !strstr(last_episode_url, "from_date="), "looked for in the whole history");
+  check(new_show_ids(path, scope, 0, &applied) == 2 && !applied, "they have them, and all goes to the Library once more");
+  check(RUN() && episode_calls == 2, "asked for once");
+
+  new_show_ids(path, scope, 1, &applied);
+  episodes_since = "[]";
+  check(RUN() && RUN() && episode_calls == 3, "a show WeTrakr has no id for is not asked for again and again");
+  check(new_show_ids(path, scope, 0, &applied) == 0 && applied, "and nothing is sent again for it");
+#undef RUN
+  unlink(path);
+  rmdir(dir);
 }
 
 int main(void) {
@@ -546,6 +633,7 @@ int main(void) {
         "resume continues at the saved watched-shows cursor without refetching page one");
 
   rmdir(dir5);
+  new_show_test();
   printf("%d failure(s)\n", failures);
   return failures ? 1 : 0;
 }

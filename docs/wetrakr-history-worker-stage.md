@@ -20,6 +20,8 @@ All requests are sequential and use the authenticated headers `wetrakr-api-key`,
 6. It catches up with `GET /sync/journal?category=watched&limit=1000&page=N&from_date=...`, starting strictly after the captured boundary. The `from_date` remains fixed across all pages in one walk. Journal entries are ordered by `action_at`, then `entry_id`; overlap on a resumed walk is filtered against the durable tuple cursor and exact play IDs.
 7. The worker advances to the response's `visible_until` only after all pages up to the captured visibility boundary have been processed, releases the temporary play-ID set, and persists the READY state.
 
+A Journal episode row names its show by WeTrakr's own number (`media_id`) alone, while the Library finds a show by its IMDb or TMDB id. When the model has neither the show nor another episode with its ids, the worker reads them (`show_ids`) from `watched/history/episodes?compact=true`, with the `from_date` of the Journal walk. Episodes that still have none, or were left that way by an older version, are looked for in the whole history at the next start of the worker. Once those have them, `library_snapshot_applied` is cleared, so that everything is laid over the Library once more. What WeTrakr has no ids for is asked for once per launch, and named in the debug log.
+
 The API's `JOURNAL_EXPIRED` response causes one safe full bootstrap restart. This is safe because this stage has not applied any partial data to Origin's Library; a fresh compact snapshot represents current WeTrakr watched state.
 
 ## Threading and device load
