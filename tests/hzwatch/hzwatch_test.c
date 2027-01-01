@@ -75,9 +75,9 @@ int main(void) {
   /* from Live TV: 50 at first; the TV goes back to 60 and so does the app */
   fresh(1);
   screen = 50;
-  run(2);
-  CHECK(starts == 0); /* (not before 3 s without a key) */
-  run(4);
+  run(0.9);
+  CHECK(starts == 0); /* (not while keys are pressed) */
+  run(0.5);
   CHECK(pace == 50 && reads == 1);
   screen = 60;
   run(20);
@@ -90,6 +90,22 @@ int main(void) {
   key();
   run(600);
   CHECK(reads == n); /* at 60: left in peace */
+
+  /* moving about after Live TV, a key every 1.4 s: known at the first pause, not at the first quiet minute */
+  fresh(1);
+  screen = 50;
+  for (int i = 0; i < 2; i++) {
+    key();
+    run(1.4);
+  }
+  CHECK(pace == 50 && reads == 1);
+  /* frames of uneven length say nothing, nor do the app's own 60 */
+  fresh(1);
+  for (int i = 0; i < 20; i++) {
+    key();
+    run(1.4);
+  }
+  CHECK(pace == 60 && reads == 0);
 
   /* a screen at 48 for good: looked at less and less, and never while the app is left alone */
   fresh(1);
@@ -154,7 +170,7 @@ int main(void) {
   /* a key stops a reading at once, and it is made later */
   fresh(1);
   screen = 50;
-  run(3.3);
+  run(1.1);
   CHECK(waits == 1);
   key();
   run(0.1);

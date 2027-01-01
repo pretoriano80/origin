@@ -24,6 +24,18 @@ unsigned img_far_score(int row, int focusRow, unsigned age) {
                                 : (unsigned)(focusRow - row);
   return (d << 20) | (age < 0xfffffu ? age : 0xfffffu); /* (32 bits: 64 broke the ARM compiler) */
 }
+int img_budget_most(int memMb) {
+  return memMb / 6;
+}
+int img_budget_for(int memMb, int want) {
+  if (memMb <= 0)
+    return 0;
+  if (want > 0)
+    return want < img_budget_most(memMb) ? want : img_budget_most(memMb);
+  /* pictures under the RAM the TV has (the shared atlas, backdrop and text add ~20 MB). A full Home of crops is ~390
+     MB: the C1 (2.6 GB, 500 MB idle) keeps ~20 rows, a PC all. */
+  return memMb < 1200 ? 40 : memMb < 2000 ? 128 : memMb < 3000 ? 256 : 384;
+}
 long img_wait_cap(long budget) {
   if (budget >= IMG_WAIT_ROOMY)
     return 96L * 1024 * 1024;

@@ -19,7 +19,7 @@ static const char *const KEYS[] = {
   "watchNextCats", "iconTitle", "titleHide", "reduceMotion", "cardGrow", "cardDelay", "posterShine", "ssDelay",
   "uiScale", "screenFit", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab", "liveOpen",
   "liveAddon", "homeRows", "catalogueRows", "homeCollections", "homeLayout", "heroSource", "searchFrom", "sugLang",
-  "services", "addonMeta", "libSort", "uiSound", "uiSoundVol",
+  "services", "addonMeta", "libSort", "libPick", "uiSound", "uiSoundVol",
   /* recommendations and trailers */
   "recsOn", "recsRegion", "recsHideCinema", "recsPaused", "recsNoAnime", "bgPreview", "bgTrailer", "bgTrailerVol",
   "trailerLang", "trailerQuality",
@@ -37,8 +37,8 @@ static const char *const KEYS[] = {
   "subsShownLanguages", "subsEdge", "subsFileFirst", "subsForced", "subsFont", "subsFontName", "subsFontPath",
   "subsNeeded", "subsHdrOpacity",
   /* the app */
-  "persistentCache", "persistentCachePct", "imgDecode", "updAuto", "nerdStats", "debugLogs", "partyOn", "askProfile",
-  "wetrakrAutoImport", "torboxDelete"
+  "persistentCache", "persistentCachePct", "imgDecode", "imgMemory", "updAuto", "nerdStats", "debugLogs", "partyOn",
+  "askProfile", "wetrakrAutoImport", "torboxDelete"
 };
 /* one for each addon, catalogue, language or drive. whole: those not in the file are taken out */
 static const struct {

@@ -178,6 +178,20 @@ int main(int argc, char **argv) {
   for (int w = 0; w < 30 && !state_has(d, "\"p2\""); w++)
     SDL_Delay(100);
   CHECK(state_has(d, "\"p2\"") && state_has(d, "\"marker\":\"v5\""), "another change saves the lazy one with it");
+  /* keys being pressed: the save waits, but not for ever, and not one wanted at once */
+  store_set("marker", "v6");
+  store_busy(1);
+  dirtyAt = SDL_GetTicks() - SAVE_WAIT_MS - 1000;
+  store_pump();
+  CHECK(dirty, "a change waits while keys are pressed");
+  dirtyAt = SDL_GetTicks() - SAVE_WAIT_MS - HOLD_MS - 1;
+  store_pump();
+  CHECK(!dirty, "and is saved after a few seconds all the same");
+  store_set("marker", "v7");
+  store_soon();
+  store_pump();
+  CHECK(!dirty, "one wanted at once does not wait");
+  store_busy(0);
   store_set("marker", "soon"); /* (the next frame, not a second and a half later, and by the writer thread) */
   store_soon();
   store_pump();

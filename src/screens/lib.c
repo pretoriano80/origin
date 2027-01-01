@@ -154,7 +154,12 @@ int lib_ph_channels(void) {
 static int channels_wanted(void) {
   return L.counts[CHANNELS] > 0 || !strcmp(store_get("liveTab", "false"), "true");
 }
+static int pick_wanted(void) { /* Settings > Tabs and search > Pick for me */
+  return strcmp(store_get("libPick", "true"), "false") != 0;
+}
 static int filter_on(int i) {
+  if (i == PICK)
+    return pick_wanted();
   return i != CHANNELS || L.tab == CHANNELS || channels_wanted();
 }
 static float card_h(void) {
@@ -555,7 +560,7 @@ static void rail_labels(void) {
   pad = clampf(pad, 0, PAD);
   for (int i = 0; i < NF; i++)
     L.lw[i] += 2 * pad + (L.cntOn ? 10 + text_width(L.cnt[i], 26, 500, 0) : 0);
-  L.lw[PICK] = ICON;
+  L.lw[PICK] = pick_wanted() ? ICON : -16; /* (gone with the gap beside it) */
   if (!L.sortWords)
     L.lw[TYB] = L.lw[NB - 1] = ICON;
 }
@@ -853,7 +858,8 @@ static int key(int k) {
       L.idx -= COLS;
     else {
       L.zone = 0;
-      L.ri = L.idx == COLS - 1 ? PICK : L.tab; /* (above the last column: the way there that keeps the category) */
+      L.ri = L.idx == COLS - 1 ? (pick_wanted() ? PICK : TYB)
+                               : L.tab; /* (above the last column: the way there that keeps the category) */
     }
   } else if (k == K_BACK)
     return 0;

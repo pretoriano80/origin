@@ -160,16 +160,19 @@ static const MapRow TABS[] = {
   { "__pageCatalogue", "Catalogue rows", 1, 0 },
   { "browseFilters", NULL, 1, 0 },
   { "browseLayout", NULL, 1, 0 },
+  { "libPick", NULL, 1, 0 },
   H("Search"),
   { "searchFrom", NULL, 1, 0 },
   { "sugLang", NULL, 1, 0 },
 };
 static const MapRow LOOK[] = {
-  { "uiLang", NULL, 1, 0 },      { "__keys", NULL, 1, 0 },       H("Style"),
-  { "accent", NULL, 1, 0 },      { "uiScale", NULL, 0, 0 },      { "posterCards", NULL, 0, 0 },
-  { "titleHide", NULL, 1, 0 },   H("Movement and sound"),        { "cardGrow", NULL, 0, 0 },
-  { "posterShine", NULL, 0, 0 }, { "reduceMotion", NULL, 1, 0 }, { "uiSound", NULL, 0, 0 },
-  { "uiSoundVol", NULL, 0, 1 },  { "ssDelay", NULL, 0, 0 },      ADVANCED,
+  { "accent", NULL, 1, 0 },      { "uiScale", NULL, 0, 0 },
+  { "posterCards", NULL, 0, 0 }, { "titleHide", NULL, 1, 0 },
+  { "uiLang", NULL, 1, 0 },      { "__keys", NULL, 1, 0 },
+  H("Movement and sound"),       { "cardGrow", NULL, 0, 0 },
+  { "posterShine", NULL, 0, 0 }, { "reduceMotion", NULL, 1, 0 },
+  { "uiSound", NULL, 0, 0 },     { "uiSoundVol", NULL, 0, 1 },
+  { "ssDelay", NULL, 0, 0 },     ADVANCED,
   { "screenFit", NULL, 1, 0 },
 };
 static const MapRow WETRAKR[] = {
@@ -237,6 +240,7 @@ static const MapRow ABOUT[] = {
   { "__guide", NULL, 1, 0 },
   { "__support", NULL, 1, 0 },
   ADVANCED,
+  { "imgMemory", NULL, 1, 0 },
   { "imgDecode", NULL, 1, 0 },
   { "nerdStats", NULL, 1, 0 },
 };
@@ -260,7 +264,8 @@ static const MapPage PAGES[PG_N] = {
                  ROWS(CARDS) },
   [PG_TABS] = { SEC_SCREENS, -1, "Tabs and search", "set_tabs", "The tabs shown, filters and search", NULL,
                 ROWS(TABS) },
-  [PG_LOOK] = { SEC_SCREENS, -1, "Appearance", "set_look", "Language, colours, movement and sound", NULL, ROWS(LOOK) },
+  [PG_LOOK] = { SEC_SCREENS, -1, "Appearance", "set_look", "Language, colours, movement and sound", "look",
+                ROWS(LOOK) },
   [PG_WETRAKR] = { SEC_SYNC, -1, "WeTrakr", "g_sync", "Keeps your accounts in step", "sync", ROWS(WETRAKR) },
   [PG_HISTORY] = { SEC_SYNC, -1, "Trakt and Simkl", "similar", "Share what you finish there", NULL, ROWS(HISTORY) },
   [PG_PROFILE] = { SEC_ACCOUNT, -1, "Profile and account", "set_acct", "Stremio or Nuvio, and your profiles", NULL,

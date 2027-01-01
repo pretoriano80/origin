@@ -20,6 +20,7 @@
 #endif
 #include "screens/board.h"
 #include "platform/plat.h"
+#include "ui/img_policy.h"
 #if SB_MATCH_RATE
 #include "platform/tvos/displayrate.h"
 #endif
@@ -86,6 +87,7 @@
 #define SUP_H 420.0f
 #define LOOK_H 156.0f
 #define LOOK_PICK_H (LOOK_H + 12.0f)
+#define SUBS_H 210.0f
 #define SUBIN 52.0f /* a sub-setting: set in under the one it belongs to */
 #define ORD_HINT_H 64.0f /* the advanced ranking's page: its hint line above the rows */
 #if SB_PRECISE_POINTER_NAV
@@ -574,17 +576,20 @@ static Setting usbBase[7]; /* the cache, its expiry, emptying it, its size; read
                               an EXT4 drive */
 static Setting subsS[17];
 static Setting audS[5];
-static Setting lookS[20]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher
-                             row: 13, the next episodes' time and row, My List, the two browse filter rows) */
+static Setting
+    lookS[21]; /* (7 everywhere, a TV's Title page, Cards grow, Screensaver, Text size, Screen fit, launcher
+                  row: 13, the next episodes' time and row, My List, the two browse filter rows, Pick for me) */
 enum {
 #if SB_WEBOS
   PERF_CACHE,
   PERF_CACHE_PCT,
 #endif
   PERF_DECODE,
+  PERF_PICS,
   PERF_N
 };
 static Setting perfS[PERF_N];
+static int perfN = PERF_N;
 static Setting upcomingBase; /* Upcoming episodes' row */
 static Setting videosBase; /* the Videos tab's switch */
 static Setting tabS[8]; /* (after the six switches: what a channel opens, not on a phone, and the Live TV addon, with
@@ -2483,6 +2488,8 @@ static void find_again(void) { /* what was found, as the rows are now */
 static const Opt IMG_DECODE[] = { { "auto", "Automatic" },
                                   { "balanced", "Balanced (2 at a time)" },
                                   { "faster", "Faster (CPU-based limit)" } };
+static const Opt IMG_MEMORY[] = { { "auto", "Automatic" }, { "64", "64 MB" },   { "96", "96 MB" },  { "128", "128 MB" },
+                                  { "192", "192 MB" },     { "256", "256 MB" }, { "384", "384 MB" } };
 #if SB_WEBOS
 static const Opt PCACHE_MODE[] = { { "auto", "Auto (10%)" }, { "custom", "Custom" }, { "off", "Off" } };
 static const Opt PCACHE_PCT[] = { { "20", "20%" }, { "30", "30%" }, { "40", "40%" }, { "50", "50%" } };
@@ -2547,6 +2554,23 @@ static void perf_opts(void) {
         "Automatic keeps the device safeguards. Balanced limits decoding to two images. "
         "Faster uses the normal CPU-based limit. Restart Origin to apply.",
         IMG_DECODE, 3, "auto");
+  char n[12];
+  int mem = plat_mem_total_mb(), nc = 1;
+  while (nc < (int)(sizeof IMG_MEMORY / sizeof *IMG_MEMORY) && atoi(IMG_MEMORY[nc].v) <= img_budget_most(mem))
+    nc++; /* (only what this device has room for) */
+  snprintf(n, sizeof n, "%d", img_budget_for(mem, 0));
+  set_s(
+      &perfS[PERF_PICS], "imgMemory", T("Memory for pictures"),
+      T1("More keeps more posters ready, so the rows come back at once. Automatic goes by this device's memory: {n} MB",
+         "n", n),
+      IMG_MEMORY, nc, "auto");
+  perfS[PERF_PICS].raw = 1;
+  perfN = mem > 0 ? PERF_N : PERF_PICS; /* (the last one: gone where the RAM cannot be read) */
+}
+static void pictures_room(void) {
+  int mb = img_budget_for(plat_mem_total_mb(), atoi(store_get("imgMemory", "auto")));
+  if (mb)
+    img_set_budget_mb(mb);
 }
 static int building, built; /* (the pages are put together at its end) */
 static void build(void) {
@@ -2786,6 +2810,8 @@ static void build(void) {
     set_s(&lookS[nlook++], "browseFilters", "Browse filters", "Automatic shows filters on browsing pages only", FILTERS,
           3, "auto");
   }
+  set_s(&lookS[nlook++], "libPick", "Pick for me in My List", "A button that opens one of your titles at random", OO, 2,
+        "true");
 #if SB_WATCH_NEXT && !SB_WEBOS /* (there it is a page of its own: card_opts) */
   if (plat_watch_next_ok())
     set_s(&lookS[nlook++], "watchNextRow", "Continue Watching on the TV's home screen",
@@ -2889,7 +2915,7 @@ static void build(void) {
   best_caps_probe(caps_known, NULL); /* (the Dolby Vision row, once the TV has said) */
 }
 /* ---- the pages: the rows made above, each in the place setmap.c gives it ---- */
-static int perfN = PERF_N, oneN = 1, linkN = 2;
+static int oneN = 1, linkN = 2;
 static const struct {
   Setting *s;
   int *n;
@@ -3091,8 +3117,19 @@ static const char *cur_val(const Setting *o) {
 static int is_switch(const Setting *o) {
   return !o->action && !o->info && o->nopts == 2 && !strcmp(o->opts[0].v, "true") && !strcmp(o->opts[1].v, "false");
 }
+static int is_sub_look(const Setting *o) { /* one the subtitles' preview shows */
+  static const char *const K[] = { "subtitleSize", "subsColor",   "subsEdge", "subsOutlineColor",
+                                   "subsBgStyle",  "subsOpacity", "subsPos" };
+  for (size_t i = 0; i < sizeof K / sizeof *K; i++)
+    if (!strcmp(o->k, K[i]))
+      return 1;
+  return 0;
+}
+static float pick_top(const Setting *o) { /* what stands over the choices of a setting */
+  return o == &lookS[0] ? LOOK_PICK_H : is_sub_look(o) ? SUBS_H + 12 : ordMode ? ORD_HINT_H : 0;
+}
 /* what the keys do on the row in focus: the hints at the bottom say no more than that */
-enum { HINT_VALUES, HINT_LIST, HINT_SWITCH, HINT_OPEN, HINT_DO, HINT_NONE };
+enum { HINT_LIST, HINT_SWITCH, HINT_OPEN, HINT_DO, HINT_NONE };
 static int row_hint(void) {
   if (wnBtn && cats[S.cat].id == PG_ABOUT)
     return HINT_OPEN; /* What's new */
@@ -3104,7 +3141,7 @@ static int row_hint(void) {
   if (!strcmp(o->k, "autoBestOrder") || !strcmp(o->k, "autoAddonOrder") || rows_order_row(o) || is_ticks(o) ||
       rows_ticks_row(o) || is_own_ticks(o) || !strcmp(o->k, "uiLang") || is_track_language(o) || is_font_row(o))
     return HINT_LIST;
-  return is_adv(o) || is_link(o) ? HINT_OPEN : o->action ? HINT_DO : is_switch(o) ? HINT_SWITCH : HINT_VALUES;
+  return is_adv(o) || is_link(o) ? HINT_OPEN : o->action ? HINT_DO : is_switch(o) ? HINT_SWITCH : HINT_LIST;
 }
 static const char *tail(const Setting *o) { /* an action's words on the right: a page to open has only the arrow */
   return is_adv(o) ? T(cur_val(o)[0] == '1' ? "Hide" : "Show") : is_link(o) ? "" : NULL;
@@ -3621,6 +3658,8 @@ int settings_apply_pref(const char *k, const char *v) {
     play_layout();
   if (!strcmp(k, "accent"))
     accent_apply();
+  if (!strcmp(k, "imgMemory"))
+    pictures_room();
   return 1;
 }
 static void ab_tick(void) {
@@ -3958,6 +3997,8 @@ static void set_val(Setting *o, const char *v, int dir) {
     screen_fit_set(v);
   if (!strcmp(o->k, "accent"))
     accent_apply();
+  if (!strcmp(o->k, "imgMemory"))
+    pictures_room();
   /* only the row changes: a value slides in from the side pressed */
   if (S.idx < MAXROWS && !is_switch(o)) {
     RowA *r = &S.ra[S.idx];
@@ -3970,8 +4011,7 @@ static void set_val(Setting *o, const char *v, int dir) {
 
 /* ---- layout ---- */
 static float about_h(void);
-static float right_w(const Setting *o,
-                     int focused) { /* what sits right of the words: a switch, a value with its arrows */
+static float right_w(const Setting *o) { /* what sits right of the words: a switch, a value with its arrow */
   if (ab_busy(o))
     return 24 + 300; /* the live speed and its ring */
   if (is_switch(o) && !o->action && !o->info)
@@ -3982,8 +4022,7 @@ static float right_w(const Setting *o,
     return 0;
   char vb[128];
   const char *vt = val_text(o, vb, sizeof vb);
-  return 24 + text_width(vt, 26, 600, 0) + text_width(" \xe2\x80\xba", 26, 600, 0) +
-         (focused && !is_adv(o) ? text_width("\xe2\x80\xb9 ", 26, 600, 0) : 0);
+  return 24 + text_width(vt, 26, 600, 0) + text_width(" \xe2\x80\xba", 26, 600, 0);
 }
 #define DS_PX \
   24 /* a setting's description: 24 px on 32 px lines, at most DS_MAX of them (three hold the English ones) */
@@ -4022,7 +4061,7 @@ static int ds_lines(const Setting *o) {
   if (!o->ds[0] || !keep_ds(o))
     return 0;
   /* the width draw_row has for them, at its narrowest: with the focus's arrow, and set in */
-  float w = CLW - 48 - right_w(o, 1) - (o->sub ? SUBIN : 0);
+  float w = CLW - 48 - right_w(o) - (o->sub ? SUBIN : 0);
   int n = text_wrap_count(o_ds(o), w, DS_MAX, DS_PX, 400, 0);
   return n < 1 ? 1 : n;
 }
@@ -4038,7 +4077,7 @@ typedef struct {
   unsigned lay, lg;
   int busy, nl;
   char v[256], vt[128];
-  float rw[2], aw, bw, vw;
+  float rw, aw;
 } RowC;
 static RowC rowC[MAXROWS];
 static unsigned layVer;
@@ -4053,14 +4092,11 @@ static const RowC *row_c(const Setting *o, int i) {
   c->lg = i18n_gen();
   c->busy = busy;
   snprintf(c->v, sizeof c->v, "%s", cur ? cur : "");
-  c->rw[0] = right_w(o, 0);
-  c->rw[1] = right_w(o, 1);
+  c->rw = right_w(o);
   c->nl = ds_lines(o);
   char vb[128];
   snprintf(c->vt, sizeof c->vt, "%s", val_text(o, vb, sizeof vb));
   c->aw = text_width(" \xe2\x80\xba", 26, 600, 0);
-  c->bw = text_width("\xe2\x80\xb9 ", 26, 600, 0);
-  c->vw = text_width(c->vt, 26, 600, 0);
   return c;
 }
 static void layout(void) {
@@ -4088,7 +4124,8 @@ static void layout(void) {
   S.prevH = !c->prev                    ? 0
             : !strcmp(c->prev, "about") ? about_h() + 14
             : !strcmp(c->prev, "sync")  ? SYNC_H + 14
-                                        : 210 + 14;
+            : !strcmp(c->prev, "look")  ? LOOK_H + 14
+                                        : SUBS_H + 14;
   y = HEADH + 18 + S.prevH;
   S.optN = c->n < MAXROWS ? c->n : MAXROWS;
   int same = S.raShown == c->id;
@@ -5147,24 +5184,12 @@ static int key(int k) {
     find_go(atoi(op->k + 4));
   else if (k == K_RIGHT && op && op->action)
     nudge_start(&S.nudge, k);
-  else if ((k == K_LEFT || k == K_RIGHT) && op && !op->action &&
-           op->nopts > 0) { /* flick through the values: applied at once */
-    if (!strcmp(op->k, "uiLang") || !strncmp(op->k, "recsLang", 8) || is_track_language(op) || is_font_row(op)) {
+  else if (k == K_RIGHT && op && !op->action && op->nopts > 0) {
+    /* Left and Right move, and never change a value: passing by, one press made the picture size Zoom */
+    if (is_switch(op))
+      nudge_start(&S.nudge, k);
+    else
       open_pick();
-      return 1;
-    } /* language preferences use the full picker */
-    if (is_switch(op)) {
-      set_val(op, k == K_RIGHT ? "true" : "false", 0);
-      return 1;
-    }
-    const char *cur = cur_val(op);
-    int ci = 0;
-    for (int i = 0; i < op->nopts; i++)
-      if (!strcmp(op->opts[i].v, cur))
-        ci = i;
-    ci = (ci + (k == K_RIGHT ? 1 : -1) + op->nopts) % op->nopts;
-    set_val(op, op->opts[ci].v, app_mirror_key(k) == K_RIGHT ? 1 : -1);
-    return 1;
   } else if (k == K_LEFT)
     rows_back();
   else if (k == K_OK && op) {
@@ -5587,7 +5612,7 @@ static void tick(float dt) {
         oz && S.idx < cats[S.cat].n && cats[S.cat].row[S.idx].o->off ? WHITE_A(46) : SET_FOCUS);
   if (S.zone == 2) {
     const Setting *o = pick_setting();
-    float height = PKH - (o == &lookS[0] ? LOOK_PICK_H : ordMode ? ORD_HINT_H : 0);
+    float height = PKH - pick_top(o);
     float pb = S.pick * 72.0f + 68, pt = o->nopts * 72.0f - ROWGAP + 28, py = 0;
     if (pb > height - 72) {
       py = pb - height + 72;
@@ -5661,19 +5686,25 @@ static void prev_frame(float x, float y, float w, float h,
 }
 /* Subtitles: the demo still, with the line drawn as the player draws it, in the chosen size, colour, edge and
    background. A change settles the line into its new look. */
+/* a choice in focus is shown before it is taken: the subtitles' looks are read through here */
+static const Setting *tryO;
+static const char *tryV;
+static const char *sub_get(const char *k, const char *def) {
+  return tryO && !strcmp(tryO->k, k) ? tryV : store_get(k, def);
+}
 static unsigned subSig;
 static double subAt;
 static GfxLayer subLayer;
 static void preview_subs(float x, float y, float w, float h) {
   prev_frame(x, y, w, h, 0.25f);
-  int px = (int)(34 * SUBSIZE_PCT[subsize_id(store_get("subtitleSize", "2"))] / 100.0f + 0.5f);
-  uint32_t col = hexcol(store_get("subsColor", "#ffffff")), ol = hexcol(store_get("subsOutlineColor", "#000000"));
-  float bo = subbg_alpha(subbg_id(store_get("subsBgStyle", "0")));
-  int edge = subedge_flags(store_get("subsEdge", "outline"));
+  int px = (int)(34 * SUBSIZE_PCT[subsize_id(sub_get("subtitleSize", "2"))] / 100.0f + 0.5f);
+  uint32_t col = hexcol(sub_get("subsColor", "#ffffff")), ol = hexcol(sub_get("subsOutlineColor", "#000000"));
+  float bo = subbg_alpha(subbg_id(sub_get("subsBgStyle", "0")));
+  int edge = subedge_flags(sub_get("subsEdge", "outline"));
   int weight = subfont_weight();
-  int opc = atoi(store_get("subsOpacity", "100"));
+  int opc = atoi(sub_get("subsOpacity", "100"));
   float op = opc >= 50 && opc < 100 ? opc / 100.0f : 1;
-  int pos = SUBPOS_PCT[subpos_id(store_get("subsPos", "0"))];
+  int pos = SUBPOS_PCT[subpos_id(sub_get("subsPos", "0"))];
   unsigned sig = (unsigned)px * 2654435761u ^ col ^ (ol << 1) ^ (unsigned)(bo * 1000) ^ (unsigned)opc << 20 ^
                  (unsigned)(pos + 8) << 26 ^ (unsigned)edge * 40503u ^ (unsigned)weight * 7919u;
   if (sig != subSig) {
@@ -6068,7 +6099,7 @@ void settings_pointer_wheel(float x, float y, float dy) {
   float panel = MX(CLX, CLW), categories = MX(WX, CATW);
   if (S.zone == 2) {
     const Setting *o = pick_setting();
-    float preview = o == &lookS[0] ? LOOK_PICK_H : ordMode ? ORD_HINT_H : 0;
+    float preview = pick_top(o);
     if (over_scroll_pane(x, panel, CLW) && y >= PKY + preview && y < PKY + PKH)
       scroll_pane(&S.pickY, SCROLL_CHOICES, choices_height(o), PKH - preview, dy);
   } else if (over_scroll_pane(x, panel, CLW) && y >= CLY && y < CLY + CLH) {
@@ -6138,7 +6169,7 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
   if (!rc)
     return;
   int busy = rc->busy, sw = is_switch(o) && !busy;
-  float rw = rc->rw[f ? 1 : 0], tw = CLW - 48 - rw;
+  float rw = rc->rw, tw = CLW - 48 - rw;
   int logout = !strcmp(o->k, "__logout");
   int light = f && !o->off;
   if (o->off)
@@ -6220,11 +6251,10 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
     uint32_t track = col_mix(trackOff, trackOn, kc), knob = col_mix(knobOff, knobOn, kc);
     gfx_rrect(sx, sy, 64, 36, 18, track);
     gfx_circle(sx + 18 + 28 * (rtl ? 1 - kk : kk), sy + 18, 14, knob); /* (on: at the end of the line of reading) */
-  } else if ((!o->action && !o->info) ||
-             tail(o)) { /* the value; one changed with Left / Right slides in from that side */
+  } else if ((!o->action && !o->info) || tail(o)) { /* the value, and the arrow to its choices */
     const char *vt = rc->vt;
     float vy = y + h / 2 - 17, ve = since(r->vAt);
-    float aw = rc->aw, bw = f ? rc->bw : 0, vw = rc->vw;
+    float aw = rc->aw;
     uint32_t vc = light ? col_alpha(SET_FOCUS_TEXT, 0.7f) : SET_VALUE, cc = light ? col_alpha(SET_FOCUS_TEXT, 0.7f) : SET_VALUE;
     if (!o->off)
       line(rtl ? "\xe2\x80\xb9 " : " \xe2\x80\xba", R, vy, 34, 26, 600, cc, 0, 0, ar);
@@ -6241,9 +6271,6 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
     line(vt, vx + vd, vy, 34, 26, 600, vc, 0, 0, ar);
     if (va < 1)
       gfx_opacity_pop();
-    if (light && !tail(o))
-      line(rtl ? " \xe2\x80\xba" : "\xe2\x80\xb9 ", rtl ? vx + vw : vx - vw, vy, 34, 26, 600, cc, 0, 0, ar);
-    (void)bw;
   }
   if (o->off)
     gfx_opacity_pop();
@@ -6759,9 +6786,11 @@ static void draw(void) {
         preview_about(clx, y, CLW);
       else if (!strcmp(c->prev, "subs")) {
         text_zoom_hold(1); /* (as the player draws them) */
-        preview_subs(clx, y, CLW, 210);
+        preview_subs(clx, y, CLW, SUBS_H);
         text_zoom_hold(0);
-      } else
+      } else if (!strcmp(c->prev, "look"))
+        preview_look(clx, y, CLW, cur_val(&lookS[0]));
+      else
         preview_sync(clx, y, CLW);
     }
     float vis0 = -S.optsY.v - 120, vis1 = -S.optsY.v + CLH + 20;
@@ -6798,7 +6827,7 @@ static void draw(void) {
   /* ---- the choices of one setting: drilled into, in the panel's place ---- */
   if (S.pkA.v > 0.001f && S.idx < cats[S.cat].n) {
     const Setting *o = pick_setting();
-    float previewH = o == &lookS[0] ? LOOK_PICK_H : ordMode ? ORD_HINT_H : 0, listY = PKY + previewH, listH = PKH - previewH;
+    float previewH = pick_top(o), listY = PKY + previewH, listH = PKH - previewH;
     float a = S.pkA.v, dx = 56 * (1 - S.pkX.v) * (rtl ? -1 : 1);
     if (S.zone == 2) {
       hit_act(0, 0, SB_W, SB_H, pick_outside, 0, 0);
@@ -6810,7 +6839,14 @@ static void draw(void) {
     const char *cur = cur_val(o);
     if (o == &lookS[0])
       preview_look(clx, PKY, CLW, S.pick >= 0 ? o->opts[S.pick].v : cur);
-    else if (ordMode)
+    else if (is_sub_look(o)) {
+      tryO = S.pick >= 0 && S.pick < o->nopts ? o : NULL;
+      tryV = tryO ? o->opts[S.pick].v : NULL;
+      text_zoom_hold(1);
+      preview_subs(clx, PKY, CLW, SUBS_H);
+      text_zoom_hold(0);
+      tryO = NULL;
+    } else if (ordMode)
       text_draw_wrapped(ord_hint(), rtl ? clx + CLW - 24 : clx + 24, PKY + 4, CLW - 48, 2, DS_PX, 400, SET_DESC, 0, al,
                         DS_LH);
     gfx_clip_push(clx, listY, CLW, listH);
@@ -6893,11 +6929,6 @@ static void draw(void) {
       ks[n++].l = T("Stop the test");
     } else if (S.zone == 1) {
       int h = S.keysHint;
-      if (h == HINT_VALUES) {
-        ks[n].k = K_LEFT;
-        ks[n].k2 = K_RIGHT;
-        ks[n++].l = T("Change");
-      }
       if (h != HINT_NONE) {
         ks[n].k = K_OK;
         ks[n].k2 = 0;

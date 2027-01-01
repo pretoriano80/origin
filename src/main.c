@@ -271,6 +271,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc) {
 #include "ui/gfx.h"
 #include "ui/text.h"
 #include "ui/img.h"
+#include "ui/img_policy.h"
 #include "ui/nerds.h"
 #include "platform/mem.h"
 #include "ui/asssubs.h"
@@ -1090,14 +1091,9 @@ int main(int argc, char **argv) {
     img_set_draw_scale_up(form_density());
   else
     img_set_draw_scale(gfx_scale());
-  if (memMb > 0)
-    img_set_budget_mb(
-        memMb < 1200   ? 40
-        : memMb < 2000 ? 128
-        : memMb < 3000 ? 256
-                       : 384); /* pictures under the RAM the TV has (the shared atlas, backdrop and text add ~20 MB). A
-                                  full Home of crops is ~390 MB: the C1 (2.6 GB, 500 MB idle) keeps ~20 rows, a PC all.
-                                  This wins over target.h's SB_IMG_BUDGET_MB, the size when the RAM cannot be read */
+  int picMb = img_budget_for(memMb, atoi(store_get("imgMemory", "auto")));
+  if (picMb) /* (this wins over target.h's SB_IMG_BUDGET_MB, the size when the RAM cannot be read) */
+    img_set_budget_mb(picMb);
   if (fill_dev_budget_pct() != 100 && img_budget_mb() > 0)
     img_set_budget_mb(img_budget_mb() * fill_dev_budget_pct() / 100); /* development: SB_DEV_BUDGET_PCT */
   i18n_init(plat_asset_dir(),
@@ -1777,6 +1773,7 @@ int main(int argc, char **argv) {
     torbox_tick();
     STALL_STEP("downloads", downloads_pump());
     Uint32 tNet = SDL_GetTicks() - tP0;
+    store_busy(app_idle() < 0.7f);
     STALL_STEP("saved data", store_pump());
     STALL_STEP("torrents", p2p_pump());
     STALL_STEP("pictures, their room", img_frame());
@@ -2132,7 +2129,7 @@ int main(int argc, char **argv) {
         hzw_back(&hzw);
       }
       int q = 0, w = 0, none = video_state() == VID_IDLE;
-      if (none && app_idle() > 3)
+      if (none && app_idle() > HZW_CALM_S)
         img_queue_stats(&q, &w);
       HzIn in = { (double)SDL_GetPerformanceCounter() * 1000.0 / (double)SDL_GetPerformanceFrequency(),
                   app_idle(),

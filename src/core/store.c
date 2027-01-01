@@ -46,6 +46,7 @@ static Uint32 saveWait = SAVE_WAIT_MS;
    the app going to the back save it at once */
 #define SAVE_LAZY_MS 60000u
 static int dirtyLazy;
+static int dirtySoon; /* wanted at once (store_soon): store_busy does not hold it back */
 static unsigned long long stateReport; /* atomic: generation and a low bit indicating failure */
 static unsigned long long handledReport; /* main thread only */
 
@@ -436,7 +437,7 @@ void store_init(const char *dataDir) {
   snprintf(bak, sizeof bak, "%s.bak", path);
   snprintf(bad, sizeof bad, "%s.corrupt", path);
   int present = 0;
-  dirty = dirtyLazy = 0;
+  dirty = dirtyLazy = dirtySoon = 0;
   ixStale = 1;
   noSave = 0;
   snprintf(unreadable, sizeof unreadable, "%s.unreadable", path);
@@ -578,6 +579,7 @@ static void touch(void) {
 }
 void store_soon(void) {
   dirtyLazy = 0;
+  dirtySoon = 1;
   dirtyAt = SDL_GetTicks() - (Uint32)saveWait - 1;
 }
 void store_touch_lazy(void) {
@@ -1047,7 +1049,7 @@ static unsigned long long save_later(void) {
     report_state(generation, 0);
     return 0;
   }
-  dirty = dirtyLazy = 0;
+  dirty = dirtyLazy = dirtySoon = 0;
   write_later_x(path, (unsigned char *)t, strlen(t), 0, 0, 0, generation);
   return generation;
 }
@@ -1070,7 +1072,7 @@ int store_flush(void) {
   if (noSave)
     return 0; /* (still dirty: the unreadable state.json stays as it is) */
   double stall0 = stall_begin(), textAt = 0, writeAt = 0;
-  dirty = dirtyLazy = 0;
+  dirty = dirtyLazy = dirtySoon = 0;
 #if SB_STATE_MIRROR
   mirror_sync();
 #endif
@@ -1175,6 +1177,11 @@ int store_sign_out(void) {
    library); store_flush() at exit writes it at once */
 static void prune_retry(void);
 static void cix_rescan_tick(void);
+#define HOLD_MS 6000u
+static int busyNow;
+void store_busy(int on) {
+  busyNow = on;
+}
 void store_pump(void) {
   prune_retry();
   storescope_pump(); /* (a grant replaced in a profile set aside, a removed key still in a copy) */
@@ -1207,6 +1214,8 @@ void store_pump(void) {
   }
 #endif
   if (!dirty || noSave || SDL_GetTicks() - dirtyAt <= (dirtyLazy && saveWait < SAVE_LAZY_MS ? SAVE_LAZY_MS : saveWait))
+    return;
+  if (busyNow && !dirtySoon && SDL_GetTicks() - dirtyAt <= saveWait + HOLD_MS)
     return;
   save_later();
 }

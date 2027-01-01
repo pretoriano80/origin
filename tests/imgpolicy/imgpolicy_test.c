@@ -193,6 +193,12 @@ int main(int argc, char **argv) {
     check_opened_files(argv[1]);
 #endif
 
+  CHECK(img_budget_for(0, 0) == 0 && img_budget_for(0, 256) == 0);
+  CHECK(img_budget_for(641, 0) == 40 && img_budget_for(1500, 0) == 128 && img_budget_for(1982, 0) == 128);
+  CHECK(img_budget_for(2600, 0) == 256 && img_budget_for(8192, 0) == 384);
+  CHECK(img_budget_for(1982, 256) == 256 && img_budget_for(1982, 64) == 64);
+  CHECK(img_budget_for(641, 384) == 106); /* (no more than a sixth of the RAM) */
+
   if (fails)
     return 1;
   printf("imgpolicy: all checks passed\n");

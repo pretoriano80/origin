@@ -37,6 +37,7 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
 
 - **Headings** group the rows of a page. What is rarely needed is under **Advanced**, at the end.
 - **Up** from the first page goes to the sections, Left and Right go from one to the next, and **Find a setting** is at their end.
+- **Left and Right never change a value.** Right opens a row's choices, Left goes back to the pages, and OK turns a switch on or off. The accent colour and the subtitles' look are shown above their choices while you go through them.
 - **The WeTrakr page** says how the sync stands: when it last ended, what still waits to be sent, and which account is in use.
 - Every setting kept its value. Only its place changed, and for some the name.
 
@@ -62,6 +63,7 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
 - **Signing in with the code** asks Stremio for a session of the device's own. Stremio's page hands over the one of the browser it was opened in, and logging out there would sign the device out too. Where Stremio gives no other, the browser's is used, as before; the debug log says which.
 
 ## Home and browsing
+- **Settings > Tabs and search > Pick for me in My List** (on by default): the button that opens one of your titles at random.
 - **Settings > Tabs and search > Filter panel style** adds filters by type, catalogue and genre (or year):
   - Original: as upstream (default).
   - Original + filters: a bar above the first row of the Catalogue tab.
@@ -86,6 +88,7 @@ In **Settings > Storage and about**:
 | Setting | What it does | Where |
 |---|---|---|
 | Persistent Cache | How much of the available storage Origin may use: Auto (10%, default), Custom (20 to 50%) or Off, which also clears it. 150 MB always stays free | webOS |
+| Memory for pictures (under Advanced) | How much memory the posters may use. Automatic goes by the device's memory: 40 MB under 1.2 GB, 128 under 2, 256 under 3, 384 above. A choice is held to a sixth of the memory, and when the TV runs short the pictures go first all the same | All, where the memory is known |
 | Image decoder concurrency (under Advanced) | How many pictures are decoded at once: Automatic (default), Balanced (2) or Faster. Needs a restart | All |
 
 On webOS the app also writes less to the TV's own storage.

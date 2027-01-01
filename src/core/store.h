@@ -24,6 +24,8 @@ int store_flush(void); /* persists the latest state, including queued saves; 0 o
    not be, and is tried again by store_pump()); 0 when it could not be started */
 unsigned long long store_save_begin(void);
 int store_save_state(unsigned long long save);
+void store_busy(int on); /* keys are being pressed: a change waits up to HOLD_MS more, as printing a large library takes
+                            two frames. Not one that is wanted at once (store_soon) */
 void store_pump(void); /* writes a little after the last change; call per frame */
 void store_soon(void); /* what is waiting to be saved goes with the next frame, off this thread: for an answer that must
                           not be lost, and for which the picture must not stop as it does in store_flush */

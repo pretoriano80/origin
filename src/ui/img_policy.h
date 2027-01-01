@@ -16,6 +16,11 @@ int img_pixels_ok(long long w, long long h);
    frames ago it was asked for last */
 unsigned img_far_score(int row, int focusRow, unsigned age);
 
+/* The picture memory in MB, by the RAM of the device (MB; 0: not known, and so is the answer) and the viewer's choice
+   (0: none made). A choice is held to a sixth of the RAM */
+int img_budget_for(int memMb, int want);
+int img_budget_most(int memMb);
+
 /* How many bytes of decoded pictures may wait for their turn to go up before those not on screen are let go: a third of
    the picture memory, 32 MB at most; 96 MB where the picture memory is IMG_WAIT_ROOMY or more */
 #define IMG_WAIT_ROOMY (128L * 1024 * 1024)

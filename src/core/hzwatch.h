@@ -5,6 +5,8 @@
 #ifndef SB_HZWATCH_H
 #define SB_HZWATCH_H
 #define HZW_N 60 /* frames timed for one reading, about a second */
+#define HZW_SURE 12 /* as many even ones in a row are enough for a screen slower than the app */
+#define HZW_CALM_S 1 /* nothing pressed for this long first */
 typedef struct {
   int off; /* SB_HZ, SB_PACE or the driver's own wait: nothing is read */
   int again; /* read again later; 0: once, at the first quiet moment */

@@ -1,7 +1,7 @@
 #include "core/hzwatch.h"
+#include <math.h>
 #include <string.h>
 
-#define CALM_S 3 /* nothing pressed for this long */
 #define AGAIN_MS 20000 /* between two readings */
 #define LOOK_MS 60000 /* a screen not at 60 is looked at after this long, while the app is in use (LOOK_IDLE_S); */
 #define LOOK_MORE 3 /* twice as long each time nothing changed, this many times (an old TV is at 48 for good) */
@@ -45,6 +45,23 @@ int hzw_match(float *iv, int n, float *med) {
   }
   return hz;
 }
+/* The last frames, each as long as the next, at 48 or 50: the app was held to the screen's pace, as it draws at 60
+   while it reads. At 60 there is nothing to tell its own pace from the screen's, so that takes the whole reading. (A
+   reading took a second with no key pressed: after Live TV it was a minute before one got through) */
+static int hzw_slow(const float *iv, int n, float *med) {
+  if (n < HZW_SURE)
+    return 0;
+  float lo = 1e9f, hi = 0, sum = 0;
+  for (int i = n - HZW_SURE; i < n; i++) {
+    lo = fminf(lo, iv[i]);
+    hi = fmaxf(hi, iv[i]);
+    sum += iv[i];
+  }
+  *med = sum / HZW_SURE;
+  if (hi - lo > 2.5f)
+    return 0;
+  return fabsf(*med - 20.0f) < 0.35f ? 50 : fabsf(*med - 1000.0f / 48) < 0.35f ? 48 : 0;
+}
 static int about(float f, float want) {
   return f > want - 0.1f && f < want + 0.1f;
 }
@@ -61,7 +78,7 @@ static void clip_note(HzWatch *w, const HzIn *in) {
   }
 }
 static int wanted(HzWatch *w, const HzIn *in) { /* 1: read it now, 2: a film's */
-  if (in->now < w->next || in->idle <= CALM_S)
+  if (in->now < w->next || in->idle <= HZW_CALM_S)
     return 0;
   if (w->again && in->film && w->clip && !w->clipDone && in->now - w->clipAt > FILM_MS)
     return 2;
@@ -91,8 +108,9 @@ unsigned hzw_frame(HzWatch *w, const HzIn *in) {
     if (w->last > 0)
       w->iv[w->n++] = (float)(in->now - w->last);
     w->last = in->now;
-    if (w->n == HZW_N) {
-      int hz = hzw_match(w->iv, HZW_N, &w->med);
+    int slow = hzw_slow(w->iv, w->n, &w->med);
+    if (slow || w->n == HZW_N) {
+      int hz = slow ? slow : hzw_match(w->iv, HZW_N, &w->med);
       w->reading = 0;
       w->next = in->now + AGAIN_MS;
       r |= HZW_STOP | HZW_READ;
