@@ -164,6 +164,13 @@ char *plat_state_mirror_load(void);
    next setup shows it (0: it could not) */
 void plat_setup_prefs_load(void);
 int plat_setup_prefs_save(void);
+#if defined(__ANDROID__)
+/* My files (core/localfiles.c). plat_files_places: the device's own storage and the drives in it the app may read,
+   "<path>\t<name>\n" each (malloc'd, or NULL), and in access what the system allows (LF_ACCESS_*); any thread.
+   plat_files_ask: the system's question, or its page, for the next access up; 0 when it has neither (main thread) */
+char *plat_files_places(int *access);
+int plat_files_ask(void);
+#endif
 /* n random bytes from the system (tokens, keys); 1 when all came */
 int plat_random(void *buf, int n);
 /* phones and tablets (core/form.h); no-ops elsewhere:

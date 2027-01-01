@@ -153,6 +153,7 @@ static const MapRow TABS[] = {
   { "animeTab", NULL, 0, 0 },
   { "catalogueTab", NULL, 0, 0 },
   { "videosTab", NULL, 0, 0 },
+  { "filesTab", NULL, 1, 0 },
   { "liveTab", NULL, 0, 0 },
   { "liveOpen", NULL, 1, 1 },
   { "liveAddon", NULL, 1, 1 },

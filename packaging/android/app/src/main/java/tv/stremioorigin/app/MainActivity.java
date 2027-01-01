@@ -409,6 +409,9 @@ public class MainActivity extends SDLActivity {
         }
         catch (Exception e) { Log.w(TAG, "open " + u.getHost() + ": " + e.getClass().getSimpleName()); return false; }
     }
+    /* My files (SbFiles): called from the native code, places() from a worker of its own */
+    public static byte[] uiFilesPlaces() { final MainActivity a = self; return a == null ? null : SbFiles.places(a); }
+    public static boolean uiFilesAsk() { final MainActivity a = self; return a != null && SbFiles.ask(a); }
     /* Settings > Playback > Player "Another app" (#507): the stream to a video player the user picks each time, with
        its name and the place to begin at in the extras those players read (MX Player, Just Player and Nova "title" and
        "position", Vimu "forcename" and "startfrom"), asked to hand back where it stopped (onActivityResult). false

@@ -64,6 +64,8 @@ static unsigned serial; /* under mu */
 static char key[128]; /* main thread */
 static char ids[16][96]; /* under mu: the drives that can be used, and which of them the viewer switched on */
 static int idOn[16], nids;
+static UsbPlace place[USB_PLACES]; /* under mu: what can be read */
+static int nplace;
 
 static int
 same_dev_as_parent(const char *p) { /* a mount point left behind (an empty folder) is on its parent's device */
@@ -406,6 +408,8 @@ static int look(UsbDrive *best, const UsbDrive *prev, int hadPrev) {
     n = add(c, n, 16, dev, NULL, NULL, NULL); /* development: a folder (or a disk image's volume) as the drive */
   int found = 0, bestWant = 0, nseen = 0;
   char idsNow[16][96] = { { 0 } };
+  static UsbPlace pl[USB_PLACES]; /* (the watcher's alone) */
+  int npl = 0;
   for (int i = 0; i < n; i++) {
     int devDir = dev && !strcmp(c[i].path, dev);
     struct statvfs v;
@@ -445,6 +449,14 @@ static int look(UsbDrive *best, const UsbDrive *prev, int hadPrev) {
     }
     long fr = (long)((unsigned long long)v.f_bavail * v.f_frsize >> 20),
          tot = (long)((unsigned long long)v.f_blocks * v.f_frsize >> 20);
+    if (npl < USB_PLACES) {
+      snprintf(pl[npl].mnt, sizeof pl[npl].mnt, "%s", c[i].path);
+      if (c[i].label[0])
+        snprintf(pl[npl].name, sizeof pl[npl].name, "%s", c[i].label);
+      else
+        snprintf(pl[npl].name, sizeof pl[npl].name, "USB %ld GB", tot / 1024);
+      npl++;
+    }
     if (fr < MIN_FREE_MB) {
       if (note(c[i].path, WHY_SMALL))
         fprintf(stderr, "[usb] %ld MB free, less than %d MB, not used\n", fr, MIN_FREE_MB);
@@ -489,8 +501,13 @@ static int look(UsbDrive *best, const UsbDrive *prev, int hadPrev) {
     memcpy(ids, idsNow, sizeof ids);
     nids = nseen;
   }
-  if (u != unreach)
+  int moved = npl != nplace;
+  for (int i = 0; i < npl && !moved; i++)
+    moved = strcmp(pl[i].mnt, place[i].mnt) != 0 || strcmp(pl[i].name, place[i].name) != 0;
+  if (u != unreach || moved)
     serial++;
+  memcpy(place, pl, sizeof place);
+  nplace = npl;
   unreach = u;
   snprintf(unreachName, sizeof unreachName, "%s", jailName);
   pthread_mutex_unlock(&mu);
@@ -542,6 +559,13 @@ int usb_drive(UsbDrive *o) {
     *o = cur;
   pthread_mutex_unlock(&mu);
   return h;
+}
+int usb_places(UsbPlace *out, int max) {
+  pthread_mutex_lock(&mu);
+  int n = nplace < max ? nplace : max;
+  memcpy(out, place, (size_t)n * sizeof *out);
+  pthread_mutex_unlock(&mu);
+  return n;
 }
 int usb_cache_on(UsbDrive *o) {
   pthread_mutex_lock(&mu);

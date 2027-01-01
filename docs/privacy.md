@@ -148,6 +148,11 @@ parts say so.
   Home or any launcher on it can read them and loads the pictures. As on Android TV, a picture that is not on a public
   picture server is not given. Nothing is given in Kids mode, signed out, or while Origin would ask for a profile or a
   PIN. Turning it off takes the titles away.
+- **My files**, only if you turn on its tab: Origin reads the folders you open on this device or on a USB drive, and plays the
+  file you choose. Neither the files nor their names go to an account, an addon or a service. The player gets the file from
+  Origin over `127.0.0.1`, an address only this device can reach, and only the chosen file, under a random name. How far you
+  got is kept on this device, without the file's name. On Android the tab asks for access to your files; nothing else in
+  Origin uses it.
 - **On a USB drive**, only if you choose it: the Debrid/TorBox cache keeps parts of the films you streamed, and "Save the
   settings on USB" writes your choices in Settings, without sign-ins, keys, addresses, PINs, addons or the library. Neither
   is encrypted, so anyone with the drive can read them.

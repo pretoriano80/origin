@@ -13,7 +13,13 @@ typedef struct {
   long freeMb, totalMb;
   int punch; /* it can free bytes inside a file; 0 (FAT32, exFAT): the window is kept as segment files */
 } UsbDrive;
+/* a drive whose files can be read (core/localfiles.c): also one that is full, or that cannot be written to */
+#define USB_PLACES 16
+typedef struct {
+  char mnt[512], name[80]; /* name: its label, else its size */
+} UsbPlace;
 #if SB_HAS_USB
+int usb_places(UsbPlace *out, int max); /* as the last look found them (any thread) */
 void usb_pump(void); /* main thread, every frame: what the watcher found, the notice */
 int usb_drive(UsbDrive *out); /* 1 and the drive when one is there (any thread) */
 int usb_cache_on(UsbDrive *out); /* 1 when P2P streams should use it now: there and switched on (any thread) */
@@ -23,6 +29,11 @@ int usb_unreachable(char *name, size_t n); /* 1 when the TV has a drive mounted 
 unsigned usb_serial(void); /* changes when a drive comes or goes, or its switch changes */
 void usb_shutdown(void); /* the watcher ends (at exit) */
 #else
+static inline int usb_places(UsbPlace *out, int max) {
+  (void)out;
+  (void)max;
+  return 0;
+}
 static inline void usb_pump(void) {}
 static inline int usb_drive(UsbDrive *out) {
   (void)out;

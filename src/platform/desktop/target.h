@@ -10,6 +10,7 @@
 #define SB_DL_SUFFIX ".so"
 #endif
 #define SB_HAS_USB 1
+#define SB_HAS_FILES 1
 #define SB_HAS_CAST 1
 #define SB_HAS_DTS 1
 #define SB_DISCORD 1 /* what plays, as a Discord status when switched on (core/discord.h) */

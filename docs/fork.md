@@ -72,6 +72,15 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
 - With one catalogue picked, the focused card shows its whole description, with Play, Trailer, Library and Watched under it.
 - On Home, Left on the first card stays in its row. Up goes to the top menu.
 
+### My files
+**Settings > Tabs and search > My files** (off by default, and not on phones or in Kids mode) adds a tab with the videos on a USB drive or on the device itself: folders first, then the videos, with Back going up a folder.
+
+- A video goes on from where it was left. The list shows how much is left, and a check mark for one played to the end.
+- Subtitle files beside it with the same name are found (`Film.mkv` with `Film.srt` or `Film.it.srt`; also `.ass`, `.ssa` and `.vtt`).
+- Stremio, Nuvio, WeTrakr, the addons and Continue Watching are told nothing of it, and nothing is looked up online for it. The place is kept on this device only, for the last 300 files, without their names.
+- **webOS:** every USB drive the TV shows to Origin, also a full one or one that can't be written to, and the TV's own storage where Origin may read it.
+- **Android TV:** the tab asks for access to the files the first time. Android 11 and later has a page of its own for it ("All files access"). Without that page the usual question comes: Origin then sees the videos, but not the subtitle files beside them. If a device has neither, a computer with adb can allow it: `adb shell appops set io.github.betterstremio.origin MANAGE_EXTERNAL_STORAGE allow`.
+
 ## Watching
 - **Second language**, in Settings > Audio and in Settings > Subtitles, is used when a film has nothing in the first ones. Romanian is in the short language list.
 - **Settings > Subtitles > Only if needed** (off by default): no subtitles come on by themselves when the audio that plays is in your preferred audio language. Audio in the second language still gets them, and forced subtitles work as before.
@@ -151,6 +160,7 @@ Origin works without root in everything else.
 | `[nuvio]` | What was sent to Nuvio, what it refused, and a list that came down incomplete (`rows that came down twice`) |
 | `[wetrakr…]` | What WeTrakr was told and what came from it: see [WeTrakr](wetrakr.md#in-the-log) |
 | `[next]` | Which series are in the Next episodes row, and why the others are not |
+| `[files]` | My files: how many entries a folder has, and why a folder or a file could not be read. No names |
 | `[backup]` | Settings saved on a USB drive or put back |
 | `[dv]` | Whether the TV shows Dolby Vision profile 7 itself or gets the converted picture |
 | `[ahead]` | Once a minute: how much of a Debrid film is ready, how fast it comes in, what came from memory, the drive or the network, and each time the player had to wait |

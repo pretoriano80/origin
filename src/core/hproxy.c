@@ -1,4 +1,5 @@
 #include "core/hproxy.h"
+#include "core/localfiles.h"
 #include "core/debuglog.h"
 #include "core/hlsrw.h"
 #include "core/convstat.h"
@@ -2047,6 +2048,13 @@ static void *serve(void *a) {
     close(fd);
     return NULL;
   }
+#if SB_HAS_FILES
+  if (!strncmp(path, "/f/", 3)) { /* a file on this device (core/localfiles.c) */
+    lf_serve(req, send_fd, &fd);
+    close(fd);
+    return NULL;
+  }
+#endif
   /* /s/<id>/: the stream itself; /u/<id>/<hex>/: an address in its playlist, asked with its request headers */
   if (sscanf(path, "/s/%u", &id) == 1 || hls_local_parse(path, &id, sub, sizeof sub)) {
     Ent e;

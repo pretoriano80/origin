@@ -66,6 +66,11 @@ int plat_random(void *p, int n) {
 const char *update_current(void) {
   return "0";
 }
+void lf_serve(const char *req, int (*snd)(void *ctx, const void *p, size_t n), void *ctx) {
+  (void)req;
+  (void)snd;
+  (void)ctx;
+}
 void usenet_serve(const char *req, int (*snd)(void *ctx, const void *p, size_t n), void *ctx) {
   (void)req;
   (void)snd;

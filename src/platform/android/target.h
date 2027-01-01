@@ -20,6 +20,7 @@
 #endif
 #define SB_DL_SUFFIX ".so"
 #define SB_HAS_USB 0
+#define SB_HAS_FILES 1 /* My files (core/localfiles.c; plat_files_*) */
 #define SB_HAS_CAST 1
 #define SB_HAS_DTS 0
 #define SB_GL_ES 1

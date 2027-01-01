@@ -9,6 +9,7 @@
 #include "core/noticeclip.h"
 #include "core/creditprompt.h"
 #include "core/livewin.h"
+#include "core/localfiles.h"
 #include "core/postcredits.h"
 #include "core/subedge.h"
 #include "core/subpos.h"
@@ -402,6 +403,7 @@ static struct {
   int open, closing, live, failed, started;
   float partyRate;
   int downloadKey;
+  char fileKey[24]; /* a file of My files (core/localfiles.h): no account, addon or service hears of it */
   int streamOn; /* a download that came after a stream: what follows it may be a stream again */
   double openedAt;
   char type[16], id[64], vid[80], name[256], logo[512], bg[512], poster[512], sname[600], saddon[96], url[SB_URL_MAX],
@@ -1115,8 +1117,8 @@ static void set_status(const char *t) {
 #define AUTO_TRIES 5
 static int autoPick, autoTries, autoFromStart; /* autoFromStart: "Watch from the beginning", kept by the retries */
 static int fromMemory; /* the stream is the one Resume remembers, not a choice made now */
-static int one_source(void) { /* a playlist's channel is one address: there is no other to try or to choose */
-  return iptv_is_id(P.id);
+static int one_source(void) { /* a playlist's channel, or a file of My files: there is no other to try or to choose */
+  return iptv_is_id(P.id) || P.fileKey[0];
 }
 /* what the last failure said, and what the source before this search ended with: when no other is left, that is the
    reason, not "No stream suits this TV" */
@@ -1173,6 +1175,8 @@ static const char *fail_reason(void) {
     *c = (char)tolower((unsigned char)*c);
   const TvCaps *c = best_caps();
   int http = !P.isP2p && !strncmp(P.url, "http", 4) && P.sizeTok;
+  if (P.fileKey[0] && (P.cutOff == 1 || (http && P.httpSt >= 400)))
+    return T("The file can no longer be read. Is the drive still plugged in?");
   fprintf(stderr, "[player] why: tv \"%s\", %s %d, peers \"%s\"\n", log_player_message(tv),
           P.isP2p ? "P2P" : "http", P.httpSt, P.p2pLine);
   if (http && P.httpSt == 0)
@@ -1730,6 +1734,13 @@ static void save_progress(int push) {
     return; /* (buffering: no clock this moment) */
   if (P.downloadKey) /* (the file's own place too: the library keeps one episode of a show) */
     downloads_save_position(P.downloadKey, at >= d - 30 ? 0 : at);
+#if SB_HAS_FILES
+  if (P.fileKey[0]) { /* (kept on this device only) */
+    lf_save_place(P.fileKey, at, d);
+    P.lastSave = now_();
+    return;
+  }
+#endif
   Item it = lib_item();
   lib_set_progress(P.id, &it, P.vid, at * 1000, d * 1000, push);
   if (push)
@@ -1758,7 +1769,8 @@ static void mark_watched_of(const Item *it, const char *vid, const cJSON *videos
   lib_set_ep_watched(l, vid, season, episode); /* (no list, or an old one without it) */
 }
 static void mark_watched(int completed) {
-  if (P.isTrailer || P.marked || live_channel() || air_open() || getenv("SB_PLAY_NOSAVE") || clip_suspect())
+  if (P.isTrailer || P.marked || P.fileKey[0] || live_channel() || air_open() || getenv("SB_PLAY_NOSAVE") ||
+      clip_suspect())
     return;
   P.marked = 1;
   SB_DEBUG_LOG("[player] marked as watched: %s, at %.0f s of %.0f\n",
@@ -1823,7 +1835,11 @@ static double resume_sec(int *fromLib) {
     return 0;
   if (P.startAt != 0)
     return resume_sane(P.startAt) ? P.startAt : 0;
+#if SB_HAS_FILES
+  double sec = P.fileKey[0] ? lf_place(P.fileKey) : lib_place(P.id, P.vid);
+#else
   double sec = lib_place(P.id, P.vid);
+#endif
   *fromLib = sec > 0;
   return sec;
 }
@@ -2995,7 +3011,9 @@ static void load_ext_subs(int n) {
     P.subReq = ++subtitleRequest;
     on_subs(l, k, 1, (void *)(uintptr_t)P.subReq);
     return;
-  } /* cast: the phone's own list */
+  } /* cast: the phone's own list; a file's: those beside it */
+  if (P.fileKey[0])
+    return; /* (its name is told to nobody) */
   if (getenv("SB_PLAY_SUBS")) {
     SubEntry *l = calloc(16, sizeof *l);
     int k = 0;
@@ -3024,7 +3042,7 @@ static void load_ext_subs(int n) {
   subs_list(P.type, P.vid, on_subs, (void *)(uintptr_t)P.subReq);
 }
 static void load_addon_subs(int n) {
-  if (!P.type[0] || !P.vid[0] || P.isTrailer || live_tv() || getenv("SB_PLAY_SUBS"))
+  if (!P.type[0] || !P.vid[0] || P.isTrailer || P.fileKey[0] || live_tv() || getenv("SB_PLAY_SUBS"))
     return;
   const char *preferred = store_get("subsProvider", "");
   P.adxUsePreference = !!*preferred;
@@ -4899,7 +4917,7 @@ static void sk_tick(void) {
     sk_finish();
 }
 static void load_skips(void) {
-  if (P.isTrailer || P.downloadKey || P.skipsAsked || !P.id[0] || live_channel())
+  if (P.isTrailer || P.downloadKey || P.fileKey[0] || P.skipsAsked || !P.id[0] || live_channel())
     return;
   P.skipsAsked = 1;
   const char *ts = getenv("SB_PLAY_SKIPS"); /* development: "intro:s-e,recap:s-e,outro:s-e,scene:s-e" instead of the
@@ -5610,8 +5628,19 @@ static char closeVid[80];
 static void play_stream(const Stream *s, const char *vid, double startAt);
 static void prepare(const char *vid, double startAt, int keepSubs);
 static int ph_rate_sync(void);
+#if SB_HAS_FILES
+static void file_start(double at);
+#endif
 /* this stream again from its link, at a place */
 static void play_again(double at) {
+#if SB_HAS_FILES
+  if (P.fileKey[0]) {
+    int was = P.live && paused();
+    file_start(resume_sane(at) ? at : 0);
+    P.heldOn = was;
+    return;
+  }
+#endif
   Stream again = P.st;
   char vid[80];
   snprintf(vid, sizeof vid, "%s", P.vid);
@@ -8378,8 +8407,8 @@ static struct {
   cJSON *videos;
 } X;
 static int ext_handoff(void) {
-  if (strcmp(store_get("externalPlayer", "origin"), "other") || !strcmp(P.type, "other") || castOpen ||
-      P.downloadKey || /* (a file of the app's own: no other app may read it) */
+  if (strcmp(store_get("externalPlayer", "origin"), "other") || !strcmp(P.type, "other") || castOpen || P.downloadKey ||
+      P.fileKey[0] || /* (a file of the app's own: no other app may read it) */
       partyapp_active() || kids_active() || /* (Kids mode stays in the app: another player has no limits) */
       usenet_is_url(P.st.url)) /* (its connections and its cache go with this player) */
     return 0;
@@ -9452,6 +9481,40 @@ int player_play_download(int key) {
   start_video();
   return 1;
 }
+#if SB_HAS_FILES
+/* My files: the one that plays, kept to load it again at a place */
+static LfOpen *fileNow;
+static void file_start(double at) {
+  const char *urls[LF_SUBS], *langs[LF_SUBS];
+  for (int i = 0; i < fileNow->nsubs; i++) {
+    urls[i] = fileNow->sub[i];
+    langs[i] = fileNow->lang[i];
+  }
+  char id[64];
+  snprintf(id, sizeof id, "file:%s", fileNow->key);
+  prepare(id, at, 0);
+  player_next_subs(urls, langs, fileNow->nsubs);
+  snprintf(P.fileKey, sizeof P.fileKey, "%s", fileNow->key);
+  snprintf(P.name, sizeof P.name, "%s", fileNow->name);
+  snprintf(P.sname, sizeof P.sname, "%s", fileNow->name); /* (what it is, as an addon's label: 2160p, DV, TrueHD) */
+  snprintf(P.url, sizeof P.url, "%s", fileNow->url);
+  start_video();
+}
+int player_play_file(LfOpen *o) {
+  if (kids_active() || !o || !o->ok) {
+    free(o);
+    return 0;
+  }
+  free(fileNow);
+  fileNow = o;
+  autoPick = 0;
+  char id[64];
+  snprintf(id, sizeof id, "file:%s", o->key);
+  open_title("file", id, 1);
+  file_start(0);
+  return 1;
+}
+#endif
 /* ---- cast (core/castlink.c): a phone plays a stream here and drives it ---- */
 void player_next_subs(const char *const *urls, const char *const *langs, int n) {
   memset(castSubs, 0, sizeof castSubs);

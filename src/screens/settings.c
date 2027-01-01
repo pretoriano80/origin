@@ -592,8 +592,8 @@ static Setting perfS[PERF_N];
 static int perfN = PERF_N;
 static Setting upcomingBase; /* Upcoming episodes' row */
 static Setting videosBase; /* the Videos tab's switch */
-static Setting tabS[8]; /* (after the six switches: what a channel opens, not on a phone, and the Live TV addon, with
-                          two addons or more) */
+static Setting tabS[9]; /* (after the six switches: what a channel opens, not on a phone, and the Live TV addon, with
+                          two addons or more; My files) */
 static int ntabs = 6;
 #define HOME_ADDON_MAX 64 /* the addons with catalogues Home rows lists */
 static Setting homeS[4 + HOME_ADDON_MAX]; /* (whose rows, the collections, the addon, the order; then the collections'
@@ -758,6 +758,9 @@ static void live_addon_opts(void) {
     k++;
   }
   ntabs = 6;
+  if (app_files_can())
+    set_s(&tabS[ntabs++], "filesTab", "My files",
+          "Videos on a USB drive or on this device, in their own tab. Nothing about them leaves it", OO, 2, "false");
   static const Opt OPENS[] = { { "play", "Plays at once" }, { "page", "Its page" } };
   if (!form_touch())
     set_s(&tabS[ntabs++], "liveOpen", "Opening a Live TV channel",
@@ -3490,7 +3493,7 @@ static void on_speed(int ok, double mbps, void *ud) {
    leave anime out of Shows and Movies */
 static void tabs_changed(const char *k) {
   if (strcmp(k, "showsTab") && strcmp(k, "moviesTab") && strcmp(k, "animeTab") && strcmp(k, "catalogueTab") &&
-      strcmp(k, "liveTab") && strcmp(k, "videosTab"))
+      strcmp(k, "liveTab") && strcmp(k, "videosTab") && strcmp(k, "filesTab"))
     return;
   topnav_relayout();
   if (!strcmp(k, "videosTab"))

@@ -160,8 +160,9 @@ static void wetrakr_player_tick(VidState vs) {
     wt.state = 0;
     return;
   }
-  if (!P.live || P.failed || P.closing || P.isTrailer || P.downloadKey || live_channel() || short_clip() || clip_suspect() ||
-      (strcmp(P.type, "movie") && !episodic())) return;
+  if (!P.live || P.failed || P.closing || P.isTrailer || P.downloadKey || P.fileKey[0] || live_channel() ||
+      short_clip() || clip_suspect() || (strcmp(P.type, "movie") && !episodic()))
+    return;
   if (vs != VID_PLAYING && vs != VID_PAUSED) return;
   WetrakrMedia m;
   char imdb[32];

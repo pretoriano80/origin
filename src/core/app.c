@@ -201,7 +201,7 @@ int app_mirror_key(int k) {
   return k == K_LEFT ? K_RIGHT : k == K_RIGHT ? K_LEFT : k;
 }
 int app_is_board(Scr s) {
-  return s == SCR_HOME || s == SCR_DISC || s == SCR_LIB || s == SCR_VIDS;
+  return s == SCR_HOME || s == SCR_DISC || s == SCR_LIB || s == SCR_VIDS || s == SCR_FILES;
 }
 static int xinLib; /* the Library's entrance runs 0.42 s on the page's main curve; the others 0.3 s ease-out */
 float app_screen_alpha(void) {
@@ -860,6 +860,7 @@ static const char *chipLabel(int i) {
          : i == NAV_CATALOGUE ? T("Catalogue")
          : i == NAV_LIVE      ? T("Live TV")
          : i == NAV_VIDEOS    ? T("Videos")
+         : i == NAV_FILES     ? T("My files")
                               : T("My List");
 }
 int app_catalogue_on(void) {
@@ -868,6 +869,13 @@ int app_catalogue_on(void) {
 int app_anime_on(void) {
   return strcmp(store_get("animeTab", "false"), "true") == 0;
 }
+int app_files_can(void) { /* My files is offered here (a phone has no page for it) */
+#if SB_HAS_FILES
+  return !form_touch();
+#else
+  return 0;
+#endif
+}
 int app_disc_tab_on(int t) {
   return t == 1   ? strcmp(store_get("showsTab", "true"), "false") != 0 && sb_films_wanted()
          : t == 2 ? strcmp(store_get("moviesTab", "true"), "false") != 0 && sb_films_wanted()
@@ -875,10 +883,11 @@ int app_disc_tab_on(int t) {
          : t == 4 ? app_anime_on()
          : t == 5 ? !strcmp(store_get("liveTab", "false"), "true") && sb_live_available()
          : t == 6 ? sb_videos_tab() && sb_videos_available()
+         : t == 7 ? app_files_can() && !kids_active() && !strcmp(store_get("filesTab", "false"), "true")
                   : 0;
 }
 static int comesGoes(void) { /* the tabs an addon coming or going shows or hides: Live TV, Videos, Shows and Movies */
-  return app_disc_tab_on(5) | app_disc_tab_on(6) << 1 | sb_films_wanted() << 2;
+  return app_disc_tab_on(5) | app_disc_tab_on(6) << 1 | sb_films_wanted() << 2 | app_disc_tab_on(7) << 3;
 }
 static int liveVis; /* which of them were on the bar at its last layout */
 static int chipOn(int i) {
@@ -888,6 +897,7 @@ static int chipOn(int i) {
           : i == NAV_ANIME     ? 4
           : i == NAV_LIVE      ? 5
           : i == NAV_VIDEOS    ? 6
+          : i == NAV_FILES     ? 7
                                : 0;
   return !t || app_disc_tab_on(t);
 }
@@ -899,18 +909,19 @@ static Scr tab_scr(void) {
   return SCR == SCR_DETAIL || SCR == SCR_SIM || SCR == SCR_CAT ? SCR_HOME : SCR;
 }
 static int tab_of(Scr s) { /* the bar's item for a page, -1 none */
-  return s == SCR_SEARCH ? NAV_SEARCH
-         : s == SCR_HOME ? NAV_HOME
-         : s == SCR_DISC ? (board_disc_type() == 2   ? NAV_MOVIES
-                            : board_disc_type() == 3 ? NAV_CATALOGUE
-                            : board_disc_type() == 4 ? NAV_ANIME
-                            : board_is_live()        ? NAV_LIVE
-                                                     : NAV_SHOWS)
-         : s == SCR_COL  ? NAV_CATALOGUE
-         : s == SCR_LIB  ? NAV_LIB
-         : s == SCR_VIDS ? NAV_VIDEOS
-         : s == SCR_SET  ? NAV_SET
-                         : -1;
+  return s == SCR_SEARCH  ? NAV_SEARCH
+         : s == SCR_HOME  ? NAV_HOME
+         : s == SCR_DISC  ? (board_disc_type() == 2   ? NAV_MOVIES
+                             : board_disc_type() == 3 ? NAV_CATALOGUE
+                             : board_disc_type() == 4 ? NAV_ANIME
+                             : board_is_live()        ? NAV_LIVE
+                                                      : NAV_SHOWS)
+         : s == SCR_COL   ? NAV_CATALOGUE
+         : s == SCR_LIB   ? NAV_LIB
+         : s == SCR_VIDS  ? NAV_VIDEOS
+         : s == SCR_FILES ? NAV_FILES
+         : s == SCR_SET   ? NAV_SET
+                          : -1;
 }
 static int tab_now(void) { /* the bar's item for the page on screen (a channel's page: Live TV's) */
   extern int detail_is_channel(void);
@@ -921,6 +932,7 @@ static Scr chipScr(int i) {
          : i == NAV_HOME                                                                              ? SCR_HOME
          : i == NAV_SHOWS || i == NAV_MOVIES || i == NAV_ANIME || i == NAV_CATALOGUE || i == NAV_LIVE ? SCR_DISC
          : i == NAV_VIDEOS                                                                            ? SCR_VIDS
+         : i == NAV_FILES                                                                             ? SCR_FILES
          : i == NAV_LIB                                                                               ? SCR_LIB
                                                                                                       : SCR_SET;
 }
@@ -1745,7 +1757,8 @@ void app_go(Scr s, const void *params, int noStack) {
     anime_page_map_item(&mapped.it);
     params = &mapped;
   }
-  int gone = (s == SCR_DISC && !app_disc_tab_on(disc_cur())) || (s == SCR_VIDS && !app_disc_tab_on(6));
+  int gone = (s == SCR_DISC && !app_disc_tab_on(disc_cur())) || (s == SCR_VIDS && !app_disc_tab_on(6)) ||
+             (s == SCR_FILES && !app_disc_tab_on(7));
   if (gone)
     s = SCR_HOME; /* a tab no longer shown (Settings > Tabs, Live TV's addon gone), from Back or a colour key: Home */
   if (!noStack && (SCR != s || (s == SCR_SIM && params))) { /* (from one title's similar ones to another's too) */
@@ -3404,6 +3417,8 @@ static void tick_regular_input_and_page(float dt) {
     app_go(SCR_DISC, NULL, 1); /* the page's tab went (switched off from the phone app, its addon gone): Home */
   if (SCR == SCR_VIDS && app_splash_done && !player_open() && !app_overlay && !app_disc_tab_on(6))
     app_go(SCR_VIDS, NULL, 1);
+  if (SCR == SCR_FILES && app_splash_done && !player_open() && !app_overlay && !app_disc_tab_on(7))
+    app_go(SCR_FILES, NULL, 1);
   bg_tick(dt);
 }
 /* a phone's canvas is the film's or the pages' */

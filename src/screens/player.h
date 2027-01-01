@@ -16,6 +16,10 @@ void player_party_seek(double sec); /* the party's own seek (player_cast's is th
 void player_init(void);
 void player_play(const Stream *s, const char *type, const char *id, const char *vid, int fromStart);
 int player_play_download(int key);
+#if SB_HAS_FILES
+#include "core/localfiles.h"
+int player_play_file(LfOpen *o); /* a file of My files, opened (lf_opened); takes o. 0: not in Kids mode */
+#endif
 /* the title's art at once, before anything plays (a trailer being found: type "other", trailerName for its tag); then
    player_status / player_fail say how it goes on the art, player_close takes it away, and player_play starts behind it.
    player_waiting: that art is up and still waiting (Back closes it) */

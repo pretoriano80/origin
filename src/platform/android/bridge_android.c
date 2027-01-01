@@ -285,6 +285,44 @@ int plat_play_external(const char *url, const char *title, double startSec) {
   (*e)->DeleteLocalRef(e, s);
   return ok != 0;
 }
+/* My files: MainActivity.uiFilesPlaces / uiFilesAsk. act is found by the main thread long before (a worker's FindClass
+   does not see the app's own classes) */
+char *plat_files_places(int *access) {
+  JNIEnv *e = env();
+  *access = 0;
+  if (!e || !act)
+    return NULL;
+  jmethodID m = (*e)->GetStaticMethodID(e, act, "uiFilesPlaces", "()[B");
+  jbyteArray a = m ? (jbyteArray)(*e)->CallStaticObjectMethod(e, act, m) : NULL;
+  if ((*e)->ExceptionCheck(e)) {
+    (*e)->ExceptionClear(e);
+    a = NULL;
+  }
+  jsize n = a ? (*e)->GetArrayLength(e, a) : 0;
+  char *s = n > 0 ? malloc((size_t)n) : NULL;
+  if (s) { /* the first byte is the access: the text begins after it */
+    jbyte first;
+    (*e)->GetByteArrayRegion(e, a, 0, 1, &first);
+    (*e)->GetByteArrayRegion(e, a, 1, n - 1, (jbyte *)s);
+    s[n - 1] = 0;
+    *access = first - '0';
+  }
+  if (a)
+    (*e)->DeleteLocalRef(e, a);
+  return s;
+}
+int plat_files_ask(void) {
+  JNIEnv *e = env();
+  if (!act_ready(e))
+    return 0;
+  jmethodID m = (*e)->GetStaticMethodID(e, act, "uiFilesAsk", "()Z");
+  jboolean ok = m && (*e)->CallStaticBooleanMethod(e, act, m);
+  if ((*e)->ExceptionCheck(e)) {
+    (*e)->ExceptionClear(e);
+    return 0;
+  }
+  return ok != 0;
+}
 JNIEXPORT void JNICALL Java_tv_stremioorigin_app_MainActivity_nativeExternalDone(JNIEnv *e, jclass c, jlong posMs,
                                                                                  jlong durMs, jboolean ended) {
   (void)e;

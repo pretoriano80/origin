@@ -19,6 +19,7 @@ typedef enum {
   SCR_COL,
   SCR_VIDS, /* the Videos tab, and a channel's page (screens/vidfeed.h) */
   SCR_CHAN,
+  SCR_FILES, /* My files (screens/files.c) */
   SCR_N
 } Scr;
 typedef struct {
@@ -177,9 +178,12 @@ float app_hold_k(double since); /* 0..1 of a hold begun then, on the same clock 
 #define NAV_CATALOGUE 5 /* the collections and every addon catalogue (board_disc_type 3); a setting hides it */
 #define NAV_LIVE 6 /* only with a live TV catalogue */
 #define NAV_VIDEOS 7 /* only with an addon of videos (core/videos.h); a setting hides it */
-#define NAV_LIB 8 /* My List */
-#define NAV_SET 9 /* not an item: Settings (opened from the profile panel or the red key); its box is the picture's */
-#define NAV_N 10
+#define NAV_FILES 8 /* the files on this device and a drive (core/localfiles.h); a setting shows it */
+#define NAV_LIB 9 /* My List */
+#define NAV_SET                                                                                        \
+  10 /* not an item: Settings (opened from the profile panel or the red key); its box is the picture's \
+      */
+#define NAV_N 11
 typedef struct {
   int idx, active;
   int want;
@@ -194,9 +198,10 @@ typedef struct {
 extern TopNav topNav;
 int app_catalogue_on(void); /* the Catalogue tab is shown (Settings > Tabs) */
 int app_anime_on(void); /* the Anime tab is shown (Settings > Tabs, off by default) */
-/* a Discover tab, by board_disc_type (1 Shows, 2 Movies, 3 Catalogue, 4 Anime, 5 Live TV, 6 Videos), is shown: its
-   switch in Settings > Tabs is on and, for Live TV and Videos, an addon offers such a catalogue */
+/* a Discover tab, by board_disc_type (1 Shows, 2 Movies, 3 Catalogue, 4 Anime, 5 Live TV, 6 Videos), or My files (7),
+   is shown: its switch in Settings > Tabs is on and, for Live TV and Videos, an addon offers such a catalogue */
 int app_disc_tab_on(int dtype);
+int app_files_can(void);
 void topnav_relayout(void); /* the bar's words changed (a Tabs switch): laid out again */
 void topnav_focus(void);
 void topnav_leave(void); /* the content takes the focus (the pointer): the bar unlit */

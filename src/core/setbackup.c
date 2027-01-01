@@ -17,9 +17,9 @@ static const char *const KEYS[] = {
   "uiLang", "accent", "posterCards", "cwCards", "cwNext", "cwUpcoming", "homeNext", "homeMyList", "browseLayout",
   "browseFilters", "watchNextRow", "watchNextOpen", "watchNextCw", "watchNextEp", "watchNextRecs", "watchNextList",
   "watchNextCats", "iconTitle", "titleHide", "reduceMotion", "cardGrow", "cardDelay", "posterShine", "ssDelay",
-  "uiScale", "screenFit", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab", "liveOpen",
-  "liveAddon", "homeRows", "catalogueRows", "homeCollections", "homeLayout", "heroSource", "searchFrom", "sugLang",
-  "services", "addonMeta", "libSort", "libPick", "uiSound", "uiSoundVol",
+  "uiScale", "screenFit", "showsTab", "moviesTab", "animeTab", "catalogueTab", "liveTab", "videosTab", "filesTab",
+  "liveOpen", "liveAddon", "homeRows", "catalogueRows", "homeCollections", "homeLayout", "heroSource", "searchFrom",
+  "sugLang", "services", "addonMeta", "libSort", "libPick", "uiSound", "uiSoundVol",
   /* recommendations and trailers */
   "recsOn", "recsRegion", "recsHideCinema", "recsPaused", "recsNoAnime", "bgPreview", "bgTrailer", "bgTrailerVol",
   "trailerLang", "trailerQuality",

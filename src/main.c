@@ -1122,6 +1122,10 @@ int main(int argc, char **argv) {
   app_register(SCR_COL, &colScreen);
   app_register(SCR_VIDS, &videosScreen);
   app_register(SCR_CHAN, &channelScreen);
+#if SB_HAS_FILES
+  extern Screen filesScreen; /* screens/files.c */
+  app_register(SCR_FILES, &filesScreen);
+#endif
   app_register(SCR_SEARCH, &searchScreen);
   app_register(SCR_SET, &setScreen);
   app_card_menu_hook = cwmenu_show;
