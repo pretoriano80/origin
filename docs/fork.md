@@ -139,6 +139,8 @@ Films are kept in pieces of 8 MB, so any size works on any file system, FAT32 in
 - An addon rarely says which download a link is. Origin finds it in your account by the link's own ids or hash, the exact size of the file, its name, or, last, as the only thing added when you pressed play. That can be wrong, and a deleted download has to be added again. What can't be found is left alone.
 - It is deleted also when it was in your account before you played it.
 
+**Delete all TorBox downloads,** in the same place, empties the account at once: torrents, Usenet and web downloads, and what is waiting in line. Origin says how many there are and asks first. It also takes what you added outside Origin, and it can't be undone.
+
 **EXT4 drives.** Some TVs can read EXT4 but do not mount such a drive for apps. On a rooted TV with the Homebrew Channel, Origin can use one: turn on Settings > Debrid and buffering > Advanced > **EXT4 drive** (off by default; the row is there only when the TV's system knows EXT4). The row says whether the drive is connected, or why not.
 
 - **What runs as root:** `scripts/ext4-drive.sh` from the app's own folder, through the Homebrew Channel, each time Origin opens or a drive comes or goes. It mounts the drive for Origin alone, and lets it go when Origin is closed. It refuses when there is more than one EXT4 partition, or when the drive is mounted elsewhere already. It never formats a drive and touches nothing on it but Origin's folder.

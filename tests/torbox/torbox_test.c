@@ -88,6 +88,8 @@ static struct {
   int on;
 } req;
 static int listStatus = 200, delStatus = 200, lists, deletes;
+static int allOk, allFail; /* everything may go now; the path that fails then (1: the line, 2: torrents...) */
+static char allSaid[400];
 static char lastDel[300], lastUrl[300];
 static unsigned take(const char *url, const char *body, const char *h, NetCb cb, void *ud) {
   OK(!req.on, "one request at a time");
@@ -143,7 +145,25 @@ static void serve(void) { /* every request waiting, and those they lead to */
       deletes++;
       snprintf(lastDel, sizeof lastDel, "%s", req.body);
       snprintf(lastUrl, sizeof lastUrl, "%s", strstr(req.url, "/v1/api") + 7);
-      OK(!strstr(req.body, "all"), "never everything");
+      OK(allOk || !strstr(req.body, "all"), "never everything");
+      if (strstr(req.body, "all")) {
+        static const char *const K[] = { "queued", "torrents", "usenet", "webdl" }, *const Y[] = { "", "torrent",
+                                                                                                   "usenet", "webdl" };
+        int k = 0;
+        while (strncmp(lastUrl + 1, K[k], strlen(K[k])))
+          k++;
+        OK(!strcmp(req.body, "{\"operation\":\"delete\",\"all\":true}"), "what is asked: %s", req.body);
+        snprintf(allSaid + strlen(allSaid), sizeof allSaid - strlen(allSaid), "%s ", K[k]);
+        if (allFail == k + 1) {
+          answer(500, "{\"success\":false,\"error\":\"DATABASE_ERROR\"}");
+          continue;
+        }
+        for (int i = cJSON_GetArraySize(account); i-- > 0;)
+          if (!strcmp(js_str(cJSON_GetArrayItem(account, i), "download_type", ""), Y[k]))
+            cJSON_DeleteItemFromArray(account, i);
+        answer(k ? 200 : 404, k ? "{\"success\":true}" : "{\"success\":false,\"error\":\"ITEM_NOT_FOUND\"}");
+        continue;
+      }
       if (delStatus == 200) {
         double id = atof(strchr(req.body, ':') + 1);
         for (int i = cJSON_GetArraySize(account); i-- > 0;)
@@ -552,6 +572,52 @@ int main(int argc, char **argv) {
   close_();
   run(60);
   OK(!nrecs && !lists, "nothing is left to delete");
+
+  int n = -1; /* everything, asked for in Settings */
+  fresh();
+  torbox_count();
+  OK(!torbox_counted(&n), "no answer yet");
+  serve();
+  OK(torbox_counted(&n) && n == 0 && !torbox_counted(&n), "an empty account, said once");
+  item("torrent", 90, "aa", "Film", 0, F("f.mkv", "2000000090"));
+  item("webdl", 91, "", "Mine", 90000, F("m.mkv", "2000000091"));
+  option = "3";
+  film("tt30", 2000000090);
+  mark("tt30", 1);
+  film("tt31", 0); /* not watched: what is known of it stays */
+  close_();
+  torbox_count();
+  serve();
+  OK(torbox_counted(&n) && n == 2 && !deletes, "counting deletes nothing");
+  allOk = 1;
+  allSaid[0] = 0;
+  allFail = 2;
+  torbox_delete_all();
+  serve();
+  OK(!strcmp(allSaid, "queued torrents webdl ") && cJSON_GetArraySize(account) == 1, "only the kinds there are: %s",
+     allSaid);
+  OK(strstr(said, "Some TorBox") && nrecs == 2, "a failure is said, and nothing forgotten");
+  allSaid[0] = 0;
+  allFail = 0;
+  torbox_count();
+  serve();
+  OK(torbox_counted(&n) && n == 1, "one is left");
+  torbox_delete_all();
+  torbox_delete_all();
+  OK(req.on, "pressed twice: asked once");
+  serve();
+  OK(!strcmp(allSaid, "queued torrents ") && !cJSON_GetArraySize(account), "the rest: %s", allSaid);
+  OK(strstr(said, "is deleting all") && nrecs == 1 && !recs[0].watched, "nothing waits to be deleted any more");
+  allOk = 0;
+  listStatus = 500;
+  torbox_count();
+  serve();
+  OK(!torbox_counted(&n) && strstr(said, "did not answer"), "no list: no question");
+  listStatus = 200;
+  torbox_count();
+  torbox_count_drop();
+  serve();
+  OK(!torbox_counted(&n), "the page was left: no question");
 
   fresh();
   item("torrent", 70, "aa", "Film", 0, F("f.mkv", "2000000070"));

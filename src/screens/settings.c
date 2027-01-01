@@ -606,7 +606,7 @@ static Setting searchS[2]; /* where the results come from (with two sources or m
 static Setting langS[2];
 /* (collections, TMDB key, remove it, the Nuvio key, Trakt, remove it, streaming server, the Usenet provider, remove it;
    then the Live TV playlists, and the rows that add one, fetch them again) */
-static Setting keyS[9 + 5 + 3 + 2 * IPTV_MAX_LISTS + 4]; /* (5: WeTrakr's, 3: TorBox's) */
+static Setting keyS[9 + 5 + 4 + 2 * IPTV_MAX_LISTS + 4]; /* (5: WeTrakr's, 4: TorBox's) */
 static Setting addonS[MAX_ADDON_ROWS];
 static Setting acctS[1];
 static Setting supS[12]; /* (8, and the two of the settings kept on a USB drive) */
@@ -1452,6 +1452,8 @@ static int keys_opts(void) {
         "What you play from TorBox leaves your account once it is watched or removed from Continue Watching. A season "
         "waits until you finish or remove it",
         TORBOX_DELETE, sizeof TORBOX_DELETE / sizeof *TORBOX_DELETE, "off");
+    set_act(&keyS[n++], "__torboxAll", "Delete all TorBox downloads",
+            "Empties your TorBox account, also of what you added outside Origin. You are asked first");
     set_act(&keyS[n++], "__torboxOff", "Disconnect TorBox", "Nothing more is deleted from your account");
   }
   const char *server = store_get("lanStream", "");
@@ -3768,6 +3770,32 @@ static void wetrakr_import_undo(int yes, void *ud) {
   lib_wetrakr_import_start(WETRAKR_IMPORT_UNDOING);
   S.dirty = 1;
 }
+/* emptying the TorBox account: the question comes when the count does, so an OK meant for the row can fall on it. One
+   that comes too soon to have read it asks again */
+static double torboxAskAt;
+static int torboxAskN;
+static void torbox_all_ask(int n);
+static void on_torbox_all(int yes, void *ud) {
+  (void)ud;
+  if (yes && app_now() - torboxAskAt < 1)
+    torbox_all_ask(torboxAskN);
+  else if (yes)
+    torbox_delete_all();
+}
+static void torbox_all_ask(int n) {
+  char num[24], body[700];
+  if (!n) {
+    toast(T("There are no downloads in your TorBox account"), 3000, NULL);
+    return;
+  }
+  torboxAskAt = app_now();
+  torboxAskN = n;
+  snprintf(num, sizeof num, n >= 1000 ? "%d+" : "%d", n);
+  snprintf(body, sizeof body, "%s\n%s", T1("Downloads in your account: {n}", "n", num),
+           T("All of them go for good, also what you added outside Origin and what is still downloading. To watch "
+             "something again you have to add it again."));
+  confirm_show(T("Delete all TorBox downloads?"), body, T("Delete all"), T("Cancel"), on_torbox_all, NULL);
+}
 static void wetrakr_import_ask(void) {
   int done = 0;
   if (lib_wetrakr_import_state(&done)) {
@@ -4878,6 +4906,7 @@ static const char *draft_shown(void) {
 }
 static void leave(void) {
   history_cancel();
+  torbox_count_drop(); /* its question is not asked over another screen */
   ord_drop(); /* a lifted row is saved on every way out */
   ordMode = 0;
   if (editor.field)
@@ -5310,6 +5339,10 @@ static int key(int k) {
         torbox_connect();
         return 1;
       }
+      if (!strcmp(op->k, "__torboxAll")) {
+        torbox_count(); /* (the question comes with the answer: torbox_all_ask) */
+        return 1;
+      }
       if (!strcmp(op->k, "__torboxOff")) {
         torbox_disconnect();
         relang();
@@ -5497,6 +5530,9 @@ static void tick(float dt) {
     play_layout();
     S.dirty = 1;
   } /* a drive came or went, or its switch moved */
+  int inTorbox;
+  if (!app_overlay && torbox_counted(&inTorbox))
+    torbox_all_ask(inTorbox);
   if (torbox_connected() != torboxOn || wetrakr_connected() != wetrakrOn || wetrakr_import_rows() != wetrakrImport)
     relang(); /* its card signed in, or its sign-in ended: the rows for it come and go */
   if (update_serial() != aboutSeen) {

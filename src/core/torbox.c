@@ -3,7 +3,8 @@
    what is known of its file. When it is marked watched here, by the player or by hand, and the player is closed, the
    account's list is read and the download found in it: by the ids or the hash in the link, the file's size, its name,
    or as the only thing added when the playback began. It is deleted when its time comes. TorBox deletes whole
-   downloads only, so a season waits until every episode in it is watched. */
+   downloads only, so a season waits until every episode in it is watched. Settings can also delete everything in the
+   account at once, after a question. */
 #include "core/torbox.h"
 #include "core/app.h"
 #include "core/epid.h"
@@ -72,6 +73,13 @@ static unsigned gen; /* a sign-in, a sign-out: older answers are not wanted */
 static unsigned listReq, delReq;
 static double lookAt, listRetryAt, lastOpen, offAt;
 static int listFails;
+/* "Delete all TorBox downloads": the count for its question, then one request for each kind */
+static unsigned countReq, allReq;
+static int countN = -1, allKind, allFailed;
+static int countHas[K_WEB + 1]; /* the kinds the account has: the others are not asked for */
+static const char *const ALL_PATH[] = { "/queued/controlqueued", "/torrents/controltorrent",
+                                        "/usenet/controlusenetdownload", "/webdl/controlwebdownload" };
+#define ALL_N (int)(sizeof ALL_PATH / sizeof *ALL_PATH)
 static struct {
   int kind;
   double item;
@@ -319,7 +327,8 @@ static void forget_all(void) {
 }
 static void sign_out(void) {
   gen++;
-  listReq = delReq = 0;
+  listReq = delReq = countReq = allReq = 0;
+  countN = -1;
   memset(token, 0, sizeof token);
   unlink(authPath);
 }
@@ -922,6 +931,108 @@ static void on_list(int status, const unsigned char *body, size_t len, void *ud)
   }
   net_json_free(j);
 }
+/* ---- everything in the account, asked for in Settings ---- */
+static void on_count(int status, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  if ((unsigned)(uintptr_t)ud != gen || !countReq)
+    return;
+  countReq = 0;
+  if (refused(status))
+    return;
+  cJSON *j = status >= 200 && status < 300 ? net_json(body) : NULL;
+  if (js_bool(j, "success", 0)) {
+    const cJSON *it;
+    countN = cJSON_GetArraySize(js_arr(j, "data"));
+    for (int k = 0; k <= K_WEB; k++)
+      countHas[k] = countN >= 1000; /* (more than one answer holds: any may be among the rest) */
+    cJSON_ArrayForEach(it, js_arr(j, "data"))
+      countHas[item_kind(it)] = 1;
+  } else {
+    char w[64];
+    why(status > 0 ? body : NULL, w, sizeof w);
+    fprintf(stderr, "[torbox] the account's list could not be read (%d, %s)\n", status, w);
+    toast(T("TorBox did not answer. Try again in a moment"), 3500, NULL);
+  }
+  net_json_free(j);
+}
+void torbox_count(void) {
+  if (!token[0] || countReq || allReq)
+    return;
+  countN = -1;
+  if (!listReq && !delReq) { /* (the clean-up is at it: one thing at a time) */
+    char h[300];
+    auth_header(h, sizeof h);
+    countReq = net_get_hdr(TORBOX_API "/downloads/mylist?files=false&limit=1000&bypass_cache=true", h, on_count,
+                           (void *)(uintptr_t)gen);
+  }
+  if (!countReq)
+    toast(T("TorBox did not answer. Try again in a moment"), 3500, NULL);
+}
+int torbox_counted(int *n) {
+  if (countN < 0)
+    return 0;
+  *n = countN;
+  countN = -1;
+  return 1;
+}
+void torbox_count_drop(void) {
+  countReq = 0;
+  countN = -1;
+}
+static void all_next(void);
+static void on_all(int status, const unsigned char *body, size_t len, void *ud) {
+  (void)len;
+  if ((unsigned)(uintptr_t)ud != gen || !allReq)
+    return;
+  allReq = 0;
+  if (refused(status))
+    return;
+  cJSON *j = status >= 200 && status < 300 ? net_json(body) : NULL;
+  if (js_bool(j, "success", 0))
+    fprintf(stderr, "[torbox] all deleted: %s\n", ALL_PATH[allKind]);
+  else if (allKind || status != 404) { /* (nothing waits in line: that is a 404) */
+    char w[64];
+    why(status > 0 ? body : NULL, w, sizeof w);
+    fprintf(stderr, "[torbox] not all deleted: %s (%d, %s)\n", ALL_PATH[allKind], status, w);
+    allFailed++;
+  }
+  net_json_free(j);
+  allKind++;
+  all_next();
+}
+static void all_next(void) {
+  while (allKind && allKind < ALL_N && !countHas[allKind])
+    allKind++;
+  if (allKind < ALL_N) {
+    char url[200], h[300];
+    snprintf(url, sizeof url, "%s%s", TORBOX_API, ALL_PATH[allKind]);
+    auth_header(h, sizeof h);
+    allReq = net_post_hdr_t(url, "{\"operation\":\"delete\",\"all\":true}", "application/json", h, 60000, on_all,
+                            (void *)(uintptr_t)gen);
+    if (allReq)
+      return;
+    allFailed++;
+  }
+  if (allFailed) {
+    toast(T("Some TorBox downloads could not be deleted. Try again in a moment"), 5000, NULL);
+    return;
+  }
+  toast(T("TorBox is deleting all your downloads"), 3500, NULL);
+  for (int i = nrecs; i-- > 0;) /* what waited for its time is gone with them */
+    if (recs[i].watched)
+      drop(i);
+  save();
+}
+void torbox_delete_all(void) {
+  if (!token[0] || allReq)
+    return;
+  if (listReq || delReq) {
+    toast(T("TorBox did not answer. Try again in a moment"), 3500, NULL);
+    return;
+  }
+  allKind = allFailed = 0; /* those waiting in line first: none of them starts in a place that comes free */
+  all_next();
+}
 void torbox_tick(void) {
   double now = now_s();
   if (!started || now == lookAt)
@@ -933,8 +1044,8 @@ void torbox_tick(void) {
   off_tick(now, who);
   if (player_open())
     lastOpen = now;
-  if (!token[0] || !nrecs || listReq || delReq || now < listRetryAt || (now >= lastOpen && now - lastOpen < 5) ||
-      wait_s() < 0)
+  if (!token[0] || !nrecs || listReq || delReq || countReq || allReq || now < listRetryAt ||
+      (now >= lastOpen && now - lastOpen < 5) || wait_s() < 0)
     return;
   int want = 0;
   for (int i = 0; i < nrecs && !want; i++)
@@ -966,7 +1077,8 @@ static void on_token(int status, const unsigned char *body, size_t len, void *ud
     snprintf(text, sizeof text, "{\"access_token\":\"%s\"}", t);
     if (write_file(authPath, text, 1)) {
       gen++;
-      listReq = delReq = 0;
+      listReq = delReq = countReq = allReq = 0;
+      countN = -1;
       ndels = 0;
       snprintf(token, sizeof token, "%s", t);
       listRetryAt = listFails = 0;

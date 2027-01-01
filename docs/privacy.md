@@ -126,7 +126,7 @@ parts say so.
   not paused in Kids mode.** The sign-in is kept on your device, unencrypted, until you disconnect, and so is a copy of
   your WeTrakr history (see [WeTrakr](wetrakr.md)).
 - **TorBox** (Settings > Debrid and buffering) is off until you approve a code on its site and choose when watched films are deleted.
-  Origin reads the list of your downloads and deletes those you watched or removed from Continue Watching. It sends TorBox no titles and nothing about
+  Origin reads the list of your downloads and deletes those you watched or removed from Continue Watching, or all of them when you choose "Delete all TorBox downloads" and confirm. It sends TorBox no titles and nothing about
   what you watch beyond that. The sign-in, and a list of what you played that is still to be deleted, are kept on your
   device, unencrypted, until you disconnect.
 - **Discord status** is off by default. When you turn on Settings > Playback > "Show what you watch on Discord" on a

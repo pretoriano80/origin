@@ -106,6 +106,7 @@ static const MapRow DEBRID[] = {
   H("TorBox"),
   { "__torbox", "TorBox account", 1, 0 },
   { "torboxDelete", "Delete after watching", 1, 1 },
+  { "__torboxAll", NULL, 0, 0 },
   { "__torboxOff", NULL, 0, 0 },
   H("Loading ahead"),
   { "debridAhead", NULL, 1, 0 },
