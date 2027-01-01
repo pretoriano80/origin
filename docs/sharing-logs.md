@@ -4,7 +4,7 @@
 bpa.st). The user gets a 4-character code (such as `5NKM`) to put in a bug report. The page on the paste service is
 unreadable text: only the people listed in [`src/core/logkeys.inc`](../src/core/logkeys.inc) can open it.
 
-For a problem you can repeat, turn on Settings > About > Debug logs first: the detailed lines are only written while it is
+For a problem you can repeat, turn on Settings > Storage and about > Debug logs first: the detailed lines are only written while it is
 on.
 
 ## What a reader can see

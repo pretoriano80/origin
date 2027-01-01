@@ -1,6 +1,6 @@
 # Previews
 
-Rest on a card and a short clip plays, about a minute long, with sound. Clips and trailers come from IMDb, and a title with no clip plays its trailer. They ask your stream addons for nothing, so they work with any setup. Settings > For You > Preview on focus chooses what plays, or turns previews off.
+Rest on a card and a short clip plays, about a minute long, with sound. Clips and trailers come from IMDb, and a title with no clip plays its trailer. They ask your stream addons for nothing, so they work with any setup. Settings > Picture and trailers > Preview on focus chooses what plays, or turns previews off.
 
 ## The title itself
 

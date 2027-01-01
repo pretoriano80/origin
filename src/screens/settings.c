@@ -88,7 +88,6 @@
 #define LOOK_PICK_H (LOOK_H + 12.0f)
 #define SUBIN 52.0f /* a sub-setting: set in under the one it belongs to */
 #define ORD_HINT_H 64.0f /* the advanced ranking's page: its hint line above the rows */
-#define KEYS_H 446.0f
 #if SB_PRECISE_POINTER_NAV
 enum { SCROLL_CATEGORIES = 1, SCROLL_OPTIONS = 2, SCROLL_CHOICES = 4 };
 static unsigned pointerScroll;
@@ -112,6 +111,7 @@ static int supWant; /* the support row: which code shows (0 the coffee, 1 GitHub
 #include "core/debuglog.h"
 #include "core/setbackup.h"
 #include "core/findtext.h"
+#include "screens/setmap.h"
 
 typedef struct {
   const char *v, *lb;
@@ -123,15 +123,22 @@ typedef struct {
   int nopts;
   const char *d;
   int action, info, raw, off, sub;
+  const char *nlb; /* its name on the page it is shown on (setmap.c), NULL: lb */
+  short pg, at, say; /* that page, 1 on, 0 while not placed; its place there; its explanation is shown */
   Opt dyn[40];
   char dynS[40][64];
 } Setting; /* off: greyed, not selectable */
 typedef struct {
-  const char *g, *lb, *ic, *ds;
-  const char *prev;
-  Setting *opts;
-  int n;
-  int out;
+  Setting *o; /* in one of the lists below */
+  const char *h; /* the heading over it, or NULL; "": only a little room */
+  const char *grp; /* the heading it is under */
+  unsigned kh; /* its key, hashed: the focus finds it again when rows came or went */
+} PgRow;
+typedef struct { /* a page, as setmap.c has it, with the rows there are now */
+  const char *lb, *ic, *ds, *prev;
+  int id, sec, up;
+  PgRow *row;
+  int n, all; /* n: shown; all: with the ones under a closed Advanced */
 } Cat;
 static const Opt OO[] = { { "true", "On" }, { "false", "Off" } };
 static int motion_reduced(void) { /* Appearance > Reduce motion (unset: the system's own setting) */
@@ -531,11 +538,7 @@ static const Opt ACCENT_OPTS[] = { { "logo", "From the logo" },
                                    { "blue", "Blue" },
                                    { "indigo", "Indigo" },
                                    { "graphite", "Graphite" } };
-#if SB_WEBOS
-#define NCAT 20 /* (with TV's home screen) */
-#else
-#define NCAT 19
-#endif
+#define NCAT PG_N
 /* Preferences' and Autoplay's rows (the rows as built; prefS and autoS are the ones shown) */
 enum {
   PB_AUTO,
@@ -563,7 +566,7 @@ static Setting prefBase[PB_N], prefS[PB_N], autoBase[AB_N], autoS[AB_N];
 #define MAX_ADDON_ROWS (ADDONS_MAX + 2)
 /* the rows the panel lays out, animates and scrolls (its position, height, animation and measure arrays): the longest
    list is the addons', so no other category can reach the cap */
-#define MAXROWS MAX_ADDON_ROWS
+#define MAXROWS (MAX_ADDON_ROWS + 8)
 /* one array per line: a change to one array's size touches only its own line, so pull requests that each add a row to a
    different category do not conflict here */
 static Setting playBase[22], playS[33]; /* (and the two Trailer rows, and the USB drive's Debrid cache) */
@@ -614,13 +617,18 @@ static char heroIds[SB_PICK_MAX][16], heroNames[SB_PICK_MAX][200];
 static Opt subProviderOpts[ADDONS_MAX + 1];
 static char subProviderKeys[ADDONS_MAX][SUBS_PROVIDER_KEY_SIZE], subProviderNames[ADDONS_MAX][96];
 static Cat cats[NCAT];
-static int ncat; /* (Keys leaves when this build carries every key) */
+static int ncat; /* (a page without a row is not there) */
+static Setting linkS[2], advS; /* the rows that open Home rows and Catalogue rows; the one that opens Advanced */
+static unsigned char advOpen[PG_N]; /* Advanced is open there (until Settings are left) */
+static int nprefs, nautos, nplays, nsubs, naud, nrecs, nlook, nlang, nprofs, naddons, nkeys, nabout;
 
 /* the layout, in the web's pixels: the grid is centred, 1600 wide, 150 from the top */
 #define WX 160.0f /* the grid's left edge */
-#define WY 150.0f
+#define TABY 122.0f /* the sections */
+#define TABH 60.0f
+#define WY 212.0f
 #define CATW 500.0f /* the categories */
-#define COLH 810.0f /* both columns end 120 above the bottom */
+#define COLH 748.0f /* both columns end 120 above the bottom */
 #define PNX (WX + 560) /* the panel */
 #define PNW 1040.0f
 #define CLX (PNX + 30) /* inside its padding */
@@ -630,6 +638,9 @@ static int ncat; /* (Keys leaves when this build carries every key) */
 #define PKY (WY + 98) /* the choices under their heading */
 #define PKH (COLH - 98)
 #define ROWGAP 4.0f
+#define GRPH 36.0f /* a group's heading among the rows: 28, and 8 under it */
+#define GRPGAP 22.0f /* above it */
+#define SYNC_H 232.0f /* WeTrakr's card */
 #define HEADH 46.0f /* the heading of the panel: 38 px on a 46 px line, 18 under it */
 
 /* the focus highlight: one pill per column that glides between rows (rows of different heights) and fades its colour */
@@ -649,21 +660,23 @@ typedef struct {
 } RowA; /* kh: whose row it is (its key): the state follows the row when rows come and go; dy: its glide to a new place
          */
 static struct {
-  int zone; /* 0 cats, 1 opts, 2 pick */
+  int zone; /* 0 cats, 1 opts, 2 pick, 3 the sections */
+  int tab, sec; /* the section's tab that is lit (SEC_FIND: Find a setting); the section whose pages are listed */
+  int was[SEC_N]; /* the page each section was left on */
   int quick; /* the pick was opened from the phone's root (Language): Back and a choice return there */
   int cat, idx, pick, shown;
   char acct[200];
   Nudge nudge;
   Hl hc, ho, hp;
-  Tween catsY, optsY, pickY, pkA, pkX, loA;
+  Tween catsY, optsY, pickY, pkA, pkX, tabX, tabW;
   double enterAt, optsAt, pickAt, keysAt;
   int optsDir, keysZone;
   int keysHint; /* HINT_*: what the keys do on the row in focus */
   /* the layout (measured when something changes, never per frame) */
   int dirty;
-  float catY[NCAT], grpY[NCAT], catsH;
-  int catK[NCAT], grpK[NCAT], gap[NCAT];
-  float optY[MAXROWS], optH[MAXROWS], optTot, prevH;
+  float catY[NCAT], catsH;
+  float tx[SEC_N + 1], tw[SEC_N + 1];
+  float optY[MAXROWS], optH[MAXROWS], grpY[MAXROWS], optTot, prevH;
   int optN, optN0;
   RowA ra[MAXROWS];
   int raShown;
@@ -749,12 +762,11 @@ static void live_addon_opts(void) {
   set_s(&tabS[ntabs++], "liveAddon", "Live TV addon",
         "Which addon's or playlist's channels the Live TV tab shows, with all its categories", liveOpts, k + 1, "");
 }
-static int cat_of(const Setting *opts);
+static int cat_of(int id);
+static void pages_again(void);
 static void tabs_refresh(void) { /* the addons changed: the Live TV choice comes or goes */
   live_addon_opts();
-  int tc = cat_of(tabS);
-  if (tc >= 0)
-    cats[tc].n = ntabs;
+  pages_again();
 }
 /* Home rows: whether the collections are rows of Home, which addon's catalogues it shows (every one's, or one's), their
    order, and for each addon a page where its catalogues are ticked. A Nuvio account with Home settings of its own first
@@ -778,9 +790,8 @@ static RowsPage rowsPg[2] = { { ROWS_HOME, "homeAddon", "homeOrder", "homeOf_", 
                               { ROWS_CATALOGUE, "catalogueAddon", "catalogueOrder", "catalogueOf_",
                                 "Put the Catalogue's rows in the order you want", .s = catalogueS, .n = 1 } };
 #define ROWS_PAGES(p) for (RowsPage *p = rowsPg; p < rowsPg + 2; p++)
-static RowsPage *rows_page(const Setting *opts) { /* the page whose rows these are, or NULL */
-  ROWS_PAGES(p) if (p->s == opts) return p;
-  return NULL;
+static RowsPage *rows_page(int id) { /* the page whose rows these are, or NULL */
+  return id == PG_HOMEROWS ? &rowsPg[ROWS_HOME] : id == PG_CATROWS ? &rowsPg[ROWS_CATALOGUE] : NULL;
 }
 static RowsPage *rows_addon_row(const Setting *o) {
   ROWS_PAGES(p) if (!strcmp(o->k, p->addon)) return p;
@@ -924,7 +935,7 @@ static void tick_toggle(int i) {
   sound_play(SND_TOGGLE);
   rows_changed(tickPg);
   rows_refresh();
-  tick_fill(&cats[S.cat].opts[S.idx]);
+  tick_fill(cats[S.cat].row[S.idx].o);
 }
 /* Settings > Search: where the results come from (a tick each, as the catalogues of Home rows), and the language */
 static SearchFrom searchFrom[HOME_ADDON_MAX];
@@ -984,7 +995,7 @@ static void from_toggle(int i) {
   sound_play(SND_TOGGLE);
   search_forget();
   S.dirty = 1;
-  from_fill(&cats[S.cat].opts[S.idx]);
+  from_fill(cats[S.cat].row[S.idx].o);
 }
 static void search_opts(void) {
   static char autoName[96];
@@ -1001,16 +1012,9 @@ static void search_opts(void) {
   snprintf(autoName, sizeof autoName, "%s", T1("Auto ({lang})", "lang", i18n_lang_name(i18n_lang())));
   s->dyn[0].lb = autoName;
   s->opts = s->dyn;
-  int sc = cat_of(searchS);
-  if (sc < 0)
-    return;
-  cats[sc].n = nsearch;
-  if (S.cat == sc && S.idx >= nsearch) {
-    S.idx = nsearch - 1;
-    if (S.zone == 2)
-      S.zone = 1;
-  } else if (S.cat == sc && S.zone == 2 && is_from_ticks(&searchS[S.idx])) {
-    from_fill(&searchS[S.idx]);
+  pages_again();
+  if (ncat && S.zone == 2 && is_from_ticks(cats[S.cat].row[S.idx].o)) {
+    from_fill(cats[S.cat].row[S.idx].o);
     S.pick = S.pick < nsearchFrom ? S.pick : nsearchFrom - 1;
   }
 }
@@ -1072,39 +1076,16 @@ static void card_opts(void) {
   if (ncardRows)
     set_s(&cardS[ncards++], "watchNextCats", "Home rows", "The rows of Home whose titles become cards too", HMORE, 1,
           "");
-  int cc = cat_of(cardS);
-  if (cc < 0)
-    return;
-  cats[cc].n = ncards;
-  if (S.cat != cc)
-    return;
-  if (S.idx >= ncards) {
-    S.idx = ncards - 1;
-    if (S.zone == 2)
-      close_pick();
-  } else if (S.zone == 2 && is_card_ticks(&cardS[S.idx])) {
-    card_fill(&cardS[S.idx]);
+  pages_again();
+  if (ncat && S.zone == 2 && is_card_ticks(cats[S.cat].row[S.idx].o)) {
+    card_fill(cats[S.cat].row[S.idx].o);
     S.pick = S.pick < ncardRows ? S.pick : ncardRows - 1;
   }
 }
 #endif
 /* the addons or the choices changed: both pages' rows, the focus kept on the one it is on */
 static void rows_refresh(void) {
-  ROWS_PAGES(p) {
-    int hc = cat_of(p->s), held = hc >= 0 && S.cat == hc && S.idx >= 0 && S.idx < p->n;
-    char k[sizeof p->s[0].k] = "";
-    if (held)
-      snprintf(k, sizeof k, "%s", p->s[S.idx].k);
-    rows_opts(p);
-    if (hc < 0)
-      continue;
-    cats[hc].n = p->n;
-    for (int i = 0; held && i < p->n; i++)
-      if (!strcmp(p->s[i].k, k))
-        S.idx = i;
-    if (held && S.idx >= p->n)
-      S.idx = p->n - 1;
-  }
+  ROWS_PAGES(p) rows_opts(p);
   search_opts();
 #if SB_WEBOS
   card_opts();
@@ -1435,9 +1416,9 @@ static int keys_opts(void) {
     set_act(&keyS[n++], "__traktOff", "Remove the Trakt id", "Ratings and comments from the other sources alone");
   wetrakrOn = wetrakr_connected();
   wetrakrImport = wetrakr_import_rows();
-  set_act(&keyS[n++], "__wetrakr", "WeTrakr",
-          wetrakrOn              ? "Connected. OK to connect another account"
-          : wetrakr_configured() ? "Connect your WeTrakr account"
+  if (!wetrakrOn) /* (another account: once this one is disconnected) */
+    set_act(&keyS[n++], "__wetrakr", "WeTrakr",
+            wetrakr_configured() ? "Connect your WeTrakr account"
                                  : "Add WETRAKR_CLIENT_ID to your private build keys first");
   if (wetrakrOn) {
     set_act(&keyS[n++], "__wetrakrOff", "Disconnect WeTrakr", "Remove WeTrakr authorization from this device");
@@ -1481,34 +1462,19 @@ static int keys_opts(void) {
   return n + iptv_opts(&keyS[n]);
 }
 static void recs_rows_again(void) {
-  for (int i = 0; i < ncat; i++)
-    if (cats[i].opts == recsS) {
-      cats[i].n = recs_opts();
-      if (S.cat == i && S.idx >= cats[i].n)
-        S.idx = cats[i].n - 1;
-    }
-  S.dirty = 1;
+  nrecs = recs_opts();
+  pages_again();
 }
-static int cat_of(const Setting *o) { /* where a page of settings is among the categories (they come and go) */
+static int cat_of(int id) { /* where a page is among those there are now (they come and go) */
   for (int i = 0; i < ncat; i++)
-    if (cats[i].opts == o)
+    if (cats[i].id == id)
       return i;
   return -1;
 }
 static void relang(void) {
-  int lc = cat_of(langS);
-  if (lc >= 0) {
-    cats[lc].n = lang_opts();
-    if (S.cat == lc && S.idx >= cats[lc].n)
-      S.idx = cats[lc].n - 1;
-  }
-  for (int i = 0; i < ncat; i++)
-    if (cats[i].opts == keyS) {
-      cats[i].n = keys_opts();
-      if (S.cat == i && S.idx >= cats[i].n)
-        S.idx = cats[i].n - 1;
-    }
-  S.dirty = 1;
+  nlang = lang_opts();
+  nkeys = keys_opts();
+  pages_again();
 }
 /* a playlist came, went or changed: the rows that show them, and the tab's choice of source */
 static void iptv_rows_again(void) {
@@ -1676,13 +1642,8 @@ static int about_opts(void) {
 /* Logs over the network: the server follows the switch, and About's rows are rebuilt (the address shows or goes) */
 static void net_logs_set(const char *v) {
   httpd_net_logs(!strcmp(v, "true"));
-  for (int i = 0; i < ncat; i++)
-    if (cats[i].opts == supS) {
-      cats[i].n = about_opts();
-      if (S.cat == i && S.idx >= cats[i].n)
-        S.idx = cats[i].n - 1;
-    }
-  S.dirty = 1;
+  nabout = about_opts();
+  pages_again();
 }
 /* Check for updates automatically: update_tick reads it when a check is due; on Windows the setup shows the same
    box, so the choice is kept where the setup reads it too */
@@ -1695,7 +1656,6 @@ static void upd_auto_set(void) {
 static unsigned usbSeen;
 /* Playback's rows as shown: the best stream first; the trailers' volume right under the trailers' switch while they are
    on, else not at all; Dolby Vision for Blu-ray copies only on a TV with Dolby Vision */
-static int iUsb = 5;
 /* An order's page (it takes the choices' place, zone 2): the ranking's six criteria, the addons of Addon priority, or
    the rows of Home or of the Catalogue. OK
    lifts a row, Up/Down move it, OK or Back drops it (saved), Back with none lifted closes it; a tap lifts or drops, the
@@ -2099,10 +2059,6 @@ static int rank_refresh(void) {
 /* the rows of Playback, Preferences and Autoplay as shown (they come and go with the settings they depend on) */
 static void play_layout(void) {
   int on = strcmp(store_get("bgTrailer", bgt_default_on()), "false") != 0, n = 0;
-  char held[sizeof playS[0].k] = ""; /* (the row the focus is on, kept when a row above it goes or comes back) */
-  if (ncat > 0 && S.cat >= 0 && S.cat < ncat && (cats[S.cat].opts == playS || cats[S.cat].opts == autoS) && S.idx >= 0 &&
-      S.idx < cats[S.cat].n)
-    snprintf(held, sizeof held, "%s", cats[S.cat].opts[S.idx].k);
   rank_refresh();
 #if defined(__ANDROID__)
   playS[n++] = playBase[19]; /* the player: this app's or another app's */
@@ -2170,7 +2126,6 @@ static void play_layout(void) {
   if (plat_ext4_can())
     playS[n++] = usbBase[6];
 #endif
-  iUsb = n;
   playS[n++] = playBase[5];
   playS[n++] = usbBase[0];
   playS[n++] = usbBase[3];
@@ -2199,20 +2154,10 @@ static void play_layout(void) {
     if (prioN > 1)
       autoS[na++] = autoBase[AB_ADDONS];
   }
-  for (int i = 0; i < ncat; i++) {
-    int *cnt = cats[i].opts == playS ? &n : cats[i].opts == prefS ? &np : cats[i].opts == autoS ? &na : NULL;
-    if (cnt) {
-      cats[i].n = *cnt;
-      if (S.cat == i && *held)
-        for (int j = 0; j < *cnt; j++)
-          if (!strcmp(cats[i].opts[j].k, held)) {
-            S.idx = j;
-            break;
-          }
-      if (S.cat == i && S.idx >= *cnt)
-        S.idx = *cnt - 1;
-    }
-  }
+  nplays = n;
+  nprefs = np;
+  nautos = na;
+  pages_again();
 }
 #if SB_WEBOS
 static unsigned ext4Seen;
@@ -2419,13 +2364,8 @@ static void kids_ask(void) {
         T("Continue"), T("Cancel"), kids_anyway, NULL);
 }
 static void prof_refresh(void) { /* the profiles changed: the Account page's rows again */
-  int pc = cat_of(profS);
-  if (pc < 0)
-    return;
-  cats[pc].n = prof_opts();
-  if (S.cat == pc && S.idx >= cats[pc].n)
-    S.idx = cats[pc].n - 1;
-  S.dirty = 1;
+  nprofs = prof_opts();
+  pages_again();
 }
 static void prof_remove_asked(int yes, void *ud) {
   if (yes)
@@ -2445,21 +2385,11 @@ static const char *avoid_said(void) { /* the row says the words, or what they ar
   const char *w = store_get("prefAvoid", "");
   return *w ? w : "Sources with one of them in their text are only played when nothing else is found";
 }
-/* the Audio category's line: what its page has here (Android: no DTS rows; Stereo sound on TVs) */
-static const char *aud_sub(void) {
-  if (SB_HAS_DTS)
-    return "DTS, interface sounds";
-#if defined(__ANDROID__)
-  if (!form_touch())
-    return "Stereo sound, interface sounds";
-#endif
-  return SB_HAS_VOICES ? "Clearer voices, interface sounds" : "Interface sounds";
-}
 /* Find a setting: a word typed, and the rows of every other page whose name, explanation or choices have it, the
    closest first. OK on one goes to it where it is; Back from there returns to what was found */
 static char findQuery[160];
 static struct {
-  const Setting *page; /* (a page's rows are made again now and then: the row is looked for by its key) */
+  int page; /* (a page's rows are made again now and then: the row is looked for by its key) */
   char k[sizeof findS[0].k];
 } findTo[FIND_MAX];
 static int nfind = 1, findFrom; /* findFrom: the row of findS that led to the page now open (0: none did) */
@@ -2467,14 +2397,28 @@ static int phGo = -1, phGoRow; /* a phone's page scrolls to this row once, and s
 static double phGoAt = -10;
 static const char *val_text(const Setting *o, char *buf, size_t cap);
 static int is_switch(const Setting *o);
-static int find_row(const Setting *o, const Cat *c, const char *q) { /* how well a row answers (0: not at all) */
+static const char *o_lb(const Setting *o) { /* its name, in the language */
+  return o->nlb ? T(o->nlb) : o->raw ? o->lb : T(o->lb);
+}
+static const char *o_ds(const Setting *o) { /* what it does */
+  return o->raw || !o->ds[0] ? o->ds : T(o->ds);
+}
+static int is_adv(const Setting *o) {
+  return o == &advS;
+}
+static int is_link(const Setting *o) { /* a row that opens another page */
+  return o >= linkS && o < linkS + 2;
+}
+static int find_row(const Setting *o, const char *grp, const Cat *c,
+                    const char *q) { /* how well a row answers (0: not at all) */
   static char more[2400], name[2 * sizeof o->lb], all[4000];
   size_t n = 0;
-  if (o->info || o->off || !o->lb[0])
+  if (o->info || o->off || !o->lb[0] || is_adv(o))
     return 0;
-  find_fold(o->raw ? o->lb : T(o->lb), name, sizeof name);
+  find_fold(o_lb(o), name, sizeof name);
   /* the English name too: a help page or a friend may use it, and a TV's own keyboard has only Latin letters */
-  n += (size_t)snprintf(all + n, sizeof all - n, "%s %s %s", o->raw ? "" : o->lb, o->raw ? o->ds : T(o->ds), T(c->lb));
+  n += (size_t)snprintf(all + n, sizeof all - n, "%s %s %s %s %s %s", o->raw ? "" : o->lb, o->nlb ? o->nlb : "",
+                        o->nlb ? o->raw ? o->lb : T(o->lb) : "", grp && *grp ? T(grp) : "", o_ds(o), T(c->lb));
   for (int i = 0; i < o->nopts && !is_switch(o) && n < sizeof all - 200; i++)
     n += (size_t)snprintf(all + n, 200, " %.180s", !strcmp(o->k, "uiLang") ? o->opts[i].lb : T(o->opts[i].lb));
   find_fold(all, more, sizeof more);
@@ -2486,11 +2430,11 @@ static void find_rows(void) {
   find_fold(findQuery, q, sizeof q);
   for (int i = 0; i < ncat; i++) {
     const Cat *c = &cats[i];
-    if (c->opts == findS || c->out)
+    if (c->id == PG_FIND)
       continue;
-    for (int j = 0; j < c->n; j++) {
-      const Setting *o = &c->opts[j];
-      int s = find_row(o, c, q), at = n;
+    for (int j = 0; j < c->all; j++) {
+      const Setting *o = c->row[j].o;
+      int s = find_row(o, c->row[j].grp, c, q), at = n;
       if (!s)
         continue;
       while (at && score[at - 1] < s) /* (as good as another: the pages' own order) */
@@ -2503,12 +2447,12 @@ static void find_rows(void) {
       memmove(&findTo[at + 1], &findTo[at], (size_t)(n - 1 - at) * sizeof *findTo);
       memmove(&findS[at + 2], &findS[at + 1], (size_t)(n - 1 - at) * sizeof *findS);
       score[at] = s;
-      findTo[at].page = c->opts;
+      findTo[at].page = c->id;
       snprintf(findTo[at].k, sizeof findTo[at].k, "%s", o->k);
       const char *val = o->action ? "" : val_text(o, v, sizeof v);
       char ds[320];
       snprintf(ds, sizeof ds, "%s%s%.200s", T(c->lb), *val ? "  \xc2\xb7  " : "", val);
-      set_act(&findS[at + 1], "__go", o->raw ? o->lb : T(o->lb), ds);
+      set_act(&findS[at + 1], "__go", o_lb(o), ds);
       findS[at + 1].raw = 1;
     }
   }
@@ -2532,14 +2476,8 @@ static void find_rows(void) {
     set_act(&findS[0], "__find", "Find a setting", "");
 }
 static void find_again(void) { /* what was found, as the rows are now */
-  int fc = cat_of(findS);
   find_rows();
-  if (fc < 0)
-    return;
-  cats[fc].n = nfind;
-  if (S.cat == fc && S.idx >= nfind)
-    S.idx = nfind - 1;
-  S.dirty = 1;
+  pages_again();
 }
 /* ---- Performance: the pictures' loading and, on webOS, how much of the TV's storage the cache may take ---- */
 static const Opt IMG_DECODE[] = { { "auto", "Automatic" },
@@ -2610,7 +2548,9 @@ static void perf_opts(void) {
         "Faster uses the normal CPU-based limit. Restart Origin to apply.",
         IMG_DECODE, 3, "auto");
 }
+static int building, built; /* (the pages are put together at its end) */
 static void build(void) {
+  building = 1;
   perf_opts();
   set_s(&playBase[15], "preserveAddonOrder", "Preserve addon order",
         "Keep each addon's order when browsing sources manually", OO, 2, "false");
@@ -2742,12 +2682,12 @@ static void build(void) {
   set_s(&subsS[14], "subsFont", "Subtitle font", "", SUBFONT, 2, "onest");
   set_s(&subsS[15], "subsNeeded", "Subtitles only if needed",
         "Not chosen by itself when the film has audio in your preferred language (Audio settings)", OO, 2, "false");
-  int nsubs = 16;
+  nsubs = 16;
 #if SB_WEBOS
   set_s(&subsS[nsubs++], "subsHdrOpacity", "HDR subtitle opacity", "",
         HDRSUBOP, sizeof HDRSUBOP / sizeof *HDRSUBOP, "sdr");
 #endif
-  int naud = 0; /* (DTS: only where the app converts it; the startup sound: only where the package has one) */
+  naud = 0; /* (DTS: only where the app converts it; the startup sound: only where the package has one) */
   if (SB_HAS_DTS)
     set_s(&audS[naud++], "dtsMode", "DTS sound",
           "Auto converts DTS when this TV can’t play it. Convert always tries, and plays the original sound if that "
@@ -2812,7 +2752,7 @@ static void build(void) {
         "Tick the languages to list and play. Sources that name no language, or are multi-audio, stay", ONLYO, 1, "all");
   /* Appearance, row by row: Screensaver only where there is one (a TV), Interface size on a desktop, Text size on a
      TV (a phone follows the system's text size) */
-  int nlook = 0;
+  nlook = 0;
   set_s(&lookS[nlook++], "accent", "Accent colour", "Dynamic: the colours of the title you open", ACCENT_OPTS, 20,
         "logo");
   if (!form_touch()) /* (a phone's cards are the addons' posters) */
@@ -2929,52 +2869,183 @@ static void build(void) {
 #if SB_WEBOS
   card_opts();
 #endif
-  int nl = lang_opts(), nk = keys_opts(), na = addon_opts(), nr = recs_opts();
-  set_act(&acctS[0], "__logout", "Log out", S.acct);
-  acctS[0].raw = 1;
-  int nprof = prof_opts();
-  int nab = about_opts();
-  /* grouped by task: what you watch, what the screens look like, account and system; Log out on its own, last */
-  Cat c[] = {
-    { "", "Find a setting", "ph_search", "By its name or by what it does", NULL, findS, 1, 0 },
-    { "Watch", "Preferences", "g_heart", "Audio, subtitles, resolution, source quality", NULL, prefS, PB_N,
-      0 }, /* (the counts: play_layout) */
-    { "Watch", "Autoplay", "g_bolt", "Plays a stream by itself", NULL, autoS, AB_N, 0 },
-    { "Watch", "Playback", "set_play", "Seek step, next episode, picture size", NULL, playS, 6, 0 },
-    { "Watch", "Subtitles", "set_subs", "Size, colour, opacity, background, provider", "subs", subsS, nsubs, 0 },
-    { "Watch", "Audio", "set_aud", aud_sub(), NULL, audS, naud, 0 },
-    { "Watch", "For You", "g_spark", "Recommendations on Home, region, languages", NULL, recsS, nr, 0 },
-    { "Screens", "Appearance", "set_look", form_touch() ? "Accent colour" : "Accent colour, poster cards, card shine",
-      "look", lookS, nlook, 0 },
-    { "Screens", "Tabs", "set_tabs", "Choose which tabs to show", NULL, tabS, ntabs, 0 },
-    { "Screens", "Home rows", "ph_home", "Choose the addons, their catalogues and the order", NULL, homeS,
-      rowsPg[ROWS_HOME].n, 0 },
-    { "Screens", "Catalogue rows", "g_stack", "Choose the addons, their catalogues and the order", NULL, catalogueS,
-      rowsPg[ROWS_CATALOGUE].n, 0 },
-#if SB_WEBOS
-    { "Screens", "TV's home screen", "ph_live", "Titles as cards on LG's Home or in a launcher", NULL, cardS, ncards,
-      0 },
-#endif
-    { "Screens", "Search", "ph_search", "Where the results come from, and their language", NULL, searchS, nsearch, 0 },
-    { "Screens", "Language", "set_lang", "The language of the app", NULL, langS, nl, 0 },
-    { "Account and system", "Account", "set_acct", "Stremio or Nuvio, and your profiles", NULL, profS, nprof, 0 },
-    { "Account and system", "Addons", "set_addon", "", NULL, addonS, na, 0 },
-    { "Account and system", "Performance", "p_speed", "Image loading and memory use", NULL, perfS, PERF_N, 0 },
-    { "Account and system", "Keys", "set_keys", "Titles in your language, ratings and reviews", "keys", keyS, nk, 0 },
-    { "Account and system", "About", "info", "Version, updates, logs and support", "about", supS, nab, 0 },
-    { "", "Log out", "set_out", "", NULL, acctS, 1, 1 }
-  };
-  _Static_assert(sizeof c / sizeof *c == NCAT, "NCAT is how many pages there are");
-  ncat = 0;
-  for (int i = 0; i < NCAT; i++)
-    if (c[i].opts != keyS || nk)
-      cats[ncat++] = c[i];
+  nlang = lang_opts();
+  nkeys = keys_opts();
+  naddons = addon_opts();
+  nrecs = recs_opts();
+  set_act(&acctS[0], "__logout", "Log out", "");
+  nprofs = prof_opts();
+  nabout = about_opts();
+  set_act(&linkS[0], "__pageHome", "Home rows", "Choose the addons, their catalogues and the order");
+  set_act(&linkS[1], "__pageCatalogue", "Catalogue rows", "Choose the addons, their catalogues and the order");
+  set_act(&advS, "__adv", "Advanced", "Rarely needed");
+  advS.say = 1;
+  find_rows();
   play_layout();
+  building = 0;
+  built = 1;
+  pages_again();
   find_again();
-  S.dirty = 1;
   best_caps_probe(caps_known, NULL); /* (the Dolby Vision row, once the TV has said) */
 }
+/* ---- the pages: the rows made above, each in the place setmap.c gives it ---- */
+static int perfN = PERF_N, oneN = 1, linkN = 2;
+static const struct {
+  Setting *s;
+  int *n;
+  int pg; /* where a row without a place goes, last, under Other */
+} LISTS[] = { { prefS, &nprefs, PG_SOURCE },
+              { autoS, &nautos, PG_SOURCE },
+              { playS, &nplays, PG_PLAY },
+              { subsS, &nsubs, PG_SUBS },
+              { audS, &naud, PG_AUDIO },
+              { recsS, &nrecs, PG_HOME },
+              { lookS, &nlook, PG_LOOK },
+              { tabS, &ntabs, PG_TABS },
+              { homeS, &rowsPg[ROWS_HOME].n, PG_HOMEROWS },
+              { catalogueS, &rowsPg[ROWS_CATALOGUE].n, PG_CATROWS },
+#if SB_WEBOS
+              { cardS, &ncards, PG_CARDS },
+#endif
+              { searchS, &nsearch, PG_TABS },
+              { langS, &nlang, PG_LOOK },
+              { profS, &nprofs, PG_PROFILE },
+              { acctS, &oneN, PG_PROFILE },
+              { addonS, &naddons, PG_ADDONS },
+              { perfS, &perfN, PG_ABOUT },
+              { keyS, &nkeys, PG_KEYS },
+              { supS, &nabout, PG_ABOUT },
+              { linkS, &linkN, PG_HOME },
+              { findS, &nfind, PG_FIND } };
+#define POOL_MAX (MAX_ADDON_ROWS + 2 * HOME_ADDON_MAX + 400)
+static PgRow rowPool[POOL_MAX];
+static unsigned hash_s(const char *s, unsigned h);
+static void close_pick(void);
+#define PLACE(at) ((at) * 2 + 1) /* (even ones are between two places) */
+static void row_place(Setting *o, int fallback) {
+  for (int p = 0; p < PG_N; p++) {
+    const MapPage *m = setmap_page(p);
+    for (int i = 0; i < m->n; i++)
+      if (m->row[i].k && setmap_match(m->row[i].k, o->k)) {
+        o->pg = (short)(p + 1);
+        o->at = (short)PLACE(i);
+        o->nlb = m->row[i].lb;
+        o->say = (short)m->row[i].say;
+        if (m->row[i].sub)
+          o->sub = m->row[i].sub > 0;
+        return;
+      }
+  }
+  const MapPage *m = setmap_page(fallback);
+  int i = 0;
+  while (i < m->n && (m->row[i].k || m->row[i].lb))
+    i++; /* (before Advanced) */
+  o->pg = (short)(fallback + 1);
+  o->at = (short)(PLACE(i) - 1);
+}
+static const char *row_group(const MapPage *m, int at,
+                             int *adv) { /* the heading over a place; adv: it is in Advanced */
+  const char *g = NULL;
+  *adv = 0;
+  for (int i = 0; i < m->n && PLACE(i) < at; i++)
+    if (!m->row[i].k) {
+      g = m->row[i].lb;
+      *adv = !g;
+    }
+  return at & 1 ? g : g ? "Other" : NULL;
+}
+static int sec_step(int sec, int from, int dir) { /* the next page in a section's list, or -1 */
+  for (int i = from + dir; i >= 0 && i < ncat; i += dir)
+    if (cats[i].sec == sec && cats[i].up < 0)
+      return i;
+  return -1;
+}
+static int cat_listed(int c) { /* the page of the list this one belongs to: itself, or the one it opens from */
+  int up = cats[c].up < 0 ? -1 : cat_of(cats[c].up);
+  return up < 0 ? c : up;
+}
+/* the lists of rows changed: every page again, the focus kept on its page and its row */
+static void pages_again(void) {
+  if (building || !built) /* (an answer before Settings were ever open) */
+    return;
+  int had = ncat > 0, id = had ? cats[S.cat].id : PG_PLAY, shown = had ? cats[S.shown].id : PG_PLAY, used = 0;
+  int held = had && S.idx >= 0 && S.idx < cats[S.cat].n;
+  unsigned kh = held ? cats[S.cat].row[S.idx].kh : 0;
+  for (int l = 0; l < (int)(sizeof LISTS / sizeof *LISTS); l++)
+    for (int i = 0; i < *LISTS[l].n; i++)
+      if (!LISTS[l].s[i].pg)
+        row_place(&LISTS[l].s[i], LISTS[l].pg);
+  ncat = 0;
+  for (int p = 0; p < PG_N; p++) {
+    const MapPage *m = setmap_page(p);
+    Cat *c = &cats[ncat];
+    const char *last = NULL;
+    PgRow *row = rowPool + used;
+    int n = 0, main = -1;
+    for (int l = 0; l < (int)(sizeof LISTS / sizeof *LISTS); l++) /* this page's, by their places */
+      for (int i = 0; i < *LISTS[l].n && used + n < POOL_MAX - 1; i++) {
+        Setting *o = &LISTS[l].s[i];
+        if (o->pg != p + 1)
+          continue;
+        int j = n++;
+        for (; j && row[j - 1].o->at > o->at; j--)
+          row[j] = row[j - 1];
+        row[j] = (PgRow){ .o = o, .kh = hash_s(o->k, 3) };
+      }
+    if (!n)
+      continue;
+    for (int i = 0; i < n; i++) {
+      int adv;
+      const char *g = row_group(m, row[i].o->at, &adv);
+      if (adv && main < 0) { /* the row that opens the rest */
+        main = i;
+        memmove(&row[i + 1], &row[i], (size_t)(n++ - i) * sizeof *row);
+        row[i] = (PgRow){ .o = &advS, .h = "", .kh = 1 };
+        continue;
+      }
+      row[i].grp = g;
+      if (g && g != last)
+        row[i].h = last = g;
+    }
+    *c = (Cat){
+      .lb = m->lb, .ic = m->ic, .ds = m->ds, .prev = m->prev, .id = p, .sec = m->sec, .up = m->up, .row = row
+    };
+    c->all = n;
+    c->n = main < 0 || advOpen[p] ? n : main + 1;
+    if (p == PG_WETRAKR && !wetrakr_connected())
+      c->prev = NULL;
+    used += n;
+    ncat++;
+  }
+  S.dirty = 1;
+  int c = cat_of(id), sh = cat_of(shown);
+  if (c < 0) { /* its page went: the first of its section */
+    c = sec_step(setmap_page(id)->sec, -1, 1);
+    c = c < 0 ? 0 : c;
+    if (S.zone == 2)
+      close_pick();
+    if (S.zone == 1)
+      S.zone = 0;
+    held = 0;
+    S.idx = 0;
+  }
+  S.cat = c;
+  S.shown = sh < 0 ? c : sh;
+  if (!held)
+    return;
+  for (int i = 0; i < cats[c].n; i++)
+    if (cats[c].row[i].kh == kh) {
+      S.idx = i;
+      return;
+    }
+  if (S.idx >= cats[c].n)
+    S.idx = cats[c].n - 1;
+  if (S.zone == 2)
+    close_pick(); /* (the row whose choices were open) */
+}
 static const char *cur_val(const Setting *o) {
+  if (is_adv(o))
+    return ncat && advOpen[cats[S.shown].id] ? "1" : "0";
   if (!strcmp(o->k, "__profcolor")) { /* the colour of the profile in use: kept with the profile, not in the settings */
     static char c[8];
     NvProfile p;
@@ -3023,19 +3094,24 @@ static int is_switch(const Setting *o) {
 /* what the keys do on the row in focus: the hints at the bottom say no more than that */
 enum { HINT_VALUES, HINT_LIST, HINT_SWITCH, HINT_OPEN, HINT_DO, HINT_NONE };
 static int row_hint(void) {
-  if (wnBtn && cats[S.cat].opts == supS)
+  if (wnBtn && cats[S.cat].id == PG_ABOUT)
     return HINT_OPEN; /* What's new */
   if (S.idx < 0 || S.idx >= cats[S.cat].n)
     return HINT_NONE;
-  const Setting *o = &cats[S.cat].opts[S.idx];
+  const Setting *o = cats[S.cat].row[S.idx].o;
   if (o->off || o->info)
     return HINT_NONE;
   if (!strcmp(o->k, "autoBestOrder") || !strcmp(o->k, "autoAddonOrder") || rows_order_row(o) || is_ticks(o) ||
       rows_ticks_row(o) || is_own_ticks(o) || !strcmp(o->k, "uiLang") || is_track_language(o) || is_font_row(o))
     return HINT_LIST;
-  return o->action ? HINT_DO : is_switch(o) ? HINT_SWITCH : HINT_VALUES;
+  return is_adv(o) || is_link(o) ? HINT_OPEN : o->action ? HINT_DO : is_switch(o) ? HINT_SWITCH : HINT_VALUES;
+}
+static const char *tail(const Setting *o) { /* an action's words on the right: a page to open has only the arrow */
+  return is_adv(o) ? T(cur_val(o)[0] == '1' ? "Hide" : "Show") : is_link(o) ? "" : NULL;
 }
 static const char *val_text(const Setting *o, char *buf, size_t cap) {
+  if (tail(o))
+    return tail(o);
   if (o->off)
     return !strcmp(o->k, "posterShine") || !strcmp(o->k, "persistentCachePct") ? T("Off") : T("No drive");
   if (!strcmp(o->k, "autoBestOrder")) {
@@ -3149,19 +3225,70 @@ static const char *val_text(const Setting *o, char *buf, size_t cap) {
   }
   return o->nopts ? T(o->opts[0].lb) : "";
 }
+static int find_edit(void);
 /* a new category's settings come in from the side the focus moved to */
 static void show_cat(int i, int dir) {
-  if (cats[i].opts == findS)
+  if (cats[i].id == PG_FIND)
     find_again(); /* (each with its value as it is now) */
 #if SB_PRECISE_POINTER_NAV
   pointerScroll &= ~(SCROLL_OPTIONS | SCROLL_CHOICES);
   tween_set(&S.optsY, 0);
 #endif
+  i = S.cat;
+  S.tab = cats[i].sec;
+  if (S.tab < SEC_N) {
+    S.sec = S.tab;
+    S.was[S.sec] = cats[cat_listed(i)].id;
+  }
   S.shown = i;
   S.optsAt = app_now();
   S.optsDir = dir;
   S.dirty = 1;
   S.raShown = -1;
+}
+static Scroller phS[3];
+/* to a page: zone 0 its name in the list, 1 a row of it */
+static void go_page(int i, int zone, int idx, int dir) {
+  if (i < 0)
+    return;
+  S.cat = i;
+  S.zone = zone;
+  S.idx = idx < cats[i].n ? idx : cats[i].n - 1;
+  show_cat(i, dir);
+}
+static void go_tab(int t) { /* a section, on the page it was left on; or Find a setting */
+  int c = cat_of(t < SEC_N ? S.was[t] : PG_FIND), dir = t > S.tab ? 1 : -1;
+  if (c < 0 || cats[c].sec != t)
+    c = sec_step(t, -1, 1);
+  go_page(c, 3, 0, dir);
+}
+/* out of a page's rows: to its name in the list, to the row that opened it, or to the sections */
+static void rows_back(void) {
+  const Cat *c = &cats[S.cat];
+  if (c->id == PG_FIND)
+    S.zone = 3;
+  else if (c->up < 0 || cat_of(c->up) < 0)
+    S.zone = 0;
+  else {
+    int id = c->id, up = cat_of(c->up), j = 0;
+    while (j < cats[up].n - 1 && cats[up].row[j].o != &linkS[id == PG_CATROWS])
+      j++;
+    go_page(up, 1, j, -1);
+  }
+}
+/* the rows that open something in place: Advanced, and a page of its own. 1: it was one */
+static int row_opens(const Setting *o) {
+  if (is_adv(o)) {
+    advOpen[cats[S.cat].id] ^= 1;
+    sound_play(SND_TOGGLE);
+    pages_again();
+    return 1;
+  }
+  if (!is_link(o))
+    return 0;
+  go_page(cat_of(o == linkS ? PG_HOMEROWS : PG_CATROWS), 1, 0, 1);
+  scroller_set(&phS[1], 0);
+  return 1;
 }
 static void enter(const void *p) {
   (void)p;
@@ -3193,13 +3320,18 @@ static void enter(const void *p) {
   findQuery[0] = 0;
   findFrom = 0;
   phGo = -1;
+  ncat = 0;
+  S.cat = S.shown = S.idx = S.zone = 0;
+  memset(advOpen, 0, sizeof advOpen);
+  for (int i = 0; i < SEC_N; i++)
+    S.was[i] = -1;
   build();
   *tvList = 0;
   ordMode = 0;
   ordLift = -1;
   S.zone = 0;
   S.quick = 0;
-  S.cat = cat_of(prefS); /* (Find a setting is above it) */
+  S.cat = cat_of(PG_PLAY);
   S.idx = 0;
   S.pick = -1;
 #if SB_PRECISE_POINTER_NAV
@@ -3211,7 +3343,7 @@ static void enter(const void *p) {
   tween_set(&S.pickY, 0);
   tween_set(&S.pkA, 0);
   tween_set(&S.pkX, 0);
-  tween_set(&S.loA, 1);
+  tween_set(&S.tabW, 0);
   memset(&S.hc, 0, sizeof S.hc);
   memset(&S.ho, 0, sizeof S.ho);
   memset(&S.hp, 0, sizeof S.hp);
@@ -3249,19 +3381,7 @@ static void logout(void) {
     toast(T("Sign-out could not be saved. Retrying…"), 6000, NULL);
 } /* (the other account, if one is kept, carries on) */
 static void addon_rows_again(void) { /* the focus stays on its addon, or on the row that takes its place */
-  int ac = cat_of(addonS), here = ac >= 0 && S.cat == ac;
-  char at[sizeof addonS[0].k] = "";
-  if (here && S.idx >= 0 && S.idx < cats[ac].n)
-    snprintf(at, sizeof at, "%s", addonS[S.idx].k);
-  if (ac >= 0)
-    cats[ac].n = addon_opts();
-  if (here && S.idx >= cats[ac].n)
-    S.idx = cats[ac].n - 1;
-  for (int i = 0; here && *at && i < cats[ac].n; i++)
-    if (!strcmp(addonS[i].k, at)) {
-      S.idx = i;
-      break;
-    }
+  naddons = addon_opts();
   subs_provider_opts();
   tabs_refresh();
   rows_refresh();
@@ -3363,8 +3483,8 @@ static void media_langs_note(void) {
   if (!*audio || strcmp(store_get("enableDefaultAudioTrack", "true"), "true") || !same_lang(audio, subs) ||
       same_lang(audio, ui) || !(name = subs_lang_name(audio)))
     return;
-  toast(T1("Sound and subtitles are still in {lang}: Settings \xe2\x80\xba Preferences", "lang", i18n_lang_said(name)),
-        7000, NULL);
+  toast(T1("Sound and subtitles are still in {lang}: Settings \xe2\x80\xba Audio", "lang", i18n_lang_said(name)), 7000,
+        NULL);
 }
 void settings_reload_language(const char *lang) {
   i18n_init(plat_asset_dir(), lang);
@@ -3375,12 +3495,13 @@ void settings_reload_language(const char *lang) {
   board_catalogue_stale();
   board_live_changed();
   if (SCR == SCR_SET) {
-    int c = S.cat, i = S.idx, z = S.zone;
+    int id = cats[S.cat].id, i = S.idx, z = S.zone;
+    unsigned char adv[PG_N];
+    memcpy(adv, advOpen, sizeof adv);
     enter(NULL);
-    S.cat = c;
-    S.idx = i;
-    S.zone = z == 2 ? 1 : z;
-    show_cat(c, 0);
+    memcpy(advOpen, adv, sizeof advOpen);
+    pages_again();
+    go_page(cat_of(id), z == 2 ? 1 : z, i, 0);
     S.enterAt = app_now() - 10;
   }
 }
@@ -3855,12 +3976,14 @@ static float right_w(const Setting *o,
     return 24 + 300; /* the live speed and its ring */
   if (is_switch(o) && !o->action && !o->info)
     return 24 + 64;
-  if (o->action || o->info)
+  if (is_link(o))
+    return 24 + text_width(" \xe2\x80\xba", 26, 600, 0);
+  if ((o->action && !is_adv(o)) || o->info)
     return 0;
   char vb[128];
   const char *vt = val_text(o, vb, sizeof vb);
   return 24 + text_width(vt, 26, 600, 0) + text_width(" \xe2\x80\xba", 26, 600, 0) +
-         (focused ? text_width("\xe2\x80\xb9 ", 26, 600, 0) : 0);
+         (focused && !is_adv(o) ? text_width("\xe2\x80\xb9 ", 26, 600, 0) : 0);
 }
 #define DS_PX \
   24 /* a setting's description: 24 px on 32 px lines, at most DS_MAX of them (three hold the English ones) */
@@ -3868,6 +3991,8 @@ static float right_w(const Setting *o,
 #define DS_LH 32.0f
 /* the words under a row: only About's rows and the best stream's (its connection measured) keep them */
 static int keep_ds(const Setting *o) {
+  if (o->say)
+    return 1;
   if (o >= perfS && o < perfS + PERF_N)
     return 1;
   if (o >= findS && o < findS + sizeof findS / sizeof *findS)
@@ -3898,7 +4023,7 @@ static int ds_lines(const Setting *o) {
     return 0;
   /* the width draw_row has for them, at its narrowest: with the focus's arrow, and set in */
   float w = CLW - 48 - right_w(o, 1) - (o->sub ? SUBIN : 0);
-  int n = text_wrap_count(o->raw ? o->ds : T(o->ds), w, DS_MAX, DS_PX, 400, 0);
+  int n = text_wrap_count(o_ds(o), w, DS_MAX, DS_PX, 400, 0);
   return n < 1 ? 1 : n;
 }
 static unsigned hash_s(const char *s, unsigned h) {
@@ -3941,54 +4066,46 @@ static const RowC *row_c(const Setting *o, int i) {
 static void layout(void) {
   S.dirty = 0;
   layVer++;
-  /* the categories: a group's name (22 px on 28, 30 above, 10 below), rows of 64 with 4 between; Log out under a line
-   */
+  /* the section's pages: rows of 64 with 4 between (a page opened from another is not listed) */
   float y = 0;
-  const char *g = NULL;
-  int k = 2; /* child 1 is the highlight: the entrance delays count from there */
   for (int i = 0; i < ncat; i++) {
-    S.grpY[i] = -1;
-    S.gap[i] = 0;
-    if (!g || strcmp(cats[i].g, g)) {
-      if (g)
-        y += cats[i].g[0] ? 30 - ROWGAP : 22 - ROWGAP;
-      g = cats[i].g;
-      if (!g[0] && !i)
-        ; /* (nothing above the first) */
-      else if (g[0]) {
-        S.grpY[i] = y;
-        S.grpK[i] = k++;
-        y += 28 + 10;
-      } else {
-        S.gap[i] = 1;
-        S.grpY[i] = y;
-        S.grpK[i] = k++;
-        y += 1 + 18;
-      }
-    }
+    S.catY[i] = -1;
+    if (cats[i].sec != S.sec || cats[i].up >= 0)
+      continue;
     S.catY[i] = y;
-    S.catK[i] = k++;
     y += 64 + ROWGAP;
   }
   S.catsH = y - ROWGAP;
+  /* the sections, and Find a setting at the end of their line */
+  float tx = SB_PRECISE_POINTER_NAV ? text_width(T("Back"), 25, 600, 0) + 82 + 20 : 0;
+  for (int i = 0; i <= SEC_N; i++) {
+    S.tw[i] = text_width(T(i < SEC_N ? SETMAP_SEC[i] : "Find a setting"), 28, 600, 0) + (i < SEC_N ? 56 : 56 + 40);
+    S.tx[i] = i < SEC_N ? tx : 1600 - S.tw[i];
+    tx += S.tw[i] + 12;
+  }
   /* the shown category's settings: the heading, a preview, then the rows (68 at least, 16 above and below the words) */
   const Cat *c = &cats[S.shown];
   S.prevH = !c->prev                    ? 0
             : !strcmp(c->prev, "about") ? about_h() + 14
-            : !strcmp(c->prev, "look")  ? LOOK_H + 6
-            : !strcmp(c->prev, "keys")  ? KEYS_H + 14
+            : !strcmp(c->prev, "sync")  ? SYNC_H + 14
                                         : 210 + 14;
   y = HEADH + 18 + S.prevH;
   S.optN = c->n < MAXROWS ? c->n : MAXROWS;
-  int same = S.raShown == S.shown;
+  int same = S.raShown == c->id;
   static RowA old[MAXROWS];
   static float oldY[MAXROWS];
   int oldN = S.optN0;
   memcpy(old, S.ra, sizeof old);
   memcpy(oldY, S.optY, sizeof oldY);
   for (int i = 0; i < S.optN; i++) {
-    const Setting *o = &c->opts[i];
+    const Setting *o = c->row[i].o;
     int nl = ds_lines(o);
+    S.grpY[i] = -1;
+    if (c->row[i].h) {
+      y += i || S.prevH > 0 ? c->row[i].h[0] ? GRPGAP : GRPGAP / 2 : 0;
+      S.grpY[i] = y;
+      y += c->row[i].h[0] ? GRPH : 0;
+    }
     float h = 16 + 34 + (nl ? 4 + nl * DS_LH : 0) + 16;
     if (h < 68)
       h = 68;
@@ -4038,7 +4155,7 @@ static void layout(void) {
   }
   S.optN0 = S.optN;
   S.optTot = y - ROWGAP + 28;
-  S.raShown = S.shown;
+  S.raShown = c->id;
 }
 
 /* ---- the highlight ---- */
@@ -4097,7 +4214,6 @@ static void hl_draw(const Hl *p, float x, float w, float oy) {
 }
 
 /* ---- the drill-in choice list ---- */
-static Scroller phS[3];
 
 /* A picker shared by remote, pointer and touch. Positions expire with the playlist. */
 enum { TV_SCHEDULE = -5, TV_RESULTS, TV_ACTIONS, TV_GROUP_MENU, TV_GROUP_ORDER };
@@ -4409,15 +4525,15 @@ static const Setting *pick_setting(void) {
     return &tvPicker;
   if (ordMode)
     return &orderPicker;
-  if ((rows_ticks_row(&cats[S.cat].opts[S.idx]) || is_own_ticks(&cats[S.cat].opts[S.idx])) && tickPicker.nopts)
+  if ((rows_ticks_row(cats[S.cat].row[S.idx].o) || is_own_ticks(cats[S.cat].row[S.idx].o)) && tickPicker.nopts)
     return &tickPicker;
-  const Setting *o = &cats[S.cat].opts[S.idx];
+  const Setting *o = cats[S.cat].row[S.idx].o;
   if (is_font_row(o) && fontPicker.nopts)
     return &fontPicker;
   return is_track_language(o) && languagePicker.nopts ? &languagePicker : o;
 }
 static void show_language_choices(int all, int first) {
-  if (!prepare_language_picker(&cats[S.cat].opts[S.idx], all))
+  if (!prepare_language_picker(cats[S.cat].row[S.idx].o, all))
     return;
   S.pick = first < languagePicker.nopts ? first : 0;
 #if SB_PRECISE_POINTER_NAV
@@ -4442,41 +4558,45 @@ static int apply_find(const char *draft) {
     findQuery[n] = 0;
   }
   find_again();
-  S.zone = 1;
-  S.idx = nfind > 1;
+  go_page(cat_of(PG_FIND), 1, nfind > 1, 1);
   scroller_set(&phS[1], 0);
   return 1;
 }
 static const TextField findField = { "Find a setting", "By its name or by what it does", "Search", KB_SEARCH, 1,
                                      apply_find };
+static int find_edit(void) { /* Find a setting opened with nothing typed yet: the keyboard at once */
+  if (cats[S.cat].id != PG_FIND || findQuery[0])
+    return 0;
+  editor_open(&findField, "");
+  return 1;
+}
 static void find_go(int i) { /* to the i-th row found, where it is */
   if (i < 0 || i >= nfind - 1)
     return;
   int c = cat_of(findTo[i].page), j = 0;
   if (c < 0)
     return;
-  while (j < cats[c].n && strcmp(cats[c].opts[j].k, findTo[i].k))
+  while (j < cats[c].all && strcmp(cats[c].row[j].o->k, findTo[i].k))
     j++;
-  if (j == cats[c].n) { /* (it went meanwhile) */
+  if (j == cats[c].all) { /* (it went meanwhile) */
     find_again();
     return;
   }
+  if (j >= cats[c].n) { /* under Advanced */
+    advOpen[cats[c].id] = 1;
+    pages_again();
+  }
   findFrom = i + 1;
-  S.cat = c;
-  S.idx = j;
-  S.zone = 1;
-  show_cat(c, 1);
+  go_page(c, 1, j, 1);
   phGo = j;
   phGoAt = app_now();
 }
 static int find_back(void) { /* Back on a row reached that way: to what was found again */
-  int fc = cat_of(findS), i = findFrom;
+  int fc = cat_of(PG_FIND), i = findFrom;
   findFrom = 0;
-  if (!i || fc < 0 || S.zone != 1 || cats[S.cat].opts != findTo[i - 1].page)
+  if (!i || fc < 0 || S.zone != 1 || cats[S.cat].id != findTo[i - 1].page)
     return 0;
-  S.cat = fc;
-  show_cat(fc, -1);
-  S.idx = i < nfind ? i : nfind - 1;
+  go_page(fc, 1, i < nfind ? i : nfind - 1, -1);
   scroller_set(&phS[1], 0);
   return 1;
 }
@@ -4660,7 +4780,7 @@ static void editor_close(int apply) {
     return;
   }
   if (editor.field == &findField && !findQuery[0])
-    S.zone = 0; /* (nothing typed: the page has nothing to show) */
+    S.zone = form_touch() ? 0 : 3; /* (nothing typed: the page has nothing to show) */
   if (editor.field->kind == KB_SECRET)
     memset(editor.draft, 0, sizeof editor.draft); /* (a password is not left in memory) */
   if (!apply) {
@@ -4735,13 +4855,13 @@ static void use_system_font(int i) { /* the i-th family of the device's list, if
   store_set("subsFontName", l[i].family);
   store_set("subsFontPath", l[i].path); /* (its face in a collection is found again from the two) */
   close_pick();
-  set_val(&cats[S.cat].opts[S.idx], "system", 0);
+  set_val(cats[S.cat].row[S.idx].o, "system", 0);
 }
 static void open_pick(void) {
 #if SB_PRECISE_POINTER_NAV
   pointerScroll &= ~SCROLL_CHOICES;
 #endif
-  const Setting *o = &cats[S.cat].opts[S.idx];
+  const Setting *o = cats[S.cat].row[S.idx].o;
   if (o == &subsS[0])
     subs_provider_opts();
   *tvList = 0;
@@ -4840,13 +4960,13 @@ static int key(int k) {
     }
     if (S.zone == 1) {
       if (!find_back())
-        S.zone = 0;
+        form_touch() && cats[S.cat].id == PG_FIND ? (void)(S.zone = 0) : rows_back();
       return 1;
     }
     return 0;
   }
   if (k == K_OK)
-    hl_press(S.zone == 0 ? &S.hc : S.zone == 2 ? &S.hp : &S.ho);
+    hl_press(S.zone == 0 ? &S.hc : S.zone == 2 ? &S.hp : &S.ho); /* (the sections: nothing to press in) */
   if (S.zone == 2 && ordMode)
     return ord_key(k);
   if (S.zone == 2) {
@@ -4885,13 +5005,13 @@ static int key(int k) {
       if (is_only_filter(o)) /* Off: the languages ticked are forgotten, so the next choice starts clean */
         store_set_node("streamOnlyLangs", cJSON_CreateArray());
       if (o == &tickPicker) { /* ticks: the page stays */
-        if (is_from_ticks(&cats[S.cat].opts[S.idx]))
+        if (is_from_ticks(cats[S.cat].row[S.idx].o))
           from_toggle(S.pick);
 #if SB_WEBOS
-        else if (is_card_ticks(&cats[S.cat].opts[S.idx]))
+        else if (is_card_ticks(cats[S.cat].row[S.idx].o))
           card_toggle(S.pick);
 #endif
-        else if (is_svc_ticks(&cats[S.cat].opts[S.idx]))
+        else if (is_svc_ticks(cats[S.cat].row[S.idx].o))
           svc_toggle(S.pick);
         else
           tick_toggle(S.pick);
@@ -4906,7 +5026,7 @@ static int key(int k) {
         return 1;
       }
       close_pick();
-      set_val(&cats[S.cat].opts[S.idx], v, 0);
+      set_val(cats[S.cat].row[S.idx].o, v, 0);
       return 1;
     } else if (k == K_LEFT || k == K_BACK) {
       back_from_pick();
@@ -4914,44 +5034,47 @@ static int key(int k) {
     }
     return 1;
   }
-  if (S.zone == 0) {
-    int c = S.cat;
-    if (cats[c].out && (k == K_OK || k == K_RIGHT)) {
-      if (k == K_OK)
-        ask_logout();
-      else
+  if (S.zone == 3) { /* the sections: Left and Right show each, Down goes to its pages */
+    int find = S.tab == SEC_FIND;
+    if (k == K_UP)
+      topnav_focus();
+    else if (k == K_BACK)
+      return 0;
+    else if (k == K_LEFT || k == K_RIGHT) {
+      int t = S.tab + (k == K_RIGHT ? 1 : -1);
+      if (t < 0 || t > SEC_FIND)
         nudge_start(&S.nudge, k);
-      return 1;
-    } /* Log out: OK signs out, nothing to open */
-    if (k == K_DOWN) {
-      if (c < ncat - 1)
-        S.cat++;
+      else
+        go_tab(t);
+    } else if (find && k == K_DOWN && !findQuery[0])
+      nudge_start(&S.nudge, k);
+    else if (!find_edit()) {
+      S.zone = find ? 1 : 0;
+      S.idx = 0;
+    }
+    return 1;
+  }
+  if (S.zone == 0) {
+    if (k == K_BACK)
+      return 0;
+    if (k == K_DOWN || k == K_UP) {
+      int to = sec_step(S.sec, S.cat, k == K_DOWN ? 1 : -1);
+      if (to >= 0)
+        go_page(to, 0, 0, k == K_DOWN ? 1 : -1);
+      else if (k == K_UP)
+        S.zone = 3;
       else
         nudge_start(&S.nudge, k);
     } else if (k == K_LEFT)
       nudge_start(&S.nudge, k);
-    else if (k == K_UP) {
-      if (c > 0)
-        S.cat--;
-      else {
-        topnav_focus();
-        return 1;
-      }
-    } else if (k == K_RIGHT || k == K_OK) {
+    else if (k == K_RIGHT || k == K_OK) {
       S.zone = 1;
       S.idx = 0;
-      if (cats[c].opts == findS && !findQuery[0])
-        editor_open(&findField, "");
-    } else if (k == K_BACK)
-      return 0;
-    if (S.cat != c && !cats[S.cat].out) {
-      S.idx = 0;
-      show_cat(S.cat, S.cat > c ? 1 : -1);
-    } /* on Log out the last settings stay, dimmed */
+    }
     return 1;
   }
   Cat *cat = &cats[S.cat];
-  Setting *op = S.idx < cat->n ? &cat->opts[S.idx] : NULL;
+  Setting *op = S.idx < cat->n ? cat->row[S.idx].o : NULL;
   if (best_speed_busy()) {
     if (k == K_BACK) {
       best_speed_cancel();
@@ -4961,7 +5084,7 @@ static int key(int k) {
     return 1;
   } /* the test: held on its row, in view, till it lands; Back stops it */
   if (wnBtn) {
-    if (cat->opts != supS)
+    if (cat->id != PG_ABOUT)
       wnBtn = 0;
     else {
       if (k == K_OK)
@@ -4970,13 +5093,13 @@ static int key(int k) {
         wnBtn = 0;
       else if (k == K_LEFT || k == K_BACK) {
         wnBtn = 0;
-        S.zone = 0;
+        rows_back();
       } else
         nudge_start(&S.nudge, k);
       return 1;
     }
   }
-  if (k == K_UP && S.idx == 0 && cat->opts == supS) {
+  if (k == K_UP && S.idx == 0 && cat->id == PG_ABOUT) {
     wnBtn = 1;
     return 1;
   } /* up from About's first row: What's new */
@@ -4985,9 +5108,11 @@ static int key(int k) {
     return 1;
   } /* a greyed row: read, not changed */
   if (op && op->off && k == K_LEFT) {
-    S.zone = 0;
+    rows_back();
     return 1;
   } /* (and Left goes back to the list: it has no values to flick through) */
+  if (op && (k == K_OK || k == K_RIGHT) && row_opens(op))
+    return 1;
   if (k == K_DOWN) {
     int j = S.idx + 1;
     if (j < cat->n)
@@ -5003,7 +5128,7 @@ static int key(int k) {
       nudge_start(&S.nudge, k);
   } else if (k == K_BACK) {
     if (!find_back())
-      S.zone = 0;
+      rows_back();
     return 1;
   } else if ((k == K_LEFT || k == K_RIGHT) && op &&
              (!strcmp(op->k, "autoBestOrder") || !strcmp(op->k, "autoAddonOrder") || rows_order_row(op) ||
@@ -5011,11 +5136,11 @@ static int key(int k) {
     if (k == K_RIGHT)
       open_pick();
     else
-      S.zone = 0;
+      rows_back();
     return 1;
   } else if ((k == K_LEFT || k == K_RIGHT) && op && op->info) {
     if (k == K_LEFT)
-      S.zone = 0;
+      rows_back();
     else
       nudge_start(&S.nudge, k);
   } else if (k == K_RIGHT && op && !strncmp(op->k, "__go", 4))
@@ -5041,7 +5166,7 @@ static int key(int k) {
     set_val(op, op->opts[ci].v, app_mirror_key(k) == K_RIGHT ? 1 : -1);
     return 1;
   } else if (k == K_LEFT)
-    S.zone = 0;
+    rows_back();
   else if (k == K_OK && op) {
     if (op->info)
       return 1;
@@ -5347,13 +5472,8 @@ static void tick(float dt) {
   if (torbox_connected() != torboxOn || wetrakr_connected() != wetrakrOn || wetrakr_import_rows() != wetrakrImport)
     relang(); /* its card signed in, or its sign-in ended: the rows for it come and go */
   if (update_serial() != aboutSeen) {
-    for (int i = 0; i < ncat; i++)
-      if (cats[i].opts == supS) {
-        cats[i].n = about_opts();
-        if (S.cat == i && S.idx >= cats[i].n)
-          S.idx = cats[i].n - 1;
-      }
-    S.dirty = 1;
+    nabout = about_opts();
+    pages_again();
   } /* the update moved on: its rows follow */
   if (S.dirty)
     layout();
@@ -5371,11 +5491,11 @@ static void tick(float dt) {
     if (cJSON_GetArraySize(store_node(SERVICES_KEY)))
       ROWS_PAGES(p) rows_changed(p);
     if (S.zone == 2 && !strcmp(pick_setting()->k, "__svcTicks")) {
-      svc_fill(&cats[S.cat].opts[S.idx]);
+      svc_fill(cats[S.cat].row[S.idx].o);
       S.pick = S.pick < nsvcs ? S.pick : nsvcs ? nsvcs - 1 : 0;
     }
   }
-  RowsPage *rp = S.cat < ncat ? rows_page(cats[S.cat].opts) : NULL;
+  RowsPage *rp = S.cat < ncat ? rows_page(cats[S.cat].id) : NULL;
   if (rp) { /* the addons changed under Home rows or Catalogue rows (a sync, another device) */
     unsigned g = rp->gen;
     rows_read(rp);
@@ -5388,7 +5508,7 @@ static void tick(float dt) {
   }
 #if SB_WEBOS
   static unsigned cardSeen;
-  if (S.cat < ncat && cats[S.cat].opts == cardS && cardSeen != store_serial()) { /* (the same for its Home rows) */
+  if (S.cat < ncat && cats[S.cat].id == PG_CARDS && cardSeen != store_serial()) { /* (the same for its Home rows) */
     cardSeen = store_serial();
     static HomeRow now[HOME_ORD_MAX];
     int n = watchnext_catalogues(now, HOME_ORD_MAX);
@@ -5398,7 +5518,7 @@ static void tick(float dt) {
     }
   }
 #endif
-  if (ordMode && (ord_stale() || S.idx >= cats[S.cat].n || strcmp(cats[S.cat].opts[S.idx].k, ord_key_of(ordMode)))) {
+  if (ordMode && (ord_stale() || S.idx >= cats[S.cat].n || strcmp(cats[S.cat].row[S.idx].o->k, ord_key_of(ordMode)))) {
     ord_drop(); /* its row went (the ranking is no longer Custom) or its addons changed: save a lifted row, close */
     ordMode = 0;
     if (S.zone == 2)
@@ -5408,7 +5528,8 @@ static void tick(float dt) {
     ordMode = 0; /* the page has faded out */
   }
   tween_tick(&S.pkX, dt);
-  tween_tick(&S.loA, dt);
+  tween_tick(&S.tabX, dt);
+  tween_tick(&S.tabW, dt);
   hl_tick(&S.hc, dt);
   hl_tick(&S.ho, dt);
   hl_tick(&S.hp, dt);
@@ -5426,14 +5547,20 @@ static void tick(float dt) {
     }
   } /* each new set of key hints fades in */
   /* the categories scroll only as far as the focus needs; the panel keeps the focused row clear of its bottom edge */
-  float cb = S.catY[S.cat] + 64, cy = cb > COLH - 60 ? cb - COLH + 60 : 0;
+  int lc = S.cat < ncat && S.tab < SEC_N ? cat_listed(S.cat) : -1; /* (Find a setting is no page of the list) */
+  float cb = lc < 0 ? 0 : S.catY[lc] + 64, cy = cb > COLH - 60 ? cb - COLH + 60 : 0;
 #if SB_PRECISE_POINTER_NAV
   if (!(pointerScroll & SCROLL_CATEGORIES))
 #endif
     tween_to(&S.catsY, -cy, 0.22f, EASE_CSS_EASE);
-  hl_to(&S.hc, S.catY[S.cat], 64, 1, S.zone == 0 ? SET_FOCUS : WHITE_A(46));
-  tween_to(&S.loA, S.zone == 0 && cats[S.cat].out ? 0.25f : 1, 0.22f, EASE_CSS_EASE);
-  int oz = S.zone != 0 && S.cat == S.shown && S.idx < S.optN;
+  hl_to(&S.hc, lc < 0 ? 0 : S.catY[lc], 64, lc >= 0, S.zone == 0 ? SET_FOCUS : WHITE_A(46));
+  if (S.tabW.v < 1) {
+    tween_set(&S.tabX, S.tx[S.tab]);
+    tween_set(&S.tabW, S.tw[S.tab]);
+  }
+  tween_to(&S.tabX, S.tx[S.tab], 0.24f, EASE_SNAP);
+  tween_to(&S.tabW, S.tw[S.tab], 0.24f, EASE_SNAP);
+  int oz = (S.zone == 1 || S.zone == 2) && S.cat == S.shown && S.idx < S.optN;
   float oy = 0;
   if (oz) {
     float b = S.optY[S.idx] + S.optH[S.idx];
@@ -5453,11 +5580,11 @@ static void tick(float dt) {
   tween_to(&S.optsY, -oy, 0.22f, EASE_CSS_EASE);
   if (S.zone != 1)
     wnBtn = 0;
-  if (S.zone == 0)
+  if (S.zone == 0 || S.zone == 3)
     findFrom = 0;
-  hlIn = oz && S.idx < cats[S.cat].n && cats[S.cat].opts[S.idx].sub ? SUBIN : 0;
+  hlIn = oz && S.idx < cats[S.cat].n && cats[S.cat].row[S.idx].o->sub ? SUBIN : 0;
   hl_to(&S.ho, oz ? S.optY[S.idx] : 0, oz ? S.optH[S.idx] : 68, oz && !wnBtn,
-        oz && S.idx < cats[S.cat].n && cats[S.cat].opts[S.idx].off ? WHITE_A(46) : SET_FOCUS);
+        oz && S.idx < cats[S.cat].n && cats[S.cat].row[S.idx].o->off ? WHITE_A(46) : SET_FOCUS);
   if (S.zone == 2) {
     const Setting *o = pick_setting();
     float height = PKH - (o == &lookS[0] ? LOOK_PICK_H : ordMode ? ORD_HINT_H : 0);
@@ -5610,110 +5737,51 @@ static void preview_subs(float x, float y, float w, float h) {
   gfx_clip_pop();
   gfx_ring(x, y, w, h, 18, 1.5f, WHITE_A(40));
 }
-/* Language: what a TMDB key brings, at a glance. One film as the app shows it without a key (English) and with
-   one (the app's language; French shows the idea when the app is in English); every few seconds the right card's
-   words sweep from English into the language, an accent line running ahead of them */
-static void tmdb_card(float x, float y, float w, float h, const char *tag, const char *ti, const char *ds, int lit,
-                      float a) {
-  int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
-  float pw = 104, ph = 156, px = rtl ? x + w - 16 - pw : x + 16, tx = rtl ? px - 18 : px + pw + 18, tw = w - pw - 50;
-  gfx_rrect(x, y, w, h, 16, lit ? RGBA(16, 14, 24, 214) : RGBA(16, 14, 24, 170));
-  gfx_ring(x, y, w, h, 16, lit ? 2 : 1, lit ? col_alpha(ACC, 0.85f) : WHITE_A(36));
-  const char *pu = demo_art("demo3.poster.webp");
-  GLuint pt = img_get_shaped(pu, (int)pw, (int)ph, 10, 0);
-  if (!ph_picture(pt, px, y + (h - ph) / 2, pw, ph, 10, WHITE_A(lit ? 255 : 150)))
-    ph_box(px, y + (h - ph) / 2, pw, ph, 10);
-  float ty = y + 16;
-  text_draw(tag, tx, ty, 18, 700, lit ? ACC3 : WHITE_A(150), 1.0f, tw, al);
-  ty += text_line_height(18) + 8;
-  gfx_opacity_push(a);
-  int tn = text_draw_wrapped(ti, tx, ty, tw, 2, 24, 800, WHITE_A(lit ? 255 : 190), -0.3f, al, 29);
-  ty += tn * 29 + 2; /* a long title: two lines, the words give one */
-  {
-    char m[64];
-    snprintf(m, sizeof m, "2001 \xc2\xb7 %s", lit ? T("Animation") : "Animation");
-    text_draw(m, tx, ty, 20, 600, WHITE_A(lit ? 170 : 120), 0, tw, al);
+static void line(const char *s, float x, float y, float L, int px, int wt, uint32_t c, float tr, float maxW, int al);
+/* WeTrakr's page: how the sync stands, and the accounts it keeps in step */
+static void preview_sync(float x, float y, float w) {
+  static WetrakrStatus st;
+  static Uint32 at;
+  Uint32 tk = SDL_GetTicks();
+  if (!at || tk - at > 1000) {
+    at = tk;
+    wetrakr_status(&st);
   }
-  ty += text_line_height(20) + 8;
-  text_draw_wrapped(ds, tx, ty, tw, tn > 1 ? 2 : 3, 19, 400, WHITE_A(lit ? 215 : 140), 0, al, 25);
-  gfx_opacity_pop();
-}
-static void preview_keys(float x, float y, float w, float h) {
-  float u0, v0, u1, v1, t = (float)app_now();
-  int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT;
-  {
-    float asp = 0;
-    GLuint bt = img_get(demo_art("demo3.bg.webp"), 1280, 720, &asp); /* the demo film's own still */
-    if (bt && asp > 0) {
-      img_cover_uv(asp, w / h, 0, &u0, &v0, &u1, &v1);
-      gfx_image(bt, x, y, w, h, 18, WHITE_A(255), u0, v0, u1, v1);
-    } else
-      gfx_rrect(x, y, w, h, 18, RGB(0x1c, 0x1a, 0x24));
-    gfx_rrect(x, y, w, h, 18, col_alpha(PAGE, 0.78f));
-  }
-  const char *EN_T = "Spirited Away",
-             *EN_D = "A girl wanders into a world of spirits and must work in a bathhouse to save her parents.";
-  int en = !strcmp(i18n_lang(), "en");
-  const char *LT = en ? "Le Voyage de Chihiro" : T(EN_T),
-             *LD = en ? "Une fillette s\xe2\x80\x99\xc3\xa9gare dans un monde d\xe2\x80\x99"
-                        "esprits et doit travailler dans des bains pour sauver ses parents."
-                      : T(EN_D);
-  float cw = (w - 28 * 2 - 40) / 2, lx = rtl ? x + w - 28 - cw : x + 28, rx = rtl ? x + 28 : x + w - 28 - cw,
-        ty = y + 22; /* two halves: TMDB, Trakt */
-  for (int k = 0; k < 2; k++) {
-    float cx = k ? rx : lx, tx = rtl ? cx + cw : cx;
-    const char *nm = k ? "Trakt" : "TMDB";
-    float nw = text_width(nm, 18, 700, 1.0f) + 20;
-    gfx_rrect(rtl ? tx - nw : tx, ty, nw, 28, 14, k ? acc_a(0.3f) : RGBA(0x0d, 0x25, 0x3f, 220));
-    text_draw(nm, rtl ? tx - nw / 2 : tx + nw / 2, ty + 14 - text_line_height(18) / 2.0f, 18, 700,
-              k ? ACC3 : RGB(0x1e, 0xd5, 0xa3), 1.0f, 0, ALIGN_CENTER);
-    text_draw(T(k ? "Ratings and comments" : "Titles in your language, reviews"), rtl ? tx - nw - 14 : tx + nw + 14,
-              ty + 14 - text_line_height(20) / 2.0f, 20, 600, WHITE_A(200), 0, cw - nw - 14, al);
-  }
-  float by = ty + 28 + 14;
-  /* TMDB: the card in English, then the language sweeping in (5 s loop); its review under it */
-  float ph = fmodf(t, 5.0f) / 5.0f,
-        k = ph < 0.18f   ? 0
-            : ph < 0.42f ? ease_apply(EASE_IN_OUT, (ph - 0.18f) / 0.24f)
-            : ph < 0.92f ? 1
-                         : 1 - ease_apply(EASE_IN_OUT, (ph - 0.92f) / 0.08f),
-        ch = 192;
-  if (k < 1) {
-    gfx_clip_push(rtl ? lx : lx + cw * k, by, cw * (1 - k), ch);
-    tmdb_card(lx, by, cw, ch, T("Without a key"), EN_T, EN_D, 0, ph > 0.92f ? 1 - (ph - 0.92f) / 0.08f : 1);
-    gfx_clip_pop();
-  }
-  if (k > 0) {
-    gfx_clip_push(rtl ? lx + cw * (1 - k) : lx, by, cw * k, ch);
-    tmdb_card(lx, by, cw, ch, T("With your key"), LT, LD, 1, 1);
-    gfx_clip_pop();
-  }
-  if (k > 0.01f && k < 0.99f) {
-    float sx = rtl ? lx + cw * (1 - k) : lx + cw * k;
-    gfx_rrect(sx - 1.5f, by + 10, 3, ch - 20, 1.5f, ACC);
-    gfx_glow_round(sx - 40, by, 80, ch, col_alpha(ACC, 0.5f), lx, by, cw, ch, 16);
-  } /* the line running ahead */
-  revpanel_draw_comment(lx, by + ch + 12, cw, revpanel_sample(1), 0, revpanel_comment_lines(revpanel_sample(1), cw, 2),
-                        1);
-  /* Trakt: the score with its spread, a comment; the bars grow in as the loop starts */
-  float g = ease_apply(EASE_OUT, fmodf(t, 5.0f) / 0.9f);
-  int d[10];
-  const int *sd = revpanel_sample_dist();
-  for (int i = 0; i < 10; i++)
-    d[i] = (int)(sd[i] * (0.05f + 0.95f * g) + 0.5f);
-  float sh = revpanel_draw_score(rx, by + 2, cw, 8.2f, "Trakt", 23140, d, 0);
-  revpanel_draw_comment(rx, by + sh + 14, cw, revpanel_sample(0), 0, revpanel_comment_lines(revpanel_sample(0), cw, 2),
-                        1);
-  gfx_ring(x, y, w, h, 18, 1.5f, WHITE_A(40));
-  { /* on the frame's own edge: inside, it lay on the end of the right heading ("Valoraciones y comentarios") */
-    const char *pv = T("Preview");
-    float tw2 = text_width(pv, 16, 700, 1.2f) + 22, tx2 = rtl ? x + 24 : x + w - 24 - tw2, py = y - 13;
-    gfx_rrect(tx2, py, tw2, 26, 13, RGB(0x26, 0x25, 0x2c));
-    gfx_ring(tx2, py, tw2, 26, 13, 1, WHITE_A(50));
-    text_draw(pv, tx2 + tw2 / 2, y - text_line_height(16) / 2.0f, 16, 700, WHITE_A(220), 1.2f, 0, ALIGN_CENTER);
+  int rtl = app_rtl(), al = rtl ? ALIGN_RIGHT : ALIGN_LEFT, ar = rtl ? ALIGN_LEFT : ALIGN_RIGHT;
+  char when[96] = "", wait[96];
+  long ago = st.last ? (long)(time(NULL) - st.last) : 0;
+  if (st.last)
+    snprintf(when, sizeof when, "%s",
+             ago < 60      ? T("Just now")
+             : ago < 3600  ? Tn("{n} min ago", ago / 60)
+             : ago < 86400 ? Tn("{n} h ago", ago / 3600)
+                           : Tn("{n} days ago", ago / 86400));
+  if (st.waiting)
+    snprintf(wait, sizeof wait, "%s", Tn("Waiting to be sent: {n}", st.waiting));
+  else
+    snprintf(wait, sizeof wait, "%s", T("Nothing waiting"));
+  const char *head = st.syncing  ? T("Syncing…")
+                     : st.failed ? T("The last sync did not finish. It is tried again")
+                     : !st.last  ? T("Waiting for the first sync")
+                                 : T("Everything is in step");
+  gfx_rrect(x, y, w, SYNC_H, 18, RGB(0x1c, 0x1a, 0x24));
+  float ww = when[0] ? text_width(when, 24, 500, 0) + 24 : 0;
+  line(head, rtl ? x + w - 30 : x + 30, y + 24, 40, 30, 600, WHITE_A(250), -0.2f, w - 60 - ww, al);
+  if (when[0])
+    line(when, rtl ? x + 30 : x + w - 30, y + 24, 40, 24, 500, WHITE_A(160), 0, 0, ar);
+  int nuvio = acct_is_nuvio(), other = acct_other_kept();
+  const char *rest = other ? T("When you switch to it") : T("Not signed in");
+  const char *nm[3] = { "Stremio", "WeTrakr", "Nuvio" };
+  const char *ds[3] = { nuvio ? rest : T("In use now"), wait, nuvio ? T("In use now") : rest };
+  float bw = (w - 60 - 32) / 3;
+  for (int i = 0; i < 3; i++) {
+    float bx = x + 30 + (rtl ? 2 - i : i) * (bw + 16), by = y + 82, tx = rtl ? bx + bw - 22 : bx + 22;
+    int here = i == 1 || (i == 2) == nuvio || other;
+    gfx_rrect(bx, by, bw, SYNC_H - 82 - 26, 14, WHITE_A(here ? 20 : 10));
+    line(nm[i], tx, by + 16, 34, 26, 600, WHITE_A(here ? 245 : 150), 0, bw - 44, al);
+    text_draw_wrapped(ds[i], tx, by + 54, bw - 44, 2, 22, 400, WHITE_A(here ? 175 : 125), 0, al, 28);
   }
 }
-/* A still example of the title-page Play button and the player's progress bar. */
 static void preview_look(float x, float y, float w, const char *mode) {
   int rtl = app_rtl(), artwork = !strcmp(mode, "adaptive");
   uint32_t logo = !strcmp(mode, "logo") ? RGB(0xf3, 0xb5, 0x5e) : WHITE_A(255), colors[2];
@@ -5865,41 +5933,23 @@ static void preview_about(float x, float y, float w) {
     ny += k * 34 + 8;
   }
 }
-/* a USB notice: Playback, on the USB drive's row (there it is switched on) */
+/* a USB notice: Debrid and buffering, on the USB drive's row (there it is switched on) */
+static void open_page(int id, const char *pat) { /* on the first row, or on one by its key */
+  int i = cat_of(id), j = 0;
+  if (i < 0)
+    return;
+  while (pat && j < cats[i].n && !setmap_match(pat, cats[i].row[j].o->k))
+    j++;
+  go_page(i, 1, j < cats[i].n ? j : 0, i >= S.cat ? 1 : -1);
+}
 void settings_open_usb(void) {
-  for (int i = 0; i < ncat; i++)
-    if (cats[i].opts == playS) {
-      int c = S.cat;
-      S.cat = i;
-      S.zone = 1;
-      S.idx = iUsb;
-      if (S.idx >= cats[i].n)
-        S.idx = cats[i].n - 1;
-      show_cat(i, i >= c ? 1 : -1);
-      return;
-    }
+  open_page(PG_DEBRID, "usbCache_*|__usbNone");
 }
 void settings_open_keys(void) {
-  for (int i = 0; i < ncat; i++)
-    if (cats[i].opts == keyS) {
-      int c = S.cat;
-      S.cat = i;
-      S.zone = 1;
-      S.idx = 0;
-      show_cat(i, i >= c ? 1 : -1);
-      return;
-    }
+  open_page(PG_KEYS, NULL);
 }
 void settings_open_about(void) {
-  for (int i = 0; i < ncat; i++)
-    if (cats[i].opts == supS) {
-      int c = S.cat;
-      S.cat = i;
-      S.zone = 1;
-      S.idx = 0;
-      show_cat(i, i >= c ? 1 : -1);
-      return;
-    }
+  open_page(PG_ABOUT, NULL);
 }
 static void cat_focus(int i, int b) {
   (void)b;
@@ -5912,15 +5962,28 @@ static void cat_focus(int i, int b) {
   int w = topNav.active;
   topnav_leave();
   if (S.cat != i) {
-    int c = S.cat;
-    S.cat = i;
-    S.idx = 0;
-    if (!cats[i].out)
-      show_cat(i, i > c ? 1 : -1);
+    go_page(i, 0, 0, i > S.cat ? 1 : -1);
     w = 1;
   }
   if (w || S.zone != 0)
     S.zone = 0;
+}
+static void tab_focus(int t, int b) {
+  (void)b;
+#if !SB_PRECISE_POINTER_NAV
+  if (app_scroll_hold()) {
+    topnav_leave();
+    return;
+  }
+#endif
+  topnav_leave();
+  if (S.tab != t)
+    go_tab(t);
+  S.zone = 3;
+}
+static void tab_act(int t, int b) {
+  tab_focus(t, b);
+  key(K_OK);
 }
 static void opt_focus(int i, int b) {
   (void)b;
@@ -5966,7 +6029,7 @@ static void settings_click(int i, int pane) {
 }
 
 static float categories_height(void) {
-  return S.catY[ncat - 1] + 64 + 60;
+  return S.catsH + 60;
 }
 
 static float choices_height(const Setting *o) {
@@ -6100,10 +6163,10 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
     L += rtl ? -SUBIN : SUBIN;
     tw -= SUBIN;
   }
-  line(o->raw ? o->lb : T(o->lb), L, y + 16, 34, o->sub ? 26 : 30, o->sub ? 500 : 500, lc, -0.2f, tw, al);
+  line(o_lb(o), L, y + 16, 34, o->sub ? 26 : 30, o->sub ? 500 : 500, lc, -0.2f, tw, al);
   if (o->ds[0] && keep_ds(o)) {
-    text_draw_wrapped(o->raw ? o->ds : T(o->ds), L, y + 16 + 34 + 4 + (DS_LH - text_line_height(DS_PX)) / 2, tw, DS_MAX,
-                      DS_PX, 400, dc, 0, al, DS_LH);
+    text_draw_wrapped(o_ds(o), L, y + 16 + 34 + 4 + (DS_LH - text_line_height(DS_PX)) / 2, tw, DS_MAX, DS_PX, 400, dc,
+                      0, al, DS_LH);
   }
   if (tk < 1) {
     gfx_offset_pop();
@@ -6157,7 +6220,8 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
     uint32_t track = col_mix(trackOff, trackOn, kc), knob = col_mix(knobOff, knobOn, kc);
     gfx_rrect(sx, sy, 64, 36, 18, track);
     gfx_circle(sx + 18 + 28 * (rtl ? 1 - kk : kk), sy + 18, 14, knob); /* (on: at the end of the line of reading) */
-  } else if (!o->action && !o->info) { /* the value; one changed with Left / Right slides in from that side */
+  } else if ((!o->action && !o->info) ||
+             tail(o)) { /* the value; one changed with Left / Right slides in from that side */
     const char *vt = rc->vt;
     float vy = y + h / 2 - 17, ve = since(r->vAt);
     float aw = rc->aw, bw = f ? rc->bw : 0, vw = rc->vw;
@@ -6177,7 +6241,7 @@ static void draw_row(const Setting *o, int i, float x, float y, float h, int f, 
     line(vt, vx + vd, vy, 34, 26, 600, vc, 0, 0, ar);
     if (va < 1)
       gfx_opacity_pop();
-    if (light)
+    if (light && !tail(o))
       line(rtl ? " \xe2\x80\xba" : "\xe2\x80\xb9 ", rtl ? vx + vw : vx - vw, vy, 34, 26, 600, cc, 0, 0, ar);
     (void)bw;
   }
@@ -6193,29 +6257,16 @@ static void ph_cat(int i, int b) {
   (void)b;
   if (i < 0 || i >= ncat)
     return;
-  if (cats[i].out) {
-    ask_logout();
-    return;
-  }
-  S.cat = i;
-  S.zone = 1;
-  S.idx = 0;
-  show_cat(i, 1);
+  go_page(i, 1, 0, 1);
   scroller_set(&phS[1], 0);
   phGo = -1;
-  if (cats[i].opts == findS && !findQuery[0])
-    editor_open(&findField, "");
+  find_edit();
 }
 /* Language, first on the root: its choices open at once (Home, gear, Language, pick) */
 static void ph_lang(int a, int b) {
   (void)a;
   (void)b;
-  int lc = cat_of(langS);
-  if (lc < 0)
-    return;
-  S.cat = lc;
-  S.idx = 0;
-  S.zone = 1;
+  open_page(PG_LOOK, "uiLang");
   key(K_OK);
   if (S.zone == 2) {
     S.quick = 1;
@@ -6227,11 +6278,13 @@ static void ph_row(int j, int b) {
   Cat *c = &cats[S.cat];
   if (j < 0 || j >= c->n)
     return;
-  Setting *o = &c->opts[j];
+  Setting *o = c->row[j].o;
   if (o->off || o->info)
     return;
   S.zone = 1;
   S.idx = j;
+  if (row_opens(o))
+    return;
   key(K_OK);
   if (S.zone == 2)
     scroller_set(&phS[2], 0);
@@ -6346,8 +6399,7 @@ static void draw_phone(void) {
       text_draw(S.acct, X0, y + 4, PH_TX_SMALL + 1, 600, PH_TXT2, 0, W, ALIGN_LEFT);
       y += 32;
     }
-    int lc = cat_of(langS);
-    if (lc >= 0) { /* the language of the app: one tap from the root, its value read at a glance */
+    { /* the language of the app: one tap from the root, its value read at a glance */
       char vb[160];
       const char *v = val_text(&langS[0], vb, sizeof vb);
       float vw = text_width(v, PH_TX_BODY + 1, 600, 0);
@@ -6357,7 +6409,7 @@ static void draw_phone(void) {
       int pr = touch_pressed(NULL, ph_lang, 0, 0);
       if (pr)
         gfx_rrect(X0 - 8, y, W + 16, h, 10, WHITE_A(18));
-      icon_draw(cats[lc].ic, X0, y + h / 2 - 12, 24, PH_TXT2);
+      icon_draw("set_lang", X0, y + h / 2 - 12, 24, PH_TXT2);
       text_draw(T("Language"), X0 + 40, y + (under ? 11 : h / 2 - text_line_height(PH_TX_BODY + 2) / 2.0f),
                 PH_TX_BODY + 2, 600, PH_TXT, 0, W - 60, ALIGN_LEFT);
       if (under)
@@ -6371,25 +6423,32 @@ static void draw_phone(void) {
       gfx_rect(X0, y, W, 1, WHITE_A(14));
       y += 9;
     }
-    for (int i = 0; i < ncat; i++) {
+    /* Find a setting, then each section's pages under its name */
+    for (int k = 0, g = -1, nc = cat_of(PG_FIND); k < ncat; k++) {
+      int i = !k ? nc : k <= nc ? k - 1 : k;
       const Cat *c = &cats[i];
-      if (i == lc && c->n == 1)
-        continue; /* only the language itself: the row above is all of it */
-      float tx = X0 + 40, tw = W - 60 - (c->opts == supS && update_avail() ? 20 : 0);
+      if (c->up >= 0)
+        continue;
+      if (c->sec < SEC_N && c->sec != g) {
+        g = c->sec;
+        y += 16;
+        text_draw(T(SETMAP_SEC[g]), X0, y, PH_TX_SMALL + 1, 600, PH_TXT2, 0, W, ALIGN_LEFT);
+        y += 24;
+      }
+      float tx = X0 + 40, tw = W - 60 - (c->id == PG_ABOUT && update_avail() ? 20 : 0);
       int dl = c->ds && *c->ds ? ph_name_lines(T(c->ds), tw, 3, PH_TX_SMALL, 500) : 0;
       float h = dl ? 48 + 16 * dl : 52;
       int pr = touch_pressed(NULL, ph_cat, i, 0);
       if (pr)
         gfx_rrect(X0 - 8, y, W + 16, h, 10, WHITE_A(18));
       if (c->ic)
-        icon_draw(c->ic, X0, y + h / 2 - 12, 24, c->out ? RGB(0xff, 0x8a, 0x8a) : PH_TXT2);
+        icon_draw(c->ic, X0, y + h / 2 - 12, 24, PH_TXT2);
       text_draw(T(c->lb), tx, y + (h > 52 ? 11 : h / 2 - text_line_height(PH_TX_BODY + 2) / 2.0f), PH_TX_BODY + 2, 600,
-                c->out ? RGB(0xff, 0x8a, 0x8a) : PH_TXT, 0, tw, ALIGN_LEFT);
+                PH_TXT, 0, tw, ALIGN_LEFT);
       if (h > 52)
         text_draw_wrapped(T(c->ds), tx, y + 35, tw, 3, PH_TX_SMALL, 500, PH_TXT2, 0, ALIGN_LEFT, 16);
-      if (!c->out)
-        ph_chevron(X0 + W - 14, y + h / 2 - 9);
-      if (c->opts == supS)
+      ph_chevron(X0 + W - 14, y + h / 2 - 9);
+      if (c->id == PG_ABOUT)
         phone_update_dot(X0 + W - 30, y + h / 2); /* an update is waiting: in About */
       hit_act(X0 - 8, y, W + 16, h, ph_cat, i, 0);
       y += h;
@@ -6397,11 +6456,18 @@ static void draw_phone(void) {
   } else if (lv == 1) {
     Cat *c = &cats[S.cat];
     for (int j = 0; j < c->n; j++) {
-      Setting *o = &c->opts[j];
-      const char *lb = o->raw ? o->lb : T(o->lb), *ds = o->ds[0] ? (o->raw ? o->ds : ph_says(T(o->ds))) : NULL;
+      Setting *o = c->row[j].o;
+      const char *lb = o_lb(o), *ds = o->ds[0] ? (o->raw ? o->ds : ph_says(T(o->ds))) : NULL;
+      if (c->row[j].h) {
+        y += j ? 18 : 4;
+        if (c->row[j].h[0]) {
+          text_draw(T(c->row[j].h), X0, y, PH_TX_SMALL + 1, 600, PH_TXT2, 0, W, ALIGN_LEFT);
+          y += 22;
+        }
+      }
       int sw = is_switch(o);
       char vb[160];
-      const char *v = !sw && !o->action && (o->nopts || o->info) ? val_text(o, vb, sizeof vb) : NULL;
+      const char *v = !sw && !o->action && (o->nopts || o->info) ? val_text(o, vb, sizeof vb) : tail(o);
       /* a value that leaves too little for the name, or has too little itself, goes under both */
       const char *under = NULL;
       float vw = v ? text_width(v, PH_TX_SMALL + 1, 600, 0) : 0;
@@ -6494,7 +6560,7 @@ static void draw_phone(void) {
   ph_head(lv == 0   ? T("Settings")
           : lv == 1 ? T(cats[S.cat].lb)
           : *tvList ? (tvPicker.raw ? tvPicker.lb : T(tvPicker.lb))
-                    : (cats[S.cat].opts[S.idx].raw ? cats[S.cat].opts[S.idx].lb : T(cats[S.cat].opts[S.idx].lb)),
+                    : o_lb(cats[S.cat].row[S.idx].o),
           lv > 0 || SCR == SCR_SET);
 }
 static void tick_phone(float dt) {
@@ -6568,14 +6634,14 @@ static void draw(void) {
   if (!topNav.active && a11y_on()) {
     char a[600], vb[200];
     a[0] = 0;
-    if (S.zone == 0)
-      snprintf(a, sizeof a, "%s", T(cats[S.cat].lb));
+    if (S.zone == 0 || S.zone == 3)
+      snprintf(a, sizeof a, "%s", T(S.zone == 3 && S.tab < SEC_N ? SETMAP_SEC[S.tab] : cats[S.cat].lb));
     else if (S.zone == 1 && S.idx >= 0 && S.idx < cats[S.cat].n) {
-      const Setting *o = &cats[S.cat].opts[S.idx];
+      const Setting *o = cats[S.cat].row[S.idx].o;
       int val = !o->action && !o->info;
-      const char *ds = o->raw || !o->ds[0] ? o->ds : T(o->ds);
-      snprintf(a, sizeof a, "%s%s%s%s%s", o->raw ? o->lb : T(o->lb), val ? ", " : "",
-               val ? val_text(o, vb, sizeof vb) : "", *ds ? ". " : "", ds);
+      const char *ds = o_ds(o);
+      snprintf(a, sizeof a, "%s%s%s%s%s", o_lb(o), val ? ", " : "", val ? val_text(o, vb, sizeof vb) : "",
+               *ds ? ". " : "", ds);
     } else if (S.zone == 2 && !ordMode) {
       const Setting *o = pick_setting();
       if (o && S.pick >= 0 && S.pick < o->nopts)
@@ -6584,7 +6650,8 @@ static void draw(void) {
     a11y_focus(a);
   }
 #if SB_SCREEN_FIT
-  if (S.zone >= 1 && S.cat < ncat && S.idx < cats[S.cat].n && !strcmp(cats[S.cat].opts[S.idx].k, "screenFit")) {
+  if ((S.zone == 1 || S.zone == 2) && S.cat < ncat && S.idx < cats[S.cat].n &&
+      !strcmp(cats[S.cat].row[S.idx].o->k, "screenFit")) {
     uint32_t c = WHITE_A(230);
     gfx_rect(0, 0, SB_W, 6, c);
     gfx_rect(0, SB_H - 6, SB_W, 6, c);
@@ -6596,6 +6663,30 @@ static void draw(void) {
   double now = app_now();
   /* the entrance: the pieces rise in once the screen is up (the panel itself stays) */
   float et = (float)(now - S.enterAt), fa = et < 0.42f ? ease_apply(EASE_CSS_EASE, et / 0.42f) : 1, fy = 22 * (1 - fa);
+  /* ---- the sections ---- */
+  gfx_opacity_push(fa);
+  gfx_offset_push(0, fy);
+  for (int t = 0; t <= SEC_N; t++) {
+    float tw = S.tw[t], x = MX(WX + S.tx[t], tw), nx = S.zone == 3 && t == S.tab ? nudge_x(&S.nudge) : 0;
+    int cur = t == S.tab, f = cur && S.zone == 3;
+    if (cur) /* the pill glides from one to the next */
+      gfx_rrect(MX(WX + S.tabX.v, S.tabW.v) + nx, TABY, S.tabW.v, TABH, TABH / 2, f ? SET_FOCUS : WHITE_A(46));
+    uint32_t c = f ? SET_FOCUS_TEXT : cur ? SET_CURRENT : SET_CATEGORY;
+    if (t == SEC_FIND)
+      icon_draw("ph_search", (rtl ? x + tw - 28 - 28 : x + 28) + nx, TABY + TABH / 2 - 14, 28, c);
+    line(T(t < SEC_N ? SETMAP_SEC[t] : "Find a setting"), (rtl ? x + 28 : x + tw - 28) + nx, TABY, TABH, 28, 600, c, 0,
+         0, rtl ? ALIGN_LEFT : ALIGN_RIGHT);
+    if (t == SEC_ACCOUNT && update_avail())
+      gfx_circle((rtl ? x + 14 : x + tw - 14) + nx, TABY + 18, 5, f ? SET_FOCUS_TEXT : SET_CURRENT);
+    if (S.zone != 2)
+#if SB_PRECISE_POINTER_NAV
+      hit_act(x, TABY, tw, TABH, tab_act, t, 0);
+#else
+      hit_add(x, TABY, tw, TABH, tab_focus, tab_act, t, 0);
+#endif
+  }
+  gfx_offset_pop();
+  gfx_opacity_pop();
   /* ---- the categories ---- */
   float cx = MX(WX, CATW);
   gfx_offset_push(0, fy);
@@ -6603,24 +6694,14 @@ static void draw(void) {
   gfx_opacity_push(fa);
   gfx_offset_push(0, WY + S.catsY.v);
   hl_draw(&S.hc, cx, CATW, 0);
-  for (int i = 0; i < ncat; i++) {
+  for (int i = 0, k = 2, lit = S.cat < ncat && S.tab < SEC_N ? cat_listed(S.cat) : -1; i < ncat; i++) {
     const Cat *c = &cats[i];
-    if (S.grpY[i] >= 0) {
-      float d = et - stag(S.grpK[i]), e = d < 0.3f ? ease_apply(EASE_SNAP, d / 0.3f) : 1;
-      if (e > 0.001f) {
-        gfx_opacity_push(e);
-        if (S.gap[i])
-          gfx_rect(cx + 20, S.grpY[i] + 10 * (1 - e), CATW - 40, 1, WHITE_A(26));
-        else
-          line(T(c->g), rtl ? cx + CATW - 20 : cx + 20, S.grpY[i] + 10 * (1 - e), 28, 22, 600, SET_GROUP, 0,
-               CATW - 40, al);
-        gfx_opacity_pop();
-      }
-    }
-    float d = et - stag(S.catK[i]), e = d < 0.3f ? ease_apply(EASE_SNAP, d / 0.3f) : 1;
+    if (S.tab == SEC_FIND || S.catY[i] < 0) /* (what is found may be on any page: no list beside it) */
+      continue;
+    float d = et - stag(k++), e = d < 0.3f ? ease_apply(EASE_SNAP, d / 0.3f) : 1;
     if (e <= 0.001f)
       continue;
-    int f = S.zone == 0 && i == S.cat, cur = i == S.cat && !f;
+    int f = S.zone == 0 && i == lit, cur = i == lit && !f;
     float y = S.catY[i] + 10 * (1 - e), nx = f ? nudge_x(&S.nudge) : 0, ny = f ? nudge_y(&S.nudge) : 0;
     if (S.zone != 2)
 #if SB_PRECISE_POINTER_NAV
@@ -6632,13 +6713,13 @@ static void draw(void) {
     if (S.zone != 2 && i != S.cat && app_ptr_hovers(settings_hover, i))
       gfx_rrect(cx, S.catY[i], CATW, 64, 18, WHITE_A(16)); /* under the pointer: a faint glass, the click opens it */
 #endif
-    uint32_t tc = c->out ? (f ? SET_LOGOUT_FOCUS : SET_LOGOUT) : f ? SET_FOCUS_TEXT : cur ? SET_CURRENT : SET_CATEGORY;
-    uint32_t ic = c->out ? tc : f ? SET_FOCUS_TEXT : cur ? SET_CURRENT : SET_ICON;
+    uint32_t tc = f ? SET_FOCUS_TEXT : cur ? SET_CURRENT : SET_CATEGORY;
+    uint32_t ic = f ? SET_FOCUS_TEXT : cur ? SET_CURRENT : SET_ICON;
     gfx_opacity_push(e);
     icon_draw(c->ic, (rtl ? cx + CATW - 20 - 30 : cx + 20) + nx, y + 17 + ny, 30, ic);
     line(T(c->lb), (rtl ? cx + CATW - 70 : cx + 70) + nx, y + ny, 64, 30, 500, tc, -0.2f,
-         CATW - 90 - (c->opts == supS && update_avail() ? 30 : 0), al);
-    if (c->opts == supS && update_avail())
+         CATW - 90 - (c->id == PG_ABOUT && update_avail() ? 30 : 0), al);
+    if (c->id == PG_ABOUT && update_avail())
       gfx_circle((rtl ? cx + 22 + 5 : cx + CATW - 22 - 5) + nx, y + 32 + ny, 5,
                  f ? SET_FOCUS_TEXT : SET_CURRENT); /* an update is waiting */
     gfx_opacity_pop();
@@ -6653,10 +6734,10 @@ static void draw(void) {
   gfx_offset_pop();
   /* ---- the panel: the rows sit directly on the page ---- */
   float px = MX(PNX, PNW), clx = MX(CLX, CLW);
-  float oa = fa * S.loA.v * (1 - S.pkA.v), ox = -56 * S.pkX.v * (rtl ? -1 : 1);
+  float oa = fa * (1 - S.pkA.v), ox = -56 * S.pkX.v * (rtl ? -1 : 1);
   if (oa > 0.001f) {
     const Cat *c = &cats[S.shown];
-    int inZ = S.zone != 0 && S.cat == S.shown;
+    int inZ = (S.zone == 1 || S.zone == 2) && S.cat == S.shown;
     gfx_offset_push(ox, fy);
     gfx_clip_push(clx, CLY, CLW, CLH);
     gfx_opacity_push(oa);
@@ -6680,16 +6761,17 @@ static void draw(void) {
         text_zoom_hold(1); /* (as the player draws them) */
         preview_subs(clx, y, CLW, 210);
         text_zoom_hold(0);
-      } else if (!strcmp(c->prev, "keys"))
-        preview_keys(clx, y, CLW, KEYS_H);
-      else
-        preview_look(clx, y, CLW, cur_val(&lookS[0]));
+      } else
+        preview_sync(clx, y, CLW);
     }
     float vis0 = -S.optsY.v - 120, vis1 = -S.optsY.v + CLH + 20;
     for (int i = 0; i < S.optN && i < c->n; i++) { /* (drawn for a card's glass before the new category is laid out) */
       if (S.optY[i] + S.optH[i] < vis0 || S.optY[i] > vis1)
         continue; /* only what can be seen */
       float ry = S.optY[i] + S.ra[i].dy.v;
+      if (S.grpY[i] >= 0 && c->row[i].h && c->row[i].h[0])
+        line(T(c->row[i].h), rtl ? clx + CLW - 24 : clx + 24, S.grpY[i] + S.ra[i].dy.v, 28, 22, 600, SET_GROUP, 0,
+             CLW - 48, al);
       int f = inZ && i == S.idx && !wnBtn;
       if (S.zone != 2 && S.cat == S.shown)
 #if SB_PRECISE_POINTER_NAV
@@ -6698,7 +6780,7 @@ static void draw(void) {
         hit_add(clx, ry, CLW, S.optH[i], opt_focus, NULL, i, 0);
 #endif
       float nx = f && S.zone == 1 ? nudge_x(&S.nudge) : 0, ny = f && S.zone == 1 ? nudge_y(&S.nudge) : 0;
-      draw_row(&c->opts[i], i, clx, ry, S.optH[i], f, nx, ny);
+      draw_row(c->row[i].o, i, clx, ry, S.optH[i], f, nx, ny);
     }
     if (oe < 1) {
       gfx_offset_pop();
@@ -6724,8 +6806,7 @@ static void draw(void) {
     }
     gfx_opacity_push(a * fa);
     gfx_offset_push(dx, 0);
-    line(o->raw ? o->lb : T(o->lb), rtl ? clx + CLW - 24 : clx + 24, CLY, HEADH, 40, 700, SET_CURRENT, -0.5f, CLW - 48,
-         al);
+    line(o_lb(o), rtl ? clx + CLW - 24 : clx + 24, CLY, HEADH, 40, 700, SET_CURRENT, -0.5f, CLW - 48, al);
     const char *cur = cur_val(o);
     if (o == &lookS[0])
       preview_look(clx, PKY, CLW, S.pick >= 0 ? o->opts[S.pick].v : cur);
@@ -6785,7 +6866,7 @@ static void draw(void) {
 #if SB_PRECISE_POINTER_NAV
   const char *back = best_speed_busy() ? T("Stop the test") : T("Back");
   float width = text_width(back, 25, 600, 0) + 82;
-  float x = MX(WX, width), y = WY - 63;
+  float x = MX(WX, width), y = TABY + 3;
   int hovered = app_ptr_over(x, y, width, 54);
   gfx_rrect(x, y, width, 54, 14, WHITE_A(hovered ? 38 : 20));
   icon_draw(rtl ? "k_right" : "k_left", rtl ? x + width - 45 : x + 17, y + 15, 24, WHITE_A(235));
@@ -6799,10 +6880,10 @@ static void draw(void) {
       const char *l;
     } ks[3];
     int n = 0; /* the remote's keys, as everywhere */
-    if (S.zone == 0) {
+    if (S.zone == 0 || S.zone == 3) {
       ks[n].k = K_OK;
       ks[n].k2 = 0;
-      ks[n++].l = T(cats[S.cat].out ? "Select" : "Open");
+      ks[n++].l = T("Open");
       ks[n].k = K_BACK;
       ks[n].k2 = 0;
       ks[n++].l = T("Leave settings");
@@ -6824,7 +6905,7 @@ static void draw(void) {
       }
       ks[n].k = K_BACK;
       ks[n].k2 = 0;
-      ks[n++].l = T("Go to the categories");
+      ks[n++].l = T(cats[S.cat].up >= 0 || cats[S.cat].id == PG_FIND ? "Back" : "Go to the categories");
     } else if (ordMode) {
       ks[n].k = K_OK;
       ks[n].k2 = 0;

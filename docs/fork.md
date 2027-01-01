@@ -4,7 +4,7 @@ This is a fork of [Origin](https://github.com/betterstremio/origin), kept on top
 
 Four things to know first:
 
-- **There are no releases and no update checks.** You build the app yourself ([Building](building.md)) and install a new version the way you installed this one. Settings > About has no update rows, and the app never asks for upstream's version.
+- **There are no releases and no update checks.** You build the app yourself ([Building](building.md)) and install a new version the way you installed this one. Settings > Storage and about has no update rows, and the app never asks for upstream's version.
 - **The keys are yours.** Your private keys file decides which services a build has: Nuvio, WeTrakr, TMDB, Trakt.
 - **Version 4.2.0 is built on upstream's 3.3.19.** [Versions](#versions) says what each one brought. The fork counts its own versions, so its number says nothing about upstream's.
 - **Tested on:** an LG webOS TV. The other platforms share most of this code, but these changes have not been tried on them.
@@ -25,13 +25,28 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
 - **A saved title keeps more**: its description, genres, rating, year and the addon it was found in.
 - **A TMDB key saved in Nuvio follows the profile.** It leaves when you change to a profile without one. A key you added on the TV is never touched.
 
+## Settings
+**Settings have four sections across the top,** each with a few pages:
+
+| Section | Pages |
+|---|---|
+| Watching | Playback, Choosing a source, Audio, Subtitles, Picture and trailers, Debrid and buffering |
+| Screens | Home, TV's home screen (webOS), Tabs and search, Appearance |
+| Sync | WeTrakr, Trakt and Simkl |
+| Account and system | Profile and account, Addons, Keys and services, Storage and about |
+
+- **Headings** group the rows of a page. What is rarely needed is under **Advanced**, at the end.
+- **Up** from the first page goes to the sections, Left and Right go from one to the next, and **Find a setting** is at their end.
+- **The WeTrakr page** says how the sync stands: when it last ended, what still waits to be sent, and which account is in use.
+- Every setting kept its value. Only its place changed, and for some the name.
+
 ## My List and Continue Watching
 - **Every title is under one filter.** In progress has what you began, Watched what you finished, and Not watched the rest, with what you dismissed from Continue Watching.
 - **Type filter:** All, Movies or Shows, beside the order, on In progress, Watched and Not watched.
 - **No title twice.** One saved from two catalogues, under a TMDB id and an IMDb id, shows once.
 - **Steady numbers.** What Origin knows about a series is kept on the device, so the numbers are right after a start. While some are still being looked up, In progress, Watched and Not watched show "…".
-- **Settings > Appearance > Next episodes in Continue Watching:** how long a series you started stays there with its next episode. Off, 3 months, 1 year (default) or Always.
-- **Settings > Appearance > Next episodes row** (off by default): on Home, the next episodes that are out get a row of their own under Continue Watching, one for each series, the last watched first. Continue Watching keeps the paused titles and the countdowns. The row follows Origin's own marks, so it is the same with Stremio and Nuvio, and shows series for as long as the setting above says (1 year when that is off). A series you never played on this account and only marked watched, as WeTrakr or Nuvio's own app leaves it, is in it too while it is in My List.
+- **Settings > Home > Next episodes stay for:** how long a series you started stays there with its next episode. Off, 3 months, 1 year (default) or Always.
+- **Settings > Home > Next episodes in a row of their own** (off by default): on Home, the next episodes that are out get a row of their own under Continue Watching, one for each series, the last watched first. Continue Watching keeps the paused titles and the countdowns. The row follows Origin's own marks, so it is the same with Stremio and Nuvio, and shows series for as long as the setting above says (1 year when that is off). A series you never played on this account and only marked watched, as WeTrakr or Nuvio's own app leaves it, is in it too while it is in My List.
 - **Settings > TV's home screen** (webOS): titles of yours as cards on LG's Home, where the TV shows apps' recommendations, or in a launcher that reads them, such as Glasshouse with its Recommended row on. Off by default.
   - **When a card is chosen:** its title's page opens (default), or it plays right away. That is for the cards of Continue Watching and Next episodes: one you began goes on where you stopped, with the source used before, and a next episode starts with the best source. With no source to play, Back leads to the title's page. The other cards always open the page.
   - **The rows that give cards**, each on or off: Continue Watching and Next episodes (on), For You (Top picks and the other suggestions), My List (what you saved and have not started), and up to 6 of Home's catalogue rows. Channels and videos are left out.
@@ -39,45 +54,45 @@ Connect a [WeTrakr](https://wetrakr.com) account and Origin keeps it in step wit
   - They are Origin's own lists, so they are the same with Stremio and Nuvio. They change while Origin runs. The catalogue rows are asked for a few seconds after the start, and again every 6 hours.
   - Anyone at the TV can see them, so there are none in Kids mode, signed out, or while Origin would ask for a profile or a PIN. Off takes them away.
   - LG does not document this, and some TVs refuse it to an app. Origin then tries through the Homebrew Channel, which needs a rooted TV.
-- **Settings > Tabs > Live TV** covers more than its tab. Off, My List has no TV Channels filter (unless you saved a channel) and Search does not offer Live TV only.
+- **Settings > Tabs and search > Live TV** covers more than its tab. Off, My List has no TV Channels filter (unless you saved a channel) and Search does not offer Live TV only.
 
 ## Stremio
-- **When Stremio ends the session** (after a password change, for example), Origin says so once per start. Press the red key, or use **Settings > Account > Sign in**. Before, syncing just stopped without a word.
+- **When Stremio ends the session** (after a password change, for example), Origin says so once per start. Press the red key, or use **Settings > Profile and account > Sign in**. Before, syncing just stopped without a word.
 - Signing in again keeps the library on this device and then sends Stremio everything that changed meanwhile. It must be the same account; another one is refused, so two libraries never mix. **Log out** still removes the library from the device.
 - **Signing in with the code** asks Stremio for a session of the device's own. Stremio's page hands over the one of the browser it was opened in, and logging out there would sign the device out too. Where Stremio gives no other, the browser's is used, as before; the debug log says which.
 
 ## Home and browsing
-- **Settings > Appearance > Filter panel style** adds filters by type, catalogue and genre (or year):
+- **Settings > Tabs and search > Filter panel style** adds filters by type, catalogue and genre (or year):
   - Original: as upstream (default).
   - Original + filters: a bar above the first row of the Catalogue tab.
   - Left menu + filters: a panel from the left edge on the Catalogue, Shows and Movies tabs.
-- **Settings > Appearance > Browse filters:** Automatic, Always show or Always hide. Touch screens have no filters.
+- **Settings > Tabs and search > Browse filters:** Automatic, Always show or Always hide. Touch screens have no filters.
 - With one catalogue picked, the focused card shows its whole description, with Play, Trailer, Library and Watched under it.
 - On Home, Left on the first card stays in its row. Up goes to the top menu.
 
 ## Watching
-- **Settings > Preferences > Secondary Audio Language** and **Second subtitle language** are used when a film has nothing in the first ones. Romanian is in the short language list.
-- **Settings > Subtitles > Subtitles only if needed** (off by default): no subtitles come on by themselves when the audio that plays is in your Preferred Audio Language. Audio in the secondary language still gets them, and forced subtitles work as before.
+- **Second language**, in Settings > Audio and in Settings > Subtitles, is used when a film has nothing in the first ones. Romanian is in the short language list.
+- **Settings > Subtitles > Only if needed** (off by default): no subtitles come on by themselves when the audio that plays is in your preferred audio language. Audio in the second language still gets them, and forced subtitles work as before.
 - **Resuming a title after a while** asks its addon for a fresh link to the same file when the saved one is over 6 hours old. Without an answer in 10 seconds the saved link is used; if the file is gone, another source is picked.
 - **A film the debrid service is still preparing** often plays a short clip in its place. Origin says so and asks for the film again after 8, 15 and 25 seconds; Back closes. If it is still a clip, the list of sources opens.
 - **When something counts as watched:** past 95%, at its end, or when you go on to the next episode, wherever you are in this one. Leaving with Back before 95% keeps your place instead. WeTrakr counts from 90%: see [WeTrakr](wetrakr.md#numbers-that-differ).
 - **"Link expired" clips:** when a link picked by the app plays something far shorter than the title, Origin looks for a fresh link or another source. Such a clip is never saved as your place or as watched, nor kept in the USB cache when the addon gives the file's size.
-- **Dolby Vision profile 7 (Blu-ray remuxes, FEL and MEL) on webOS:** the film's own picture is played first. A TV that shows it in Dolby Vision itself, such as a rooted LG with DTS Enabler, keeps it, with the enhancement layer. On any other TV the picture is converted to profile 8.1 after 3 seconds, and from the start in the films after it; the TV is asked again after 14 days, or when Settings > Playback > Dolby Vision for Blu-ray copies is switched off and on. Sound that has to be converted (TrueHD, unless Settings > Audio > TrueHD sound is Off) still takes the picture through the converter, without the enhancement layer.
-- **Settings > Playback > Trailer quality:** Auto starts with the MP4, which is quicker. High starts with the HLS stream, which seeks better. One that shows no picture for 12 to 25 seconds gives way to the other, as in upstream's Origin.
+- **Dolby Vision profile 7 (Blu-ray remuxes, FEL and MEL) on webOS:** the film's own picture is played first. A TV that shows it in Dolby Vision itself, such as a rooted LG with DTS Enabler, keeps it, with the enhancement layer. On any other TV the picture is converted to profile 8.1 after 3 seconds, and from the start in the films after it; the TV is asked again after 14 days, or when Settings > Picture and trailers > Dolby Vision for Blu-ray copies is switched off and on. Sound that has to be converted (TrueHD, unless Settings > Audio > TrueHD sound is Off) still takes the picture through the converter, without the enhancement layer.
+- **Settings > Picture and trailers > Trailer quality:** Auto starts with the MP4, which is quicker. High starts with the HLS stream, which seeks better. One that shows no picture for 12 to 25 seconds gives way to the other, as in upstream's Origin.
 
 ## Performance and storage
-In **Settings > Performance**:
+In **Settings > Storage and about**:
 
 | Setting | What it does | Where |
 |---|---|---|
 | Persistent Cache | How much of the available storage Origin may use: Auto (10%, default), Custom (20 to 50%) or Off, which also clears it. 150 MB always stays free | webOS |
-| Image decoder concurrency | How many pictures are decoded at once: Automatic (default), Balanced (2) or Faster. Needs a restart | All |
+| Image decoder concurrency (under Advanced) | How many pictures are decoded at once: Automatic (default), Balanced (2) or Faster. Needs a restart | All |
 
 On webOS the app also writes less to the TV's own storage.
 
 ### The settings on a USB drive
 
-**Settings > About > Save the settings on USB** writes the choices made in Settings, for the profile in use, to `origin-settings.json` in Origin's folder on the drive. **Restore the settings from USB** puts them back, after installing Origin again or on another TV; Origin then closes, to start with them.
+**Settings > Storage and about > Save the settings on USB** writes the choices made in Settings, for the profile in use, to `origin-settings.json` in Origin's folder on the drive. **Restore the settings from USB** puts them back, after installing Origin again or on another TV; Origin then closes, to start with them.
 
 - Not in the file, as anyone can read the drive: sign-ins, keys, addresses, PINs, addons, the library and playlists. Sign in first, then restore.
 - Restoring makes the settings as they were: one that was never changed goes back to its usual value. The choices for other USB drives stay.
@@ -89,12 +104,12 @@ Origin loads the film ahead of the TV's own player, and goes on while the film i
 - **In memory:** up to 128 MB, less when the TV is short of memory.
 - **On a USB drive:** up to 4 GB ahead (at most half of the space below), beside the memory. Playback never waits for a slow drive: what it can't write in time is only not kept.
 
-**Settings > Playback** has these:
+**Settings > Debrid and buffering** has these:
 
-- **Debrid/TorBox cache**, for each drive: Off (default), Temporary (gone after playback, at most 8 GB) or Persistent, which keeps the parts of a film you streamed so that a later play reads them from the drive. Turning it off clears what was kept. HLS streams are not cached.
-- **Space for the Debrid/TorBox cache:** 10 to 160 GB (20 by default) or Unlimited. When it is full, films played to their end make room first, then those not used for the longest, then the watched part of the film itself. 2 GB of the drive always stay free.
-- **Expire cached content after:** 1 to 30 days without use (7 by default), or Never.
-- **Clear Debrid/TorBox cache.**
+- **Keep films on the drive**, for each drive: Off (default), Temporary (gone after playback, at most 8 GB) or Persistent, which keeps the parts of a film you streamed so that a later play reads them from the drive. Turning it off clears what was kept. HLS streams are not cached.
+- **Space for it:** 10 to 160 GB (20 by default) or Unlimited. When it is full, films played to their end make room first, then those not used for the longest, then the watched part of the film itself. 2 GB of the drive always stay free.
+- **Delete after:** 1 to 30 days without use (7 by default), or Never.
+- **Clear it now.**
 - **Read ahead in memory** (off by default): the reading ahead without a USB cache.
 - **Load before playing** (off by default): 10 or 30 seconds, 1 or 2 minutes of the film must be ready before it starts. The loading screen counts them, and OK starts it at once. It also starts when the memory is full, when nothing more comes for 10 seconds, or after 2 minutes. In memory a large remux fits about 10 to 15 seconds, so longer times need the USB cache. It reads ahead in memory even with the switch above off.
 - **A film that runs dry** because it comes in slower than it plays is held, with the ring and a count, until 15 seconds are ready (30 when it happens again within 10 minutes, 5 when the line is fast), instead of stopping again a few seconds later. OK or Play goes on at once, Pause makes it an ordinary pause. The first time, a message says that the film comes in too slowly. This has no setting.
@@ -102,7 +117,7 @@ Origin loads the film ahead of the TV's own player, and goes on while the film i
 
 Films are kept in pieces of 8 MB, so any size works on any file system, FAT32 included. What an earlier version kept is removed once, as it can't be read any more. Everything is in Origin's own folder on the drive.
 
-**Delete from TorBox after watching.** Settings > Keys > **TorBox** connects your own account with a code you approve on your phone. Then choose when a film or an episode you played from TorBox is deleted there once it is watched, or removed from Continue Watching: Never (default), Right after, or 1, 3 or 7 days later.
+**Delete from TorBox after watching.** Settings > Debrid and buffering > **TorBox account** connects your own account with a code you approve on your phone. Then choose when a film or an episode you played from TorBox is deleted there once it is watched, or removed from Continue Watching: Never (default), Right after, or 1, 3 or 7 days later.
 
 - It counts as watched when the player marks it, or when you mark it by hand. Marks that arrive from Stremio, Nuvio or WeTrakr delete nothing, nor does a title you never played in Origin while this was on.
 - **Remove from Continue Watching** counts too, without marking anything as watched. For a series, everything you played of it goes, a season with episodes not watched included. Playing the title again before its time keeps it. A title that WeTrakr takes out of Continue Watching stays.
@@ -111,7 +126,7 @@ Films are kept in pieces of 8 MB, so any size works on any file system, FAT32 in
 - An addon rarely says which download a link is. Origin finds it in your account by the link's own ids or hash, the exact size of the file, its name, or, last, as the only thing added when you pressed play. That can be wrong, and a deleted download has to be added again. What can't be found is left alone.
 - It is deleted also when it was in your account before you played it.
 
-**EXT4 drives.** Some TVs can read EXT4 but do not mount such a drive for apps. On a rooted TV with the Homebrew Channel, Origin can use one: turn on Settings > Playback > **EXT4 drive** (off by default; the row is there only when the TV's system knows EXT4). The row says whether the drive is connected, or why not.
+**EXT4 drives.** Some TVs can read EXT4 but do not mount such a drive for apps. On a rooted TV with the Homebrew Channel, Origin can use one: turn on Settings > Debrid and buffering > Advanced > **EXT4 drive** (off by default; the row is there only when the TV's system knows EXT4). The row says whether the drive is connected, or why not.
 
 - **What runs as root:** `scripts/ext4-drive.sh` from the app's own folder, through the Homebrew Channel, each time Origin opens or a drive comes or goes. It mounts the drive for Origin alone, and lets it go when Origin is closed. It refuses when there is more than one EXT4 partition, or when the drive is mounted elsewhere already. It never formats a drive and touches nothing on it but Origin's folder.
 - **Nothing is installed on the TV,** so an uninstall leaves nothing on it to run at start-up. The cache stays on the drive: to delete it as well, turn the switch off first and choose Delete.
@@ -121,7 +136,7 @@ Films are kept in pieces of 8 MB, so any size works on any file system, FAT32 in
 Origin works without root in everything else.
 
 ## Logs
-**Settings > About > Debug logs** (off by default) adds the detailed lines about playback, requests, memory and syncing. A `[stall]` line names what held the app up for 40 ms or longer, such as saving or one service's answer. Turn it on before you repeat a problem, then use Share logs or Logs over the network. Errors are always logged.
+**Settings > Storage and about > Debug logs** (off by default) adds the detailed lines about playback, requests, memory and syncing. A `[stall]` line names what held the app up for 40 ms or longer, such as saving or one service's answer. Turn it on before you repeat a problem, then use Share logs or Logs over the network. Errors are always logged.
 
 | Line | What it tells |
 |---|---|
@@ -150,7 +165,7 @@ These lines never contain your email address, a key or a PIN.
 | 4.1.1 | 3.3.17 | Import from WeTrakr, titles dropped there leave My List, steady numbers in My List |
 | 4.1.2 | 3.3.18 | Reading ahead in memory and on the drive, Delete from TorBox, Next episodes row, cards on the TV's home screen, settings on USB, EXT4 drives as a switch, Dolby Vision profile 7 left to TVs that play it, both of Nuvio's sign-ins, signing in to Stremio again without losing the library |
 | 4.1.3 | 3.3.18 | WeTrakr as a bridge between your accounts: what you watch, save, un-mark or remove in Stremio's or Nuvio's own app reaches the other one. Episodes of new series too, and nothing taken away on an incomplete list |
-| 4.2.0 | 3.3.19 | All of upstream's 3.3.19. Where both had a cure for the same thing, one stayed or the two were joined: expired links, "still being prepared" clips, stalled trailers, picture memory, next episodes and Nuvio's sync. The app follows the TV's screen when it changes between 48, 50 and 60 frames a second |
+| 4.2.0 | 3.3.19 | All of upstream's 3.3.19. Where both had a cure for the same thing, one stayed or the two were joined: expired links, "still being prepared" clips, stalled trailers, picture memory, next episodes and Nuvio's sync. The app follows the TV's screen when it changes between 48, 50 and 60 frames a second. Settings in four sections, with WeTrakr on a page of its own |
 
 ## For developers
 - `origin-build`, the folder with the toolchains and your keys, is beside the checkout. An existing `~/origin-build` is used while there is none beside it.

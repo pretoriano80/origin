@@ -12,6 +12,7 @@
    happens there, as the page's do. Seen once: guideSeen for the tour, whatsNewSeen for each version.
    Development: SB_GUIDE=1 shows the tour, SB_WHATSNEW=1 the version's page, at every start. */
 #include "core/file_read.h"
+#include "screens/setmap.h"
 #include "screens/welcome.h"
 #include "screens/phone.h"
 #include "screens/player.h"
@@ -116,7 +117,7 @@ static const struct {
   { "The best stream",
     "Play picks the stream that plays best here, from:",
     { "Your internet speed", "What your TV plays: resolution, codecs, HDR", "For P2P, how many peers share it",
-      "Hold Play to show all streams", "Play automatically. Change it in Settings \xe2\x80\xba Autoplay" },
+      "Hold Play to show all streams", "Play automatically. Change it in Settings \xe2\x80\xba Choosing a source" },
     { "g_speed", "p_asp", "g_stack", "@ok", "g_bolt" },
     PV_STREAMS,
     1 },
@@ -150,7 +151,7 @@ static const struct {
     0 },
   { "Thank you",
     "Made by one person in free time. No ads and no tracking.",
-    { "Something wrong? Settings \xe2\x80\xba About \xe2\x80\xba Share logs",
+    { "Something wrong? Settings \xe2\x80\xba Storage and about \xe2\x80\xba Share logs",
       "Enjoying it? A coffee, or a star on GitHub" },
     { "g_bug", "g_heart" },
     PV_THANKS,
@@ -492,10 +493,14 @@ static void press(int key, const char *label, float k, float pr, float x, float 
 }
 #define PRESS_Y (SB_H - 120)
 
-/* Settings, as the page draws it: the categories, then the rows of the one it is on (focus: a row lit, -1 none: the
-   category; usbOn 0..1) */
-enum { SP_PREFS, SP_AUTOPLAY, SP_PLAYBACK, SP_ABOUT = 9 };
-#define SP_ROW 72.0f /* a row; one with words under it takes 32 more */
+/* Settings, as the page draws it: the sections, the pages of the one it is on, then that page's first rows (focus: a
+   row lit, -1 none: the page's name; usbOn 0..1) */
+#if SB_WATCH_NEXT
+#define SP_CARDS 1
+#else
+#define SP_CARDS 0
+#endif
+#define SP_ROW 72.0f /* a row; one with words under it takes 32 more, a heading over it 36 and 22 above that */
 static void settings_page(float a, int page, int focus, float usbOn) {
   if (a <= 0.004f)
     return;
@@ -503,68 +508,75 @@ static void settings_page(float a, int page, int focus, float usbOn) {
   sgPage = a;
   gfx_rect(0, 0, SB_W, SB_H, PAGE);
   porbs(0, 1);
-  static const struct {
-    const char *ic, *l, *g;
-  } CT[10] = { { "g_heart", "Preferences", "Watch" }, /* (the rows of Screens and Account that fit) */
-               { "g_bolt", "Autoplay", NULL },
-               { "set_play", "Playback", NULL },
-               { "set_subs", "Subtitles", NULL },
-               { "set_aud", "Audio", NULL },
-               { "set_look", "Appearance", "Screens" },
-               { "set_lang", "Language", NULL },
-               { "set_acct", "Account", "Account and system" },
-               { "set_keys", "Keys", NULL },
-               { "info", "About", NULL } };
-  float cx = 160, y = 150 - 30;
-  for (int i = 0; i < 10; i++) {
-    if (CT[i].g) {
-      text_draw(T(CT[i].g), cx + 20, y + 30, 22, 500, WHITE_A(128), 0, 460, ALIGN_LEFT);
-      y += 68;
-    }
+  const MapPage *on = setmap_page(page);
+  float cx = 160, x = cx, y = 212;
+  for (int i = 0; i <= SEC_N; i++) {
+    const char *l = T(i < SEC_N ? SETMAP_SEC[i] : "Find a setting");
+    float w = text_width(l, 28, 600, 0) + (i < SEC_N ? 56 : 96), ty = 122 + 30 - text_line_height(28) / 2.0f;
+    if (i == SEC_N) {
+      x = cx + 1600 - w;
+      icon_draw("ph_search", x + 28, 138, 28, WHITE_A(217));
+    } else if (i == on->sec)
+      gfx_rrect(x, 122, w, 60, 30, WHITE_A(46));
+    text_draw(l, x + w - 28, ty, 28, 600, WHITE_A(i == on->sec ? 255 : 217), 0, 0, ALIGN_RIGHT);
+    x += w + 12;
+  }
+  for (int i = 0; i < PG_N; i++) {
+    const MapPage *m = setmap_page(i);
+    if (m->sec != on->sec || m->up >= 0 || (i == PG_CARDS && !SP_CARDS))
+      continue;
     int cur = i == page, f = cur && focus < 0;
-    if (f)
-      gfx_rrect(cx, y, 500, 64, 18, FOCUS_C);
-    icon_draw(CT[i].ic, cx + 20, y + 17, 30, f ? FOCUS_INK : WHITE_A(179));
-    text_draw(T(CT[i].l), cx + 70, y + 32 - text_line_height(28) / 2.0f, 28, 500,
+    if (cur)
+      gfx_rrect(cx, y, 500, 64, 18, f ? FOCUS_C : WHITE_A(46));
+    icon_draw(m->ic, cx + 20, y + 17, 30, f ? FOCUS_INK : WHITE_A(179));
+    text_draw(T(m->lb), cx + 70, y + 32 - text_line_height(28) / 2.0f, 28, 500,
               f     ? FOCUS_INK
               : cur ? WHITE_A(255)
                     : WHITE_A(217),
               0, 410, ALIGN_LEFT);
     y += 68;
   }
-  /* sw: 1 a switch that is on, 2 the USB one, 3 the viewer's own Play automatically */
+  /* sw: 1 a switch that is on, 2 the USB one, 3 the viewer's own Play automatically, 4 one that is off */
   static const struct {
     int page;
-    const char *l, *d, *v;
+    const char *g, *l, *d, *v;
     int sw;
   } R[] = {
-    { SP_PREFS, "Auto audio track", NULL, NULL, 1 },
-    { SP_PREFS, "Audio language", NULL, "English", 0 },
-    { SP_PREFS, "Subtitles", NULL, "English", 0 },
-    { SP_PREFS, "Resolution", "The highest picture autoplay picks", "Best this TV can show", 0 },
-    { SP_PREFS, "Source quality", "Unticked types are only played when nothing else is found", "All", 0 },
-    { SP_AUTOPLAY, "Play automatically", "Play starts the best stream for this TV and your internet speed", NULL, 3 },
-    { SP_PLAYBACK, "Seek step", NULL, "10s", 0 },
-    { SP_PLAYBACK, "Auto-play next episode", NULL, NULL, 1 },
-    { SP_PLAYBACK, "Picture size", NULL, "Original", 0 },
-    { SP_PLAYBACK, "Background trailers", NULL, NULL, 1 },
-    { SP_PLAYBACK, "Cache P2P on USB", NULL, NULL, 2 },
-    { SP_ABOUT, "Check for updates", "You have the latest version", NULL, 0 },
-    { SP_ABOUT, "Share logs", "Share the code and describe the issue", NULL, 0 },
-    { SP_ABOUT, "Support the project", "A coffee, or a star on GitHub", NULL, 0 },
+    { PG_PLAY, "Player", "Picture size", NULL, "Original", 0 },
+    { PG_PLAY, NULL, "Seek step", NULL, "10s", 0 },
+    { PG_PLAY, "Episodes", "Auto-play next episode", NULL, NULL, 1 },
+    { PG_SOURCE, "Autoplay", "Play automatically", "Play starts the best stream for this TV and your internet speed",
+      NULL, 3 },
+    { PG_SOURCE, "Quality", "Resolution", "The highest picture autoplay picks", "Best this TV can show", 0 },
+    { PG_SOURCE, NULL, "Source quality", "Unticked types are only played when nothing else is found", "All", 0 },
+    { PG_DEBRID, "Loading ahead", "Read ahead in memory", NULL, NULL, 4 },
+    { PG_DEBRID, NULL, "Load before playing", NULL, "Off", 0 },
+    { PG_DEBRID, "Cache on the USB drive", "Cache P2P on USB", NULL, NULL, 2 },
+    { PG_ABOUT, NULL, "Check for updates", "You have the latest version", NULL, 0 },
+    { PG_ABOUT, "Help", "Share logs", "Share the code and describe the issue", NULL, 0 },
+    { PG_ABOUT, NULL, "Support the project", "A coffee, or a star on GitHub", NULL, 0 },
   };
-  float L = 774, Rx = 750 + 980 - 24, ry = 244;
-  text_draw(T(CT[page].l), L, 207 - text_line_height(40) / 2.0f, 40, 600, WHITE_A(255), -0.4f, 900, ALIGN_LEFT);
+  float L = 774, Rx = 750 + 980 - 24, ry = 310;
+  text_draw(T(on->lb), L, 269 - text_line_height(40) / 2.0f, 40, 600, WHITE_A(255), -0.4f, 900, ALIGN_LEFT);
   for (int i = 0, n = 0; i < (int)(sizeof R / sizeof R[0]); i++) {
     if (R[i].page != page)
       continue;
+    if (R[i].g) {
+      ry += n ? 22 : 0;
+      text_draw(T(R[i].g), L, ry + 14 - text_line_height(22) / 2.0f, 22, 600, WHITE_A(128), 0, 900, ALIGN_LEFT);
+      ry += 36;
+    }
     int f = n++ == focus;
     float h = R[i].d ? SP_ROW + 32 : SP_ROW;
     if (f)
       lit_box(750, ry, 980, h - 4, 18, FOCUS_C, ok_press());
     float rw = 0;
     if (R[i].sw) {
-      float on = R[i].sw == 1 ? 1 : R[i].sw == 2 ? usbOn : best_on() ? 1 : 0, sy = ry + (h - 4) / 2 - 18;
+      float on = R[i].sw == 1                ? 1
+                 : R[i].sw == 2              ? usbOn
+                 : R[i].sw == 3 && best_on() ? 1
+                                             : 0,
+            sy = ry + (h - 4) / 2 - 18;
       gfx_rrect(Rx - 64, sy, 64, 36, 18,
                 f ? col_mix(BLACK_A(60), FOCUS_INK, on) : col_mix(WHITE_A(46), WHITE_A(255), on));
       gfx_circle(Rx - 64 + 18 + 28 * on, sy + 18, 14, f ? WHITE_A(255) : col_mix(WHITE_A(179), FOCUS_INK, on));
@@ -691,7 +703,7 @@ static void sc_menu(float t) {
   home(1, up > 0.5f && t < 7.2f ? -1 : 1, 0, 0);
   if (pa > 0.004f) {
     gfx_scale_push(s, s, SB_W / 2, SB_H / 2);
-    settings_page(pa, SP_PREFS, -1, 0);
+    settings_page(pa, PG_PLAY, -1, 0);
     gfx_scale_pop();
   }
   topbar(pa > 0.5f ? -1 : TB_HOME, up > 0.5f && t < 2.7f ? TB_HOME - glide(1.7f, t) : -1, 0);
@@ -717,7 +729,7 @@ static void sc_keys(int st, float t) {
     if (pa > 0.004f) {
       gfx_scale_push(s, s, SB_W / 2, SB_H / 2);
       if (red)
-        settings_page(pa, t < 3.2f ? SP_PREFS : SP_AUTOPLAY, -1, 0); /* (Autoplay: where Play automatically is) */
+        settings_page(pa, t < 3.2f ? PG_PLAY : PG_SOURCE, -1, 0); /* (where Play automatically is) */
       else {
         int ty = t < 2.3f ? 0 : t < 2.6f ? 1 : t < 2.9f ? 2 : t < 3.2f ? 3 : 4;
         for (int k = 0; k < 4; k++)
@@ -1556,17 +1568,17 @@ static void sc_p2p(int st, float t) {
     gfx_opacity_pop();
     return;
   }
-  { /* the drive found (the notice out of Settings), its row in Playback, OK, on; the peers chip says USB */
+  { /* the drive found (the notice out of Settings), its row in Settings, OK, on; the peers chip says USB */
     float L = 7.0f;
     t = fmodf(t, L);
     float set = sstep(1.6f, 2.0f, t) * (1 - sstep(5.0f, 5.4f, t)), on = eo(3.2f, 3.5f, t);
-    cam(t, 2.2f, 4.9f, 1240, 566, 1.7f); /* the whole of Settings first, then in on the USB row while it is turned on */
+    cam(t, 2.2f, 4.9f, 1240, 582, 1.7f); /* the whole of Settings first, then in on the USB row while it is turned on */
     film(4);
     osd(1, NULL, T1("{n} peers", "n", "48"), 0);
     notice(vis(t, 0.3f, 1.8f, 0.3f), T("USB drive found"));
     if (set > 0.004f) {
       gfx_scale_push(0.92f + 0.08f * set, 0.92f + 0.08f * set, 92, BAR_Y);
-      settings_page(set, SP_PLAYBACK, 4, on);
+      settings_page(set, PG_DEBRID, 2, on);
       topbar(-1, -1, 0);
       gfx_scale_pop();
     }
@@ -1911,13 +1923,15 @@ static void logs_card(float t, float a) {
   gfx_scale_pop();
   gfx_opacity_pop();
 }
-/* how to share logs, as the app does it: Settings, About, Share logs, OK, the card with its code (a loop of 8 s) */
+/* how to share logs, as the app does it: Settings, Storage and about, Share logs, OK, the card with its code (a loop of
+ * 8 s) */
 static void logs_howto(float t) {
   float L = 8.0f;
   t = fmodf(t, L);
   float card = eo(2.4f, 2.8f, t) * (1 - eo(7.4f, 7.8f, t));
-  cam(t, 0.9f, 2.5f, 1240, 398, 1.6f); /* About first, then in on Share logs as it is chosen, out as its card comes */
-  settings_page(1, SP_ABOUT, t < 0.8f ? -1 : t < 1.4f ? 0 : 1, 0);
+  cam(t, 0.9f, 2.5f, 1240, 522,
+      1.6f); /* the page first, then in on Share logs as it is chosen, out as its card comes */
+  settings_page(1, PG_ABOUT, t < 0.8f ? -1 : t < 1.4f ? 0 : 1, 0);
   topbar(-1, -1, 0);
   push(0.8f, L, ORB_RIGHT, 0.4f);
   push(1.4f, L, ORB_DOWN, 0.3f);

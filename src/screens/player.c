@@ -4444,11 +4444,10 @@ static void lang_left_note(int is) {
     char n[8];
     snprintf(n, sizeof n, "%d", told + 1);
     store_set("langLeftTold", n);
-    toast(
-        T1("There is a source in {lang} too, in a lower resolution. To have it first: Settings \xe2\x80\xba Preferences "
-           "\xe2\x80\xba Prefer audio",
-           "lang", i18n_lang_said(name)),
-        9000, NULL);
+    toast(T1("There is a source in {lang} too, in a lower resolution. To have it first: Settings \xe2\x80\xba Audio "
+             "\xe2\x80\xba Prefer audio",
+             "lang", i18n_lang_said(name)),
+          9000, NULL);
   } else
     toast(T1("No source in {lang} plays here. This one is in another language", "lang", i18n_lang_said(name)), 7000,
           NULL);

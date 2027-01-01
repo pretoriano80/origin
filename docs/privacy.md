@@ -21,9 +21,9 @@ parts say so.
   replacing the app. The ad-hoc signature checks the integrity of the copied bundle. On an iPhone or iPad, Origin
   hands off only IPA URLs from Origin's GitHub releases to AltStore or SideStore, which downloads the IPA. The
   download opens in your browser when the in-app install or hand-off is unavailable. To turn these checks
-  off, switch off "Check for updates automatically" in Settings > About. On Windows the setup asks too: untick the
+  off, switch off "Check for updates automatically" in Settings > Storage and about. On Windows the setup asks too: untick the
   box on its Privacy page, or run a silent install with `/NOUPDATECHECK`. With the switch off, Origin checks only
-  when you choose "Check for updates" in Settings > About.
+  when you choose "Check for updates" in Settings > Storage and about.
 - **Your account, if you signed in.** Origin uses your session to load your addons at start and to sync your library,
   what you watched and how far, with Stremio (`api.strem.io`) or with Nuvio's account service. The library syncs at
   start, when the app comes back to the foreground, and from time to time while it is idle, and Origin sends your
@@ -44,7 +44,7 @@ parts say so.
 - **DNS fallback.** If a connection to `api.themoviedb.org`, `image.tmdb.org`, `api.trakt.tv`, or the Share logs
   service at `api.telegra.ph` fails, Origin may look up that host name over DNS-over-HTTPS, first at Cloudflare
   (`cloudflare-dns.com`), then at Google (`dns.google`). They see the host name and Origin's User-Agent.
-- **Android, Windows and Mac:** Settings > Autoplay > Play automatically is on by default. The first time Origin
+- **Android, Windows and Mac:** Settings > Choosing a source > Play automatically is on by default. The first time Origin
   checks that setting, it can measure your connection in the background, even before you play anything (see "Play
   automatically" below).
 - **Casting, on LG TVs and Android:** Origin answers phones on your local network that look for a screen to cast to.
@@ -96,11 +96,11 @@ parts say so.
 - **P2P streams.** Like any BitTorrent app, Origin finds peers through trackers (the addon's own and a list of public
   ones), the DHT and other devices on your local network. Peers and trackers see your IP address and what is being
   downloaded, and Origin uploads pieces to other peers while it plays (little on a phone's mobile data). If you set
-  Settings > Keys > Streaming server,
+  Settings > Keys and services > Streaming server,
   Origin asks that Stremio server on your local network for the video instead, over plain HTTP. The request holds the
   torrent's hash, the file's number and any trackers the addon gave.
 - **Usenet (NZB) streams.** When you play an NZB source from an addon, Origin downloads the NZB file from the address
-  the addon gave and then the release's posts from your Usenet provider (Settings > Keys), or from the servers the addon
+  the addon gave and then the release's posts from your Usenet provider (Settings > Keys and services), or from the servers the addon
   named, signing in with that account. The provider sees your IP address and which posts are read. Nothing is uploaded.
 - **Watch Together** is off by default and needs a Nuvio account. Switching it on sends nothing by itself. When you
   start or join a party, Origin uses your session to talk to Nuvio's account and real-time services until you leave.
@@ -112,20 +112,20 @@ parts say so.
   your addons or your profile picture.
 - **Trakt**: only if you add your own Trakt client id. Origin then asks `api.trakt.tv` for ratings and reviews, and
   checks the id once when you save it from your phone. This key does not sign in to a Trakt account.
-- **Watch history** (Settings > Account > Connect Simkl or Connect Trakt) is off until you connect an account by
+- **Watch history** (Settings > Sync > Connect Simkl or Connect Trakt) is off until you connect an account by
   entering a code on that service's site. Each time a film or an episode is watched to the end, Origin then sends its
   IMDb id, and an episode's season and episode number, to `api.simkl.com` or `api.trakt.tv` for that account. The
   service sees your IP address and Origin's version. Nothing is sent in Kids mode, and nothing you watched before is
   sent. The sign-in token stays on your device, unencrypted, until you disconnect
   (see [Watch history](watch-history.md)).
-- **WeTrakr** (Settings > Keys) is off until you approve a code on its site, and only in a build that has a WeTrakr
+- **WeTrakr** (Settings > Sync) is off until you approve a code on its site, and only in a build that has a WeTrakr
   client id. WeTrakr then gets what you play (the title's ids and name, the episode, how far you are, and Origin's
   version), the films and episodes you watched, marked or un-marked and when, where you stopped, the saved titles you
   have not begun, and those you remove. That includes what you do in Stremio's or Nuvio's own app with the account in
   use here, titles watched before you connected, and every account and profile used on this device. **It is
   not paused in Kids mode.** The sign-in is kept on your device, unencrypted, until you disconnect, and so is a copy of
   your WeTrakr history (see [WeTrakr](wetrakr.md)).
-- **TorBox** (Settings > Keys) is off until you approve a code on its site and choose when watched films are deleted.
+- **TorBox** (Settings > Debrid and buffering) is off until you approve a code on its site and choose when watched films are deleted.
   Origin reads the list of your downloads and deletes those you watched or removed from Continue Watching. It sends TorBox no titles and nothing about
   what you watch beyond that. The sign-in, and a list of what you played that is still to be deleted, are kept on your
   device, unencrypted, until you disconnect.
@@ -137,7 +137,7 @@ parts say so.
   address of another one: it could hold a key of yours or name your playlist's provider. Nothing is sent while a
   trailer plays or in Kids mode, and the status goes when the film ends or you turn the switch off. Origin sends
   nothing when Discord is not running.
-- **The home screen's row on Android TV** is off by default. When you turn on Settings > Appearance > "Continue Watching
+- **The home screen's row on Android TV** is off by default. When you turn on Settings > TV's home screen > "Continue Watching
   on the TV's home screen", Origin gives the TV the first titles of your Continue Watching, with their picture, how far
   you are and when you last watched, for the launcher's own row. The launcher, another app, reads them and loads the
   pictures. A picture that is not on a public picture server is not given, as its address can carry a key of yours.
@@ -153,11 +153,11 @@ parts say so.
   is encrypted, so anyone with the drive can read them.
 - **The app's icon on a phone or tablet**: holding it lists Search, My List and Continue Watching. The list is given to
   the system (on Android the launcher, another app), which keeps it and shows it without Origin. It names no title unless
-  you turn on Settings > Appearance > "Name the title on the app's icon" (off by default): then it gets the name and the
+  you turn on Settings > Home > "Name the title on the app's icon" (off by default): then it gets the name and the
   id of the first title in your Continue Watching. Even then none is named when the account has several profiles
   or a PIN, in Kids mode, or signed out. Turning it off or signing out replaces it, also on an entry you put on the home
   screen.
-- **Live TV playlists**: only if you add your own M3U link or Xtream Codes login in Settings > Keys. Origin then asks
+- **Live TV playlists**: only if you add your own M3U link or Xtream Codes login in Settings > Keys and services. Origin then asks
   the server in that link, and only that server, for the playlist: when you add it, again about every 12 hours while
   Live TV is on and nothing is playing, and when you choose "Refresh playlists now". For an Xtream login Origin builds
   the playlist link from the server, username and password you typed (`/get.php?username=...&password=...`); when the
@@ -175,7 +175,7 @@ parts say so.
   If you add an XMLTV address, Origin downloads that guide directly from its server, which sees your IP address
   and User-Agent. It retries failed requests after about 30 minutes and refreshes about every six hours while
   unlocked, or when you refresh playlists. Matching programme IDs to channels happens on this device.
-- **"Play automatically"** (Settings > Autoplay): switching it on measures your connection for about seven seconds,
+- **"Play automatically"** (Settings > Choosing a source): switching it on measures your connection for about seven seconds,
   with up to three downloads at a time from Cloudflare (`speed.cloudflare.com`); one that finishes early can be
   followed by another. Switching it off and on again measures again.
 - **Share logs**: only when you choose it. Origin removes sign-in details from the logs (and any crash report kept on

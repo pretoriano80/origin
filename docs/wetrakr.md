@@ -9,7 +9,7 @@ Origin can keep a [WeTrakr](https://wetrakr.com) account in step with your libra
    WETRAKR_CLIENT_ID=...
    ```
 
-2. On the TV, open **Settings > Keys > WeTrakr**, scan the code (or open `wetrakr.com/activate` and type it) and approve.
+2. On the TV, open **Settings > Sync > WeTrakr**, scan the code (or open `wetrakr.com/activate` and type it) and approve.
 
 In a build without the ID, that row says the ID is missing, and nothing is sent to WeTrakr.
 
@@ -25,7 +25,7 @@ Origin holds one WeTrakr account at a time, for the whole device. Every account 
 | **Planning** | Saved titles you have not begun, saved in Stremio's or Nuvio's own app too | Added to My List |
 | **Dropped** | From a title's menu | The title leaves My List |
 
-What changes here goes out shortly after. Origin asks WeTrakr for news every 15 minutes, and for the lists every 30. **Settings > Keys > Sync WeTrakr now** does it at once, and lays the whole watched history over the library again (else once a week). What could not be sent is kept on the device and sent later. What WeTrakr refuses for good, mostly episodes it does not have, stays marked here only, and a message says so.
+What changes here goes out shortly after. Origin asks WeTrakr for news every 15 minutes, and for the lists every 30. **Settings > Sync > WeTrakr > Sync now** does it at once, and lays the whole watched history over the library again (else once a week). What could not be sent is kept on the device and sent later. What WeTrakr refuses for good, mostly episodes it does not have, stays marked here only, and a message says so.
 
 ### Watched in another app
 What you watch on your phone or computer, in Stremio's or Nuvio's own app, comes to Origin with the account in use. Origin then reads WeTrakr's history again and, about a minute later, sends what WeTrakr still does not have, with the day it was watched. Your other account gets it from WeTrakr the next time you use it in Origin. That includes a series Origin had not seen before.
@@ -63,9 +63,9 @@ A drop acts once. To bring a title back, save it again: it goes to Planning, or,
 ### Titles that are not in My List
 A title you watched at WeTrakr and never saved shows its watched marks everywhere in Origin, but is not added to My List. One you are in the middle of is in Continue Watching.
 
-To have them in My List as well, choose **Settings > Keys > Import from WeTrakr**. Origin first says how many titles that is. It leaves out what you already have, what you removed, and what you dropped. The import goes on in the background, also after a restart. **Remove imported titles** takes them out again and keeps the watched marks.
+To have them in My List as well, choose **Settings > Sync > WeTrakr > Import now**. Origin first says how many titles that is. It leaves out what you already have, what you removed, and what you dropped. The import goes on in the background, also after a restart. **Remove imported titles** takes them out again and keeps the watched marks.
 
-**Settings > Keys > Import automatically** (off by default) does the same after each sync, for the account in use, so that two accounts keep the same titles. Whatever you start is then saved, even if you stop after a few minutes. Taking the imported titles out again turns it off.
+**Settings > Sync > WeTrakr > Import automatically** (off by default) does the same after each sync, for the account in use, so that two accounts keep the same titles. Whatever you start is then saved, even if you stop after a few minutes. Taking the imported titles out again turns it off.
 
 The import stops before a Nuvio list is too long to be read whole, at 6,000 titles.
 
@@ -77,7 +77,7 @@ Hold OK on a film or a series:
 - **Remove from WeTrakr**, for one in Planning or Dropped
 
 ## Disconnect
-**Settings > Keys > Disconnect WeTrakr** removes the sign-in from the device and asks WeTrakr to end it. Your library stays as it is.
+**Settings > Sync > WeTrakr > Disconnect WeTrakr** removes the sign-in from the device and asks WeTrakr to end it. Your library stays as it is.
 
 ## Numbers that differ
 - **WeTrakr shows fewer than In progress:** its Next to Watch lists have only series with an episode that is out. In progress also has films, and series you are part of the way through.
@@ -85,7 +85,7 @@ Hold OK on a film or a series:
 - **A series has more episodes on one side:** the two number some series differently, for example a finale in one part or in two. WeTrakr can't take an episode it does not have, so that one stays marked here only.
 - **My List shows "…":** Origin is still looking up some series. It changes to the number once it has them all.
 
-If a title stays wrong, turn on **Settings > About > Debug logs**, choose Sync WeTrakr now, and look at the log.
+If a title stays wrong, turn on **Settings > Storage and about > Debug logs**, choose Sync now, and look at the log.
 
 ### In the log
 

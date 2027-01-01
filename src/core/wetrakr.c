@@ -797,7 +797,22 @@ static int header_uint(const char *headersText, const char *name, int *out) {
   }
   return 0;
 }
+static struct {
+  int failed; /* 1: the lists, 2: the watched history */
+  time_t last;
+  unsigned account, token;
+} syncSaid; /* (wetrakr_status) */
+static void sync_say(int what, int ok, time_t done) {
+  if (syncSaid.account != sb_account_generation() || syncSaid.token != tokenGeneration) {
+    memset(&syncSaid, 0, sizeof syncSaid);
+    syncSaid.account = sb_account_generation();
+    syncSaid.token = tokenGeneration;
+  }
+  syncSaid.failed = ok ? syncSaid.failed & ~what : syncSaid.failed | what;
+  if (done) syncSaid.last = done;
+}
 static void planning_sync_finish(int ok) {
+  sync_say(1, ok, 0);
   int progress_only = planningSync.progressOnly;
   if (ok && progress_only)
     fprintf(stderr, "[wetrakr-progress] Playing refresh finished: movies=%zu episodes=%zu applied=%zu skipped=%zu\n",
@@ -2225,6 +2240,7 @@ static void history_apply_finish(time_t now, int acknowledged) {
         acknowledged ? historyApply.queueCount : (size_t)0,
         historyApply.waitLibrary ? " (the library could not be read or matched: tried again)" : "");
   int again = historyApply.waitLibrary;
+  sync_say(2, !again, again ? 0 : now);
   if (!again) lib_wetrakr_tell_ready(historyStartedAt);
   if (acknowledged && historyApply.full)
     history_full_next(historyApply.scope, now + (historyApply.noMeta ? WETRAKR_FULL_SOON_S : WETRAKR_FULL_S));
@@ -2236,6 +2252,7 @@ static void history_apply_finish(time_t now, int acknowledged) {
 static void history_apply_fail(time_t now, const char *reason) {
   SB_DEBUG_LOG("[wetrakr-history] Library apply deferred: %s\n", reason ? reason : "unknown error");
   historyApply.retryAt = now + 60;
+  sync_say(2, 0, 0);
 }
 
 static int history_apply_batch_now(time_t now) {
@@ -2630,12 +2647,14 @@ static void wetrakr_history_worker_tick(time_t now) {
        * and pending queue; retry on a long backoff until snapshot-diff recovery
        * is available, rather than deleting state or spinning. */
       SB_DEBUG_LOG("[wetrakr-history] Journal expired; preserving state and pending work; retry deferred: %s\n", message);
+      sync_say(2, 0, 0);
       historySyncNextAt = now + 86400;
     } else if (result == WETRAKR_HISTORY_WORKER_CANCELLED) {
       SB_DEBUG_LOG("[wetrakr-history] worker cancelled: %s\n", message);
       if (!historySyncRequestedAt) historySyncNextAt = now + 5;
     } else {
       SB_DEBUG_LOG("[wetrakr-history] bootstrap failed: %s; retry scheduled\n", message);
+      sync_say(2, 0, 0);
       historySyncNextAt = now + 300;
     }
   }
@@ -3395,6 +3414,24 @@ static void lists_tick(time_t now, int busy) {
   listsDue = 0;
 }
 void wetrakr_import_auto_changed(void) { listsDue = 1; }
+void wetrakr_status(WetrakrStatus *st) {
+  memset(st, 0, sizeof *st);
+  if (!wetrakr_connected()) return;
+  time_t now = time(NULL);
+  st->syncing = planningSync.active || historyWorkerRunning || (historyApply.active && !historyApply.retryAt) ||
+                (planningSyncRequestedAt && planningSyncRequestedAt <= now + 3) ||
+                (historySyncRequestedAt && historySyncRequestedAt <= now + 3);
+  if (syncSaid.account == sb_account_generation() && syncSaid.token == tokenGeneration) {
+    st->failed = syncSaid.failed != 0;
+    st->last = syncSaid.last;
+  }
+  char origin[256];
+  if (current_origin_scope(origin, sizeof origin) && !strcmp(activeOutboxOrigin, origin)) {
+    const WetrakrOutbox *box = outbox_load();
+    st->waiting = box ? (int)wetrakr_outbox_count(box) : 0;
+  }
+}
+
 void wetrakr_tick(void) {
   STALL_STEP("WeTrakr: what is playing", scrobble_tick());
   STALL_STEP("WeTrakr: waiting changes", wetrakr_outbox_tick(time(NULL)));

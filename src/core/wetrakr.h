@@ -72,6 +72,13 @@ const cJSON *wetrakr_tracking_list(void); /* [{type,ids,status}] of Planning and
 int wetrakr_origin_scope(char *out, size_t cap); /* the account and profile here, as text; 0: signed out */
 void lib_history_push_flush(void); /* what the history changed goes to the account now, not in half a minute */
 void wetrakr_tick(void); /* main thread, after net_pump(): refreshes expiring credentials */
+/* how the sync stands, for Settings: under way, the last one failed (it is tried again), changes made here and not sent
+   yet, and when the last one ended for the account in use (0: none since Origin started) */
+typedef struct {
+  int syncing, failed, waiting;
+  time_t last;
+} WetrakrStatus;
+void wetrakr_status(WetrakrStatus *st);
 int wetrakr_configured(void);
 int wetrakr_connected(void);
 void wetrakr_connect(void); /* starts the OAuth device-code flow and opens a QR card */

@@ -16,7 +16,7 @@ Each release has `io.github.betterstremio.origin_<version>_tizen-beta.tpk` and i
 
 ## Updates
 
-The app tells you when a newer version is out (Settings > About), but you install it yourself. Download the new TPK and install it over Origin in Apps2Samsung with the same signing profile, so the author certificate stays the same. Leave **Uninstall installed version first** off. If Apps2Samsung reports an author certificate mismatch, go back to the profile you used the first time. Removing the app deletes its settings and sign-in.
+The app tells you when a newer version is out (Settings > Storage and about), but you install it yourself. Download the new TPK and install it over Origin in Apps2Samsung with the same signing profile, so the author certificate stays the same. Leave **Uninstall installed version first** off. If Apps2Samsung reports an author certificate mismatch, go back to the profile you used the first time. Removing the app deletes its settings and sign-in.
 
 ## Build
 
