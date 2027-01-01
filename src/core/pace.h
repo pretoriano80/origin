@@ -7,6 +7,8 @@
 void pace_init(void);
 void pace_wait(double workMs); /* after the swap: sleeps until the next frame is due */
 void pace_set_hz(int hz); /* the rate the screen takes frames at, as measured (48 on a webOS 4 TV) */
+void pace_reading(int on); /* the screen's rate is being read: no frame waits longer than 60 a second asks, or a screen
+                              gone back from 50 to 60 would never show it */
 double pace_period(void); /* the current step, ms */
 void pace_report(char *out, int cap); /* the numbers since the last report, then starts again */
 /* per-screen numbers for a stress run: frames are counted against the tag set before them */

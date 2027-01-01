@@ -283,6 +283,7 @@ static void on_crash(int sig, siginfo_t *si, void *uc) {
 #include "core/bgtrailer.h"
 #include "core/pace.h"
 #include "core/framestep.h"
+#include "core/hzwatch.h"
 #include "core/stress.h"
 #include "core/nuvio.h"
 #include "screens/profiles.h"
@@ -681,11 +682,12 @@ static void to_layout(SDL_Window *win, int mx, int my, float *x, float *y) {
    does (#216): the Home that only stands there costs about half the drawing. So does a paused film once its controls
    are gone (player_resting), with the film's own picture on a plane or in the last frame. Any event wakes the wait at
    once, and a key brings the full rate back on that same frame; so does the film when it goes on by itself (a room, a
-   phone). Not while the panel's rate is being measured (it times consecutive frames). */
+   phone). Not while the panel's rate is being read (it times consecutive frames). */
 #define TV_IDLE_S 30
 #define TV_IDLE_MS 33
-static int tvHzMeasuring;
 #endif
+static int hzReading __attribute__((unused)); /* the screen's rate is being read: every frame is drawn */
+static int hzBack __attribute__((unused)); /* in front again: it is read once more */
 #if SB_WINDOWED
 /* a desktop: the swap waits for the monitor, at most 120 frames a second (a 240 Hz one draws every second refresh), and
    the pacer is told that rate, so motion steps evenly; again when the window moves to another monitor */
@@ -1641,6 +1643,7 @@ int main(int argc, char **argv) {
     sync_away_tick();
 #endif
     if (app_away() && !app_away_ticks()) {
+      hzBack = 1;
 #if SB_WATCH_NEXT
       watchnext_tick(1); /* (the film's last place: SDL stops this thread soon) */
 #endif
@@ -1924,7 +1927,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "[pace] %s\n",
                 alone ? "a film with nothing over it: a frame every 33 ms" : "every frame again");
       }
-      if (alone && since < FILM_MS && !winWake) {
+      if (alone && since < FILM_MS && !winWake && !hzReading) {
         last = before; /* (nothing has moved: the next drawn frame gets this time too) */
         SDL_WaitEventTimeout(NULL, (int)(FILM_MS - since));
         continue;
@@ -1945,7 +1948,7 @@ int main(int argc, char **argv) {
       BgtState bs = bgt_state();
       int still = player_open() ? player_resting() : video_state() == VID_IDLE && !board_slides_on();
       int deep = app_splash_done && app_idle() > TV_IDLE_S && still && !q && !w2 && (bs == BGT_OFF || bs == BGT_GONE) &&
-                 !saver_on() && !tvHzMeasuring;
+                 !saver_on() && !hzReading;
       if (deep != tvDeep) {
         tvDeep = deep;
         SB_DEBUG_LOG("[pace] %s\n", deep ? "idle for 30 s: a frame every 33 ms" : "idle over: every frame again");
@@ -2106,96 +2109,49 @@ int main(int argc, char **argv) {
     webos_surface_watch(win, dw, dh);
 #endif
     Uint32 tSwap = SDL_GetTicks();
-    { /* the rate the screen really takes frames at: a webOS 4 TV takes 48 a second, not its panel's 60 (paced at 60, a
-         fifth of the frames were never shown and all motion ran at four fifths of its speed). Measured once, at the
-         first quiet moment (nothing pressed for 3 s, after the start): 60 frames with the driver waiting for the
-         screen, their median; then the loop paces itself again, at that rate */
 #if SB_TV_PACER
-      static int hzState = -1, hzTries, baseHz = 60, curHz = 60, follow;
-      static Uint64 hzLast;
-      static float hzIv[60];
-      static int hzN;
-      static Uint32 hzNext;
-      if (hzState < 0) {
-        hzState = !vsyncOn && !getenv("SB_HZ") && !getenv("SB_PACE") ? 0 : 3;
+    { /* the rate the screen really takes frames at (core/hzwatch.h): a webOS 4 TV takes 48 a second, not its panel's 60
+         (paced at 60, a fifth of the frames were never shown and all motion ran at four fifths of its speed). Read at a
+         quiet moment: 60 frames with the driver waiting for the screen; then the loop paces itself again, at that rate
+       */
+      static HzWatch hzw;
+      static int hzOn;
+      if (!hzOn) {
+        int off = vsyncOn || getenv("SB_HZ") || getenv("SB_PACE"), again = 0;
 #if SB_WINDOWED
-        hzState = 3; /* (a desktop has its monitor's rate from the display mode: desktop_rate) */
+        off = 1; /* (a desktop has its monitor's rate from the display mode: desktop_rate) */
 #endif
-        follow = hzState == 0;
+#if SB_WEBOS
+        again = 1;
+#endif
+        hzOn = 1;
+        hzw_init(&hzw, off, again);
       }
-      if (hzState == 0 && frame > 300 && SDL_GetTicks() >= hzNext && app_idle() > 3 && !player_open() &&
-          video_state() == VID_IDLE) {
-        int q, w;
+      if (hzBack) {
+        hzBack = 0;
+        hzw_back(&hzw);
+      }
+      int q = 0, w = 0, none = video_state() == VID_IDLE;
+      if (none && app_idle() > 3)
         img_queue_stats(&q, &w);
-        if (q || w)
-          goto hzDone; /* (pictures still coming: not quiet) */
-        hzState = 1;
-        hzLast = 0;
-        hzN = 0;
-        GL_INTERVAL(1);
-      } else if (hzState == 1) {
-        Uint64 c = SDL_GetPerformanceCounter();
-        if (hzLast)
-          hzIv[hzN++] = (float)((double)(c - hzLast) * 1000.0 / (double)SDL_GetPerformanceFrequency());
-        hzLast = c;
-        if (app_idle() < 0.5f || video_state() != VID_IDLE) {
-          hzState = 0;
-          GL_INTERVAL(0);
-        } /* a key or a video (a clip makes the TV run at 50): measured again at the next quiet moment */
-        else if (hzN == 60) {
-          hzState = 2;
-          GL_INTERVAL(0);
-          for (int i = 1; i < hzN; i++) {
-            float x = hzIv[i];
-            int j = i - 1;
-            while (j >= 0 && hzIv[j] > x) {
-              hzIv[j + 1] = hzIv[j];
-              j--;
-            }
-            hzIv[j + 1] = x;
-          }
-          float med = hzIv[hzN / 4],
-                best = 1e9f; /* (the quicker quarter: a frame that waits on the app is not the screen) */
-          static const int R[] = { 48, 50, 60 };
-          int hz = 0;
-          for (int i = 0; i < 3; i++) {
-            float d = fabsf(1000.0f / R[i] - med);
-            if (d < best && d < 0.6f) {
-              best = d;
-              hz = R[i];
-            }
-          }
-          SB_DEBUG_LOG("[pace] frames reach the screen every %.1f ms (%.1f to %.1f)\n", med, hzIv[hzN / 10],
-                  hzIv[hzN - 1 - hzN / 10]);
-          if (hz) {
-            pace_set_hz(hz);
-            baseHz = curHz = hz;
-          } else if (++hzTries < 30) {
-            hzState = 0;
-            hzNext = SDL_GetTicks() + 20000;
-          }
-        }
-      } /* (no rate matched: something was still busy; again in 10 s) */
-    hzDone:;
-#if SB_TV_IDLE
-      tvHzMeasuring = hzState == 1;
-#endif
-      /* a 25 or 50 fps clip makes a 60 Hz TV run its screen at 50: the app follows it while the clip is loaded (the
-         other rates leave the screen at 60); one comparison a frame, pace only hears of a change */
-      if (follow) {
-        float vf = video_frame_rate();
-        int want = baseHz == 60 && ((vf > 24.9f && vf < 25.1f) || (vf > 49.9f && vf < 50.1f)) ? 50 : baseHz;
-        if (want != curHz) {
-          curHz = want;
-          pace_set_hz(want);
-          if (want != baseHz)
-            SB_DEBUG_LOG("[pace] a %.0f fps clip is playing: the app at %d\n", vf, want);
-          else
-            SB_DEBUG_LOG("[pace] back at %d\n", want);
-        }
+      HzIn in = { (double)SDL_GetPerformanceCounter() * 1000.0 / (double)SDL_GetPerformanceFrequency(),
+                  app_idle(),
+                  frame > 300 && !player_open() && none && !q && !w, /* (pictures still coming: not quiet) */
+                  player_live() && video_state() == VID_PLAYING && !video_settling(),
+                  !none,
+                  video_frame_rate() };
+      unsigned hr = hzw_frame(&hzw, &in);
+      if (hr & (HZW_START | HZW_STOP)) {
+        hzReading = !!(hr & HZW_START);
+        GL_INTERVAL(hzReading);
+        pace_reading(hzReading);
       }
-#endif
+      if (hr & HZW_READ)
+        SB_DEBUG_LOG("[pace] frames reach the screen every %.1f ms%s\n", hzw.med, hzw.film ? " under this film" : "");
+      if (hr & HZW_RATE)
+        pace_set_hz(hzw.cur);
     }
+#endif
     {
       static int first = 1, ms = 30;
       if (first) {

@@ -115,6 +115,10 @@ void pace_init(void) {
 double pace_period(void) {
   return steps[step];
 }
+static int reading;
+void pace_reading(int on) {
+  reading = on;
+}
 void pace_set_hz(int hz) {
   if (hz < 24 || hz > 240 || getenv("SB_HZ") || getenv("SB_PACE"))
     return;
@@ -177,6 +181,8 @@ void pace_wait(double workMs) {
     }
     period = steps[step];
   }
+  if (reading)
+    period = 1000.0 / 60;
   double start = lastStart ? (double)lastStart * 1000.0 / (double)freq : 0, due = start + period, t = now_ms();
   if (lastStart && t < due)
     sleep_until(due);

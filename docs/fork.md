@@ -138,6 +138,7 @@ Origin works without root in everything else.
 | `[ahead]` | Once a minute: how much of a Debrid film is ready, how fast it comes in, what came from memory, the drive or the network, and each time the player had to wait |
 | `[homecards]`, `[link]` | How many cards the TV's home screen was given, from which rows, by which way and what the TV refused; whether a card picked while Origin runs can be heard; that a card or a link opened a title, or played it |
 | `[resume]`, `[player]` | How old a saved link is, and when a place or a watched mark is saved; why a fresh link was asked for, and a file asked for again after a clip played in its place |
+| `[pace]` | How often the TV's screen takes a frame, and the rate the app draws at: read again after a film, under one, and when the app comes back |
 
 These lines never contain your email address, a key or a PIN.
 
@@ -149,7 +150,7 @@ These lines never contain your email address, a key or a PIN.
 | 4.1.1 | 3.3.17 | Import from WeTrakr, titles dropped there leave My List, steady numbers in My List |
 | 4.1.2 | 3.3.18 | Reading ahead in memory and on the drive, Delete from TorBox, Next episodes row, cards on the TV's home screen, settings on USB, EXT4 drives as a switch, Dolby Vision profile 7 left to TVs that play it, both of Nuvio's sign-ins, signing in to Stremio again without losing the library |
 | 4.1.3 | 3.3.18 | WeTrakr as a bridge between your accounts: what you watch, save, un-mark or remove in Stremio's or Nuvio's own app reaches the other one. Episodes of new series too, and nothing taken away on an incomplete list |
-| 4.2.0 | 3.3.19 | All of upstream's 3.3.19. Where both had a cure for the same thing, one stayed or the two were joined: expired links, "still being prepared" clips, stalled trailers, picture memory, next episodes and Nuvio's sync |
+| 4.2.0 | 3.3.19 | All of upstream's 3.3.19. Where both had a cure for the same thing, one stayed or the two were joined: expired links, "still being prepared" clips, stalled trailers, picture memory, next episodes and Nuvio's sync. The app follows the TV's screen when it changes between 48, 50 and 60 frames a second |
 
 ## For developers
 - `origin-build`, the folder with the toolchains and your keys, is beside the checkout. An existing `~/origin-build` is used while there is none beside it.
