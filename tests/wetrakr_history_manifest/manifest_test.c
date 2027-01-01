@@ -161,6 +161,16 @@ int main(void) {
   cJSON_Delete(membership_model);
 
   cJSON_Delete(model);
+  /* a series is as recent as its newest episode, wherever that one stands; one that is not watched does not count */
+  cJSON *rows = cJSON_Parse("[{\"watched\":true,\"lastWatched\":\"2026-07-13T10:00:00.000Z\"},"
+      "{\"watched\":true,\"lastWatched\":\"2026-12-31T08:30:00Z\"},{\"watched\":true,\"lastWatched\":\"\"},"
+      "{\"watched\":false,\"lastWatched\":\"2027-01-01T00:00:00.000Z\"},"
+      "{\"watched\":true,\"lastWatched\":\"2026-08-01T00:00:00.000Z\"}]");
+  assert(!strcmp(wetrakr_history_manifest_latest(rows), "2026-12-31T08:30:00Z"));
+  cJSON_Delete(rows);
+  rows = cJSON_CreateArray();
+  assert(!*wetrakr_history_manifest_latest(rows));
+  cJSON_Delete(rows);
   puts("WeTrakr history manifest tests passed");
   return 0;
 }

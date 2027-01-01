@@ -4005,21 +4005,19 @@ int lib_cw_items_k(ItemList *out, int kind) {
     if (!js_str(it, "name", "")[0])
       continue;
     double watched = sb_iso_ms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched"));
-    if (up && !(watched > 0 && watched > upFrom))
-      continue;
-    /* Stremio keeps one date for a series, and marking an old episode makes it today: WeTrakr's dates of its episodes
-       count, as they do on a Nuvio account. Not over an episode played in the last day, which WeTrakr may not have yet
-     */
-    if (up && !acct_is_nuvio() && !(d > 0 && watched > ((double)time(NULL) - 86400) * 1000)) {
-      double there = sb_wt_watched_ms(s);
-      if (there > 0 && there < watched) {
-        if (there <= upFrom) {
-          older++;
-          continue;
-        }
+    /* WeTrakr's dates of its episodes come first, so that both accounts have the same row: Stremio keeps one date for a
+       series, and marking an old episode makes it today. Where WeTrakr does not have every episode the later date
+       counts, and an episode played in the last day WeTrakr may not have yet */
+    if (up && !(d > 0 && watched > ((double)time(NULL) - 86400) * 1000)) {
+      int all;
+      double there = sb_wt_watched_ms(s, &all);
+      if (there > 0 && (all || there > watched)) {
+        older += watched > upFrom && there <= upFrom;
         watched = there;
       }
     }
+    if (up && !(watched > 0 && watched > upFrom))
+      continue;
     /* Marked watched and never played here, as Nuvio's own app and WeTrakr's history leave it: one that is saved goes
        on from its last mark */
     if (up && !js_str(s, "video_id", "")[0] && (js_bool(it, "removed", 0) || !lib_seen(it)))

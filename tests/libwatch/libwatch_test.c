@@ -433,17 +433,28 @@ static void next_by_wetrakr(void) {
   cw_series("ttw2", 9 * 86400, now - 86400);
   cw_series("ttw3", 8 * 86400, now - 86400);
   cw_series("ttw4", 3600, now - 86400);
+  cw_series("ttw5", 180 * 86400, now - 86400);
   lib_invalidate();
   cwNext = "90";
   assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttw4 ttw3 ttw2 ttw1 "));
   wt_date("ttw2", 170, 0); /* watched in summer, marked last week: out */
   wt_date("ttw3", 40, 0); /* in its own place by WeTrakr's date */
   wt_date("ttw4", 170, 3000000); /* played an hour ago: WeTrakr may not have it yet */
+  wt_date("ttw5", 5, 0); /* an episode marked since, which only WeTrakr told of: in */
   lib_invalidate();
-  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttw4 ttw1 ttw3 "));
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttw4 ttw5 ttw1 ttw3 "));
   cwNext = "365";
-  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttw4 ttw1 ttw3 ttw2 "));
-  cwNext = NULL;
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttw4 ttw5 ttw1 ttw3 ttw2 "));
+  /* a Nuvio account has the same row */
+  cJSON *l;
+  cJSON_ArrayForEach(l, lib)
+    cJSON_AddItemToArray(cJSON_AddArrayToObject(cJSON_GetObjectItem(l, "state"), "nvEps"), cJSON_CreateString("1:1"));
+  acctKind = "nuvio";
+  lib_invalidate();
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttw4 ttw5 ttw1 ttw3 ttw2 "));
+  cwNext = "90";
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttw4 ttw5 ttw1 ttw3 "));
+  cwNext = acctKind = NULL;
   cJSON_Delete(lib);
   cJSON_Delete(dismissed);
   lib = dismissed = NULL;

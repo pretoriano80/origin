@@ -1072,7 +1072,8 @@ int main(void) {
   cwStale = 0;
   assert(apply(u0) == 1 && apply(u1) == 1 && !cwStale);
   assert(cJSON_GetObjectItem(own("tt0000090", "episode:1:1"), "at")->valuedouble == 1741064767000.0);
-  assert(sb_wt_watched_ms(cJSON_GetObjectItem(at("tt0000090"), "state")) == 1741064767000.0);
+  int all = 0;
+  assert(sb_wt_watched_ms(cJSON_GetObjectItem(at("tt0000090"), "state"), &all) == 1741064767000.0 && all);
   lib_history_push_flush();
   lib_history_push_flush();
   assert(cwStale == 1);

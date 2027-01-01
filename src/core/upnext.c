@@ -313,26 +313,39 @@ int sb_watched_bits_count(const char *str) {
       n++;
   return n;
 }
-double sb_wt_watched_ms(const cJSON *state) {
-  const cJSON *e;
+double sb_wt_watched_ms(const cJSON *state, int *all) {
+  const cJSON *e, *f, *nv = js_arr(state, "nvEps");
   double top = 0;
   int n = 0;
-  if (cJSON_GetArraySize(js_arr(state, "watchedEpisodes")) > 0)
-    return 0; /* (noted by their ids: not counted below) */
   cJSON_ArrayForEach(e, js_obj(state, "wetrakrOwnership")) {
-    if (!e->string || strncmp(e->string, "episode:", 8) ||
-        (cJSON_GetArraySize(js_arr(e, "play_ids")) <= 0 && js_num(e, "unmapped", 0) <= 0))
+    double at = 0, aired = 0;
+    int plays = 0;
+    if (!e->string || strncmp(e->string, "episode:", 8))
       continue;
-    double at = js_num(e, "at", 0);
+    cJSON_ArrayForEach(f, e) { /* (once over its few fields: an account has thousands of episodes) */
+      if (!f->string)
+        continue;
+      if (!strcmp(f->string, "at"))
+        at = f->valuedouble;
+      else if (!strcmp(f->string, "aired"))
+        aired = f->valuedouble;
+      else if (!strcmp(f->string, "play_ids"))
+        plays |= f->child != NULL;
+      else if (!strcmp(f->string, "unmapped"))
+        plays |= f->valuedouble > 0;
+    }
     if (at <= 0)
-      at = js_num(e, "aired", 0);
-    if (at <= 0)
+      at = aired;
+    if (!plays || at <= 0)
       continue;
     n++;
     if (at > top)
       top = at;
   }
-  return n > 0 && n >= sb_watched_bits_count(js_str(state, "watched", "")) ? top : 0;
+  /* (watchedEpisodes: noted by their ids, not counted) */
+  *all = n > 0 && cJSON_GetArraySize(js_arr(state, "watchedEpisodes")) <= 0 &&
+         n >= (nv ? cJSON_GetArraySize(nv) : sb_watched_bits_count(js_str(state, "watched", "")));
+  return top;
 }
 int sb_watched_bits_any(const char *str) {
   return sb_watched_bits_count(str) > 0;

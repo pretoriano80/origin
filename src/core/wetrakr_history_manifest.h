@@ -23,5 +23,7 @@ cJSON *wetrakr_history_manifest_batch(const cJSON *model_json,
                                       size_t limit,
                                       WetrakrHistoryManifestCursor *next_cursor,
                                       int *done);
+/* The newest date among the watched rows of a batch; "" for none. Points into the batch */
+const char *wetrakr_history_manifest_latest(const cJSON *batch);
 
 #endif

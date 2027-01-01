@@ -610,13 +610,14 @@ static void test_wetrakr_dates(void) {
                   "\"aired\":9000},\"episode:1:2\":{\"play_ids\":[],\"unmapped\":1,\"aired\":3000},"
                   "\"episode:1:3\":{\"play_ids\":[],\"at\":8000}}}");
   char *w = sb_watched_bits(v, f), *w3 = sb_watched_bits(v, f3);
-  CHECK(sb_wt_watched_ms(s) == 3000, "WeTrakr's newest: %.0f", sb_wt_watched_ms(s));
+  int all = 0;
+  CHECK(sb_wt_watched_ms(s, &all) == 3000 && all, "WeTrakr's newest");
   cJSON *b = cJSON_AddStringToObject(s, "watched", w);
-  CHECK(b && sb_wt_watched_ms(s) == 3000, "both of the watched ones are there");
+  CHECK(b && sb_wt_watched_ms(s, &all) == 3000 && all, "both of the watched ones are there");
   cJSON_ReplaceItemInObject(s, "watched", cJSON_CreateString(w3));
-  CHECK(sb_wt_watched_ms(s) == 0, "one more watched here than there");
+  CHECK(sb_wt_watched_ms(s, &all) == 3000 && !all, "one more watched here than there");
   cJSON *none = cJSON_Parse("{}");
-  CHECK(sb_wt_watched_ms(none) == 0, "nothing of WeTrakr's");
+  CHECK(sb_wt_watched_ms(none, &all) == 0 && !all, "nothing of WeTrakr's");
   cJSON_Delete(none);
   free(w);
   free(w3);

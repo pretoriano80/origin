@@ -2415,7 +2415,7 @@ static int history_apply_batch_now(time_t now) {
     }
     if (!cJSON_AddStringToObject(u, "_id", originId) ||
         !cJSON_AddStringToObject(u, "type", "series") ||
-        !cJSON_AddStringToObject(u, "lastWatched", js_str(first, "lastWatched", ""))) {
+        !cJSON_AddStringToObject(u, "lastWatched", wetrakr_history_manifest_latest(historyApply.batch))) {
       cJSON_Delete(u); cJSON_Delete(videoCopy); cJSON_Delete(episodes); cJSON_Delete(updates); return -1;
     }
     /* Carry the remote tracking status for the series. */

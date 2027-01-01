@@ -1,4 +1,5 @@
 #include "core/wetrakr_history_manifest.h"
+#include "core/wetrakr_sync_state.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -170,6 +171,22 @@ fail:
   cJSON_Delete(ids_copy);
   cJSON_Delete(row);
   return 0;
+}
+
+/* The rows are in the order of the episodes, not of their dates */
+const char *wetrakr_history_manifest_latest(const cJSON *batch) {
+  const cJSON *row;
+  const char *latest = "";
+  int64_t top = 0;
+  cJSON_ArrayForEach(row, batch) {
+    const char *at = cJSON_GetStringValue(field(row, "lastWatched"));
+    int64_t ms = 0;
+    if (at && cJSON_IsTrue(field(row, "watched")) && wetrakr_sync_iso8601_to_ms(at, &ms) && ms > top) {
+      top = ms;
+      latest = at;
+    }
+  }
+  return latest;
 }
 
 static const cJSON *section_map(const cJSON *model, const char *section) {
