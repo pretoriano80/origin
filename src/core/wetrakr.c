@@ -187,8 +187,7 @@ static struct {
  * when shows were without an episode list; in between, only what changed at WeTrakr. */
 #define WETRAKR_FULL_S (7 * 86400)
 #define WETRAKR_FULL_SOON_S 86400
-#define WETRAKR_FULL_KEY "wetrakrHistoryFull4" /* (4: once more for everyone: a title with an odd id had stopped it) \
-                                                */
+#define WETRAKR_FULL_KEY "wetrakrHistoryFull5" /* (5: once more, for the episodes' dates on a Stremio account) */
 /* Between two pages while the remote is in use: a page is a show's whole episode list. */
 #define WETRAKR_PAGE_GAP_MS 120
 #define WETRAKR_LIBRARY_WAIT_S 90
@@ -2193,6 +2192,7 @@ static void history_full_next(const char *scope, time_t at) {
   store_remove("wetrakrHistoryFull");
   store_remove("wetrakrHistoryFull2");
   store_remove("wetrakrHistoryFull3");
+  store_remove("wetrakrHistoryFull4");
 }
 
 static void history_apply_reset(void) {

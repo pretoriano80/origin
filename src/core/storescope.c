@@ -3,6 +3,7 @@
    markers and the scrub of a removed key from every copy (store.h has the calls). Split from store.c, which keeps the
    state itself and the cache */
 #include "platform/plat.h"
+#include "core/jsonfast.h"
 #include "core/store.h"
 #include "core/storescope.h"
 #include <pthread.h>
@@ -67,7 +68,7 @@ static int held_put(cJSON *o, const char *path) { /* takes o when it answers 1 *
   return at >= 0;
 }
 static int scope_write_to(cJSON *o, const char *path) { /* takes o; 1 when the file was written */
-  char *t = cJSON_PrintUnformatted(o);
+  char *t = json_print_fast(o, 0);
   int ok = t && store_write_atomic(path, t, strlen(t));
   free(t);
   if (ok) {
@@ -194,7 +195,7 @@ static int scope_replace_once(const char *scope, const char *key, const cJSON *e
     char *json = NULL;
     result = STORE_SCOPE_RETRY;
     if (copy && cJSON_ReplaceItemInObjectCaseSensitive(obj, key, copy)) {
-      json = cJSON_PrintUnformatted(obj);
+      json = json_print_fast(obj, 0);
       if (json && store_write_atomic(file, json, strlen(json)))
         result = STORE_SCOPE_SAVED;
     } else
@@ -365,7 +366,7 @@ static int scrub_file(const char *file, const char *key, const cJSON *same, int 
   int ok = 1;
   if (v && (marked || (same && cJSON_Compare(v, same, 1)))) {
     cJSON_Delete(cJSON_DetachItemFromObjectCaseSensitive(obj, key));
-    char *json = cJSON_PrintUnformatted(obj);
+    char *json = json_print_fast(obj, 0);
     ok = json && store_write_atomic(file, json, strlen(json));
     free(json);
   }

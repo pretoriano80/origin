@@ -405,6 +405,49 @@ static void upcoming(void) {
   cJSON_Delete(dismissed);
   lib = dismissed = NULL;
 }
+/* Stremio's one date for a series moves to today when an old episode is marked: WeTrakr's date of it counts there */
+static void wt_date(const char *id, double daysAgo, int duration) {
+  cJSON *s = cJSON_GetObjectItem(lib_get(id), "state"), *o = cJSON_AddObjectToObject(s, "wetrakrOwnership");
+  cJSON *e = cJSON_AddObjectToObject(o, "episode:1:1"), *p = cJSON_AddArrayToObject(e, "play_ids");
+  cJSON_AddItemToArray(p, cJSON_CreateString("1"));
+  cJSON_AddNumberToObject(e, "at", ((double)time(NULL) - daysAgo * 86400) * 1000);
+  cJSON_DeleteItemFromObject(s, "duration");
+  cJSON_AddNumberToObject(s, "duration", duration);
+  /* (its mark as the account keeps it: one noted by its id is not counted) */
+  char v[200];
+  snprintf(v, sizeof v,
+           "[{\"id\":\"%s:1:1\",\"season\":1,\"episode\":1},{\"id\":\"%s:1:2\",\"season\":1,\"episode\":2}]", id, id);
+  cJSON *videos = cJSON_Parse(v);
+  const int f[2] = { 1, 0 };
+  char *w = sb_watched_bits(videos, f);
+  cJSON_DeleteItemFromObject(s, "watchedEpisodes");
+  cJSON_AddStringToObject(s, "watched", w);
+  free(w);
+  cJSON_Delete(videos);
+}
+static void next_by_wetrakr(void) {
+  time_t now = time(NULL);
+  lib = cJSON_CreateObject();
+  dismissed = cJSON_CreateObject();
+  cw_series("ttw1", 10 * 86400, now - 86400);
+  cw_series("ttw2", 9 * 86400, now - 86400);
+  cw_series("ttw3", 8 * 86400, now - 86400);
+  cw_series("ttw4", 3600, now - 86400);
+  lib_invalidate();
+  cwNext = "90";
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttw4 ttw3 ttw2 ttw1 "));
+  wt_date("ttw2", 170, 0); /* watched in summer, marked last week: out */
+  wt_date("ttw3", 40, 0); /* in its own place by WeTrakr's date */
+  wt_date("ttw4", 170, 3000000); /* played an hour ago: WeTrakr may not have it yet */
+  lib_invalidate();
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttw4 ttw1 ttw3 "));
+  cwNext = "365";
+  assert(!strcmp(cw_row(LIB_CW_NEXT_ONLY), "ttw4 ttw1 ttw3 ttw2 "));
+  cwNext = NULL;
+  cJSON_Delete(lib);
+  cJSON_Delete(dismissed);
+  lib = dismissed = NULL;
+}
 /* the setting's time: a finished episode's next one stays for that long after it was watched */
 static void next_kept_for(void) {
   time_t now = time(NULL);
@@ -960,6 +1003,7 @@ int main(void) {
   late_network();
   long_history();
   next_kept_for();
+  next_by_wetrakr();
   next_marked_only();
   next_row_stays();
   one_title();

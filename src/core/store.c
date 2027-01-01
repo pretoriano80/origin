@@ -1,4 +1,5 @@
 #include "platform/plat.h"
+#include "core/jsonfast.h"
 #include "core/stall.h"
 #include "core/store.h"
 #include "core/storescope.h"
@@ -1029,7 +1030,9 @@ static char *state_print(void) {
     cJSON_Delete(held);
     return NULL;
   }
-  char *t = cJSON_PrintUnformatted(root);
+  static size_t was;
+  char *t = json_print_fast(root, was ? was + was / 16 : 0);
+  was = t ? strlen(t) : 0;
   if (held)
     cJSON_Delete(cJSON_DetachItemViaPointer(root, held));
   return t;

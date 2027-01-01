@@ -602,6 +602,27 @@ static void check_flags(const char *what, const cJSON *l, const cJSON *videos, c
     CHECK(f[i] == (want[i] == '1'), "%s: video %d read as %d, want %c", what, i, f[i], want[i]);
 }
 /* marks other apps and older versions of this one wrote */
+static void test_wetrakr_dates(void) {
+  cJSON *v = list_of("1:1 1:2 1:3");
+  const int f[3] = { 1, 1, 0 }, f3[3] = { 1, 1, 1 };
+  cJSON *s =
+      cJSON_Parse("{\"wetrakrOwnership\":{\"status\":\"watching\",\"episode:1:1\":{\"play_ids\":[\"a\"],\"at\":2000,"
+                  "\"aired\":9000},\"episode:1:2\":{\"play_ids\":[],\"unmapped\":1,\"aired\":3000},"
+                  "\"episode:1:3\":{\"play_ids\":[],\"at\":8000}}}");
+  char *w = sb_watched_bits(v, f), *w3 = sb_watched_bits(v, f3);
+  CHECK(sb_wt_watched_ms(s) == 3000, "WeTrakr's newest: %.0f", sb_wt_watched_ms(s));
+  cJSON *b = cJSON_AddStringToObject(s, "watched", w);
+  CHECK(b && sb_wt_watched_ms(s) == 3000, "both of the watched ones are there");
+  cJSON_ReplaceItemInObject(s, "watched", cJSON_CreateString(w3));
+  CHECK(sb_wt_watched_ms(s) == 0, "one more watched here than there");
+  cJSON *none = cJSON_Parse("{}");
+  CHECK(sb_wt_watched_ms(none) == 0, "nothing of WeTrakr's");
+  cJSON_Delete(none);
+  free(w);
+  free(w3);
+  cJSON_Delete(s);
+  cJSON_Delete(v);
+}
 static void test_other_writers(void) {
   /* an addon lists the specials first; Stremio counts them last. Seen there: 1:1, 1:2 and the special 0:1 */
   cJSON *v = list_of("0:1 0:2 1:1 1:2 1:3 2:1");
@@ -817,6 +838,7 @@ int main(void) {
   CHECK(episode_credit_lead(85) == 15 && episode_credit_lead(12) == 12, "learned estimate");
   test_equivalence();
   test_other_writers();
+  test_wetrakr_dates();
   test_long_series();
   test_huge_title();
   test_invalidation();

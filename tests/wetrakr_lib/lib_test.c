@@ -1057,13 +1057,27 @@ int main(void) {
 
   /* on a Nuvio account the day WeTrakr has an episode watched is kept with it. Alone it does not make the title a
      changed one, and a mark made here afterwards has a day of its own */
-  acctKind = "nuvio";
   const char *dated = "[{\"_id\":\"tt0000090\",\"type\":\"series\",\"lastWatched\":\"2026-01-02T00:00:00.000Z\",\"videos\":["
                       "{\"id\":\"tt0000090:1:1\",\"season\":1,\"episode\":1,\"released\":\"2022-12-25T00:00:00.000Z\"}],\"episodes\":[{\"season\":1,\"episode\":1,"
                       "\"watched\":true,\"play_ids\":[\"91\"],\"unmappedPlays\":0%s}]}]";
   char u0[600], u1[600];
   snprintf(u0, sizeof u0, dated, "");
   snprintf(u1, sizeof u1, dated, ",\"lastWatched\":\"2025-03-04T05:06:07.000Z\"");
+  /* a Stremio account keeps the dates too, and the Next episodes row is built again once they are in */
+  acctKind = NULL;
+  cJSON_AddItemToObject(lib, "tt0000090", cJSON_Parse("{\"_id\":\"tt0000090\",\"type\":\"series\",\"name\":\"D\","
+      "\"removed\":false,\"temp\":false,\"_ctime\":\"2026-01-01T00:00:00.000Z\",\"state\":{}}"));
+  lib_invalidate();
+  lib_history_push_flush();
+  cwStale = 0;
+  assert(apply(u0) == 1 && apply(u1) == 1 && !cwStale);
+  assert(cJSON_GetObjectItem(own("tt0000090", "episode:1:1"), "at")->valuedouble == 1741064767000.0);
+  assert(sb_wt_watched_ms(cJSON_GetObjectItem(at("tt0000090"), "state")) == 1741064767000.0);
+  lib_history_push_flush();
+  lib_history_push_flush();
+  assert(cwStale == 1);
+  cJSON_DeleteItemFromObject(lib, "tt0000090");
+  acctKind = "nuvio";
   cJSON_AddItemToObject(lib, "tt0000090", cJSON_Parse("{\"_id\":\"tt0000090\",\"type\":\"series\",\"name\":\"D\","
       "\"removed\":false,\"temp\":false,\"_ctime\":\"2026-01-01T00:00:00.000Z\",\"state\":{}}"));
   lib_invalidate();

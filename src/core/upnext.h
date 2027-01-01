@@ -42,6 +42,9 @@ void sb_watched_map(const cJSON *lit, const cJSON *videos, int *flags);
 /* the bitfield string has at least one episode marked (an all-clear one, as unmarking leaves, has none) */
 int sb_watched_bits_any(const char *str);
 int sb_watched_bits_count(const char *str); /* how many episodes it has as watched */
+/* when a series was last watched by WeTrakr's own dates (ms), from a library item's state: the newest of its episodes',
+   the day it aired for one WeTrakr has no date of. 0: an episode watched here is not at WeTrakr, or has no date */
+double sb_wt_watched_ms(const cJSON *state);
 
 /* One step of finding the episode after the finished one of library item l, from its episode list. 1: done, pick is
    filled (an empty next when there is none); 0: the budget ran out, the cursors are kept and the next call carries on;

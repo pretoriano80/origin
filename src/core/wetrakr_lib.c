@@ -573,7 +573,7 @@ static struct {
 #define PUSH_MANY 64
 #define PUSH_WAIT_S 30
 static cJSON *pushIds; /* titles changed by the history, not yet sent: many change in a row, and go together */
-static int pushDue;
+static int pushDue, datesNew; /* (datesNew: dates came that the Next episodes row goes by) */
 static unsigned pushGen;
 static time_t pushSince;
 
@@ -582,6 +582,7 @@ void lib_history_push_flush(void) {
   int due = pushDue && pushGen == sb_account_generation();
   pushIds = NULL;
   pushDue = 0;
+  if (datesNew) { datesNew = 0; app_cw_stale(); }
   if (due && acct_is_nuvio()) nv_push_soon();
   else if (due) {
     cJSON *items = cJSON_CreateArray();
@@ -731,7 +732,7 @@ static int *episode_codes(const cJSON *videos, int n) {
   }
   return codes;
 }
-/* Two days are kept beside whose play an episode is, for its row at Nuvio: when WeTrakr has it watched ("at"), and
+/* Two days are kept beside whose play an episode is, for its row at Nuvio and the Next episodes row: when WeTrakr has it watched ("at"), and
  * where WeTrakr does not know when, the day it first aired ("aired"). Those kept are carried over to the new record, so
  * that a date alone never makes the title a changed one; new ones wait in dates. */
 static int history_date_note(cJSON **dates, cJSON *root, const cJSON *before, const char *key, const char *field,
@@ -903,7 +904,7 @@ int lib_history_apply_batch(const cJSON *updates) {
                     cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"), prepared[i].flags[k], merged_watched,
                     local_last_watched)) { ok = 0; break; }
             prepared[i].flags[k] = merged_watched;
-            if (acct_is_nuvio() && !history_dates_note(&prepared[i].dates, prepared[i].ownership_root,
+            if (!history_dates_note(&prepared[i].dates, prepared[i].ownership_root,
                     cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"), ownership_key,
                     js_str(ep, "lastWatched", ""), cJSON_IsTrue(watched), cJSON_GetArrayItem(videos, k))) { ok = 0; break; }
           }
@@ -1028,6 +1029,7 @@ int lib_history_apply_batch(const cJSON *updates) {
     history_dates_keep(p->state, p->dates);
   }
   free(prepared);
+  datesNew |= written || dated;
   if (!written) {
     if (dated) store_touch_lazy();
     return n;

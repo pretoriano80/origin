@@ -313,6 +313,27 @@ int sb_watched_bits_count(const char *str) {
       n++;
   return n;
 }
+double sb_wt_watched_ms(const cJSON *state) {
+  const cJSON *e;
+  double top = 0;
+  int n = 0;
+  if (cJSON_GetArraySize(js_arr(state, "watchedEpisodes")) > 0)
+    return 0; /* (noted by their ids: not counted below) */
+  cJSON_ArrayForEach(e, js_obj(state, "wetrakrOwnership")) {
+    if (!e->string || strncmp(e->string, "episode:", 8) ||
+        (cJSON_GetArraySize(js_arr(e, "play_ids")) <= 0 && js_num(e, "unmapped", 0) <= 0))
+      continue;
+    double at = js_num(e, "at", 0);
+    if (at <= 0)
+      at = js_num(e, "aired", 0);
+    if (at <= 0)
+      continue;
+    n++;
+    if (at > top)
+      top = at;
+  }
+  return n > 0 && n >= sb_watched_bits_count(js_str(state, "watched", "")) ? top : 0;
+}
 int sb_watched_bits_any(const char *str) {
   return sb_watched_bits_count(str) > 0;
 }

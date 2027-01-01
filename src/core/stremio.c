@@ -3964,18 +3964,19 @@ int lib_cw_dismissed(const cJSON *lit) {
    (nextMemo) would push each other out and be worked out again on every build */
 #define UP_MAX 200
 /* the debug log: the Next episodes row, whenever it is another one, and the series without a next episode in it */
-static void next_log(const ItemList *row, const char *without, int nw) {
+static void next_log(const ItemList *row, const char *without, int nw, int older) {
   static unsigned told;
   char t[1500] = "";
   size_t k = 0;
   for (int i = 0; i < row->n && k < sizeof t - 120; i++)
     k += (size_t)snprintf(t + k, sizeof t - k, "%s%.60s S%dE%d", i ? ", " : "", row->items[i].name, row->items[i].upSe,
                           row->items[i].upEp);
-  unsigned h = (stamp_str(stamp_str(2166136261u, t), without) ^ (unsigned)nw) | 1;
+  unsigned h = (stamp_str(stamp_str(2166136261u, t), without) ^ (unsigned)nw ^ (unsigned)older << 12) | 1;
   if (h == told)
     return;
   told = h;
-  fprintf(stderr, "[next] %d in the row: %s; %d without: %s\n", row->n, t, nw, without);
+  fprintf(stderr, "[next] %d in the row: %s; %d watched longer ago by WeTrakr's dates; %d without: %s\n", row->n, t,
+          older, nw, without);
 }
 int lib_cw_items_k(ItemList *out, int kind) {
   const cJSON *lib = lib_arr(), *dismissed = store_node("cwDismissed");
@@ -3988,7 +3989,7 @@ int lib_cw_items_k(ItemList *out, int kind) {
     upDays = 365; /* (off for Continue Watching: their own row has them all the same) */
   double upFrom = ((double)time(NULL) - upDays * 86400) * 1000;
   CwPick *picks = NULL;
-  int n = 0, cap = 0;
+  int n = 0, cap = 0, older = 0;
   const cJSON *it;
   cJSON_ArrayForEach(it, lib) {
     const cJSON *s = js_obj(it, "state");
@@ -4006,6 +4007,19 @@ int lib_cw_items_k(ItemList *out, int kind) {
     double watched = sb_iso_ms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched"));
     if (up && !(watched > 0 && watched > upFrom))
       continue;
+    /* Stremio keeps one date for a series, and marking an old episode makes it today: WeTrakr's dates of its episodes
+       count, as they do on a Nuvio account. Not over an episode played in the last day, which WeTrakr may not have yet
+     */
+    if (up && !acct_is_nuvio() && !(d > 0 && watched > ((double)time(NULL) - 86400) * 1000)) {
+      double there = sb_wt_watched_ms(s);
+      if (there > 0 && there < watched) {
+        if (there <= upFrom) {
+          older++;
+          continue;
+        }
+        watched = there;
+      }
+    }
     /* Marked watched and never played here, as Nuvio's own app and WeTrakr's history leave it: one that is saved goes
        on from its last mark */
     if (up && !js_str(s, "video_id", "")[0] && (js_bool(it, "removed", 0) || !lib_seen(it)))
@@ -4099,7 +4113,7 @@ int lib_cw_items_k(ItemList *out, int kind) {
     }
   }
   if (say)
-    next_log(out, without, nw);
+    next_log(out, without, nw, older);
   free(picks);
   return n;
 }
