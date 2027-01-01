@@ -203,6 +203,7 @@ final class SbVideo {
             throws MediaCodecUtil.DecoderQueryException {
             Format b = baseLayer(sel, f);
             if (b != null) SbPlayer.xlog("Dolby Vision profile 7 (" + f.codecs + "): its HDR10 base layer plays on the HEVC decoder");
+            else if (profile7(f) && felDriver()) SbPlayer.xlog("Dolby Vision profile 7 (" + f.codecs + "): this box has the FEL driver, both layers go to the Dolby Vision decoder");
             return super.getDecoderInfos(sel, b != null ? b : f, secure);
         }
         // the configuration keeps the input's Dolby Vision profile number, which an HEVC decoder doesn't know: its own
@@ -220,7 +221,7 @@ final class SbVideo {
     /* the format to look decoders up with: the HEVC base layer of a profile 7 film, when that is what plays; else null */
     static Format baseLayer(Context c, MediaCodecSelector sel, Format f) throws MediaCodecUtil.DecoderQueryException {
         if (!profile7(f)) return null;
-        if (displayDv(c) && !sel.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false).isEmpty()) return null;
+        if ((displayDv(c) || felDriver()) && !sel.getDecoderInfos(MimeTypes.VIDEO_DOLBY_VISION, false, false).isEmpty()) return null;
         return f.buildUpon().setSampleMimeType(MimeTypes.VIDEO_H265).setCodecs(null).build();
     }
     // a Dolby Vision film shown as its HDR10 base layer (what the app tells the user and the log)
@@ -357,6 +358,9 @@ final class SbVideo {
         String c = f.codecs.toLowerCase(Locale.US);
         return c.startsWith("dvhe.07") || c.startsWith("dvh1.07");
     }
+    /* a rooted Amlogic box with a driver that puts profile 7's two layers together (dvfel, a module of its own). It gives
+       HDR10 to a screen without Dolby Vision, so the screen is not asked. Readable by apps only once its module is in use */
+    static boolean felDriver() { return new java.io.File("/dev/dvfel").canRead(); }
     // asked each time: a box can be plugged into another TV
     static boolean displayDv(Context c) {
         try {
