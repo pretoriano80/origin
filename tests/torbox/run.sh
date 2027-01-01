@@ -4,7 +4,7 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"; OUT="${OUT:-$ROOT/build}"; mkdir -p "$OUT"
 cc -std=c11 -D_GNU_SOURCE -Wall -Wextra -O1 -g ${SB_ASAN:+-fsanitize=address,undefined} -I"$ROOT/src" -I"$ROOT/third_party/cjson" \
-  $(sdl2-config --cflags) "$ROOT/tests/torbox/torbox_test.c" "$ROOT/src/core/streamid.c" "$ROOT/third_party/cjson/cJSON.c" -lm \
+  $(sdl2-config --cflags) "$ROOT/tests/torbox/torbox_test.c" "$ROOT/src/core/streamid.c" "$ROOT/third_party/cjson/cJSON.c" -lm -pthread \
   -o "$OUT/torbox_test"
 dir="$(mktemp -d "$OUT/torbox.XXXXXX")"
 trap 'rm -rf "${dir:?}"' EXIT

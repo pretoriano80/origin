@@ -2372,6 +2372,7 @@ int main(int argc, char **argv) {
   p2p_shutdown(); /* the engine's threads end and its buffer files go */
   lib_answers_save();
   store_flush();
+  torbox_flush();
   GL_FREE(ctx);
   SDL_DestroyWindow(win);
 #if SB_GAMEPAD

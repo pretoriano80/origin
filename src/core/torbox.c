@@ -14,10 +14,12 @@
 #include "core/streamid.h"
 #include "core/subs.h"
 #include "core/wetrakr.h"
+#include "platform/plat.h"
 #include "screens/player.h"
 #include "ui/qrcard.h"
 #include <ctype.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -123,6 +125,58 @@ static cJSON *read_file(const char *path) {
   fclose(f);
   return j;
 }
+/* torbox.json is written off the main thread: a write waited 0.4 s on the TV's flash. Only the newest is kept waiting,
+   and one thread at a time writes, so they reach the disk in order */
+static pthread_mutex_t saveMu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t saveEnd = PTHREAD_COND_INITIALIZER;
+static char *saveText; /* what to write next; NULL with saveAsked: the file goes */
+static int saveAsked, saving;
+static void *save_run(void *arg) {
+  (void)arg;
+  pthread_mutex_lock(&saveMu);
+  while (saveAsked) {
+    char *t = saveText;
+    saveText = NULL;
+    saveAsked = 0;
+    pthread_mutex_unlock(&saveMu);
+    if (!t)
+      unlink(dataPath);
+    else if (!write_file(dataPath, t, 1))
+      fprintf(stderr, "[torbox] what was played could not be saved\n");
+    free(t);
+    pthread_mutex_lock(&saveMu);
+  }
+  saving = 0;
+  pthread_cond_broadcast(&saveEnd);
+  pthread_mutex_unlock(&saveMu);
+  return NULL;
+}
+static void *save_thread(void *arg) {
+  plat_thread_background(10);
+  return save_run(arg);
+}
+static void save_later(char *text) { /* takes text */
+  pthread_t th;
+  pthread_mutex_lock(&saveMu);
+  free(saveText);
+  saveText = text;
+  saveAsked = 1;
+  int start = !saving;
+  saving = 1;
+  pthread_mutex_unlock(&saveMu);
+  if (!start)
+    return;
+  if (pthread_create(&th, NULL, save_thread, NULL))
+    save_run(NULL); /* (no thread to be had: here) */
+  else
+    pthread_detach(th);
+}
+void torbox_flush(void) {
+  pthread_mutex_lock(&saveMu);
+  while (saving)
+    pthread_cond_wait(&saveEnd, &saveMu);
+  pthread_mutex_unlock(&saveMu);
+}
 static void seen_prune(void) { /* a series with nothing left to delete needs no list */
   cJSON *s = seen ? seen->child : NULL;
   while (s) {
@@ -138,7 +192,7 @@ static void seen_prune(void) { /* a series with nothing left to delete needs no 
 static void save(void) {
   seen_prune();
   if (!nrecs) {
-    unlink(dataPath);
+    save_later(NULL);
     return;
   }
   cJSON *j = cJSON_CreateObject(), *a = cJSON_AddArrayToObject(j, "played");
@@ -177,9 +231,10 @@ static void save(void) {
     cJSON_AddItemReferenceToObject(j, "seen", seen);
   char *t = cJSON_PrintUnformatted(j);
   cJSON_Delete(j);
-  if (!t || !write_file(dataPath, t, 1))
+  if (t)
+    save_later(t);
+  else
     fprintf(stderr, "[torbox] what was played could not be saved\n");
-  free(t);
 }
 static Rec *rec_new(void) {
   if (nrecs == RECS_MAX) { /* the oldest one not watched goes, or else the oldest */

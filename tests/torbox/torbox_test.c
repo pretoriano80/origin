@@ -32,6 +32,12 @@ const char *store_data_dir(void) {
 const char *store_get(const char *k, const char *d) {
   return !strcmp(k, "torboxDelete") ? option : d;
 }
+static pthread_mutex_t slowMu = PTHREAD_MUTEX_INITIALIZER; /* held: the disk is busy */
+void plat_thread_background(int nice) {
+  (void)nice;
+  pthread_mutex_lock(&slowMu);
+  pthread_mutex_unlock(&slowMu);
+}
 int player_open(void) {
   return playing;
 }
@@ -395,6 +401,7 @@ int main(int argc, char **argv) {
   OK(lists == 1 && !deletes && recs[0].kind, "found at once, deleted later");
   run(3600);
   OK(lists == 1, "not asked for again meanwhile");
+  torbox_flush();
   nrecs = 0;
   load();
   OK(nrecs == 1 && recs[0].item == 50 && recs[0].watched, "it is kept over a restart");
@@ -417,6 +424,22 @@ int main(int argc, char **argv) {
   run(60);
   OK(deletes == 1, "then it goes");
 
+  fresh(); /* a busy disk: nothing waits for it, and the newest is what stays */
+  torbox_flush();
+  pthread_mutex_lock(&slowMu);
+  film("tt70", 2000000070);
+  film("tt71", 2000000071);
+  torbox_size("tt71", "tt71", 2000000072);
+  OK(saving && access(dataPath, F_OK), "not written yet, and not waited for");
+  pthread_mutex_unlock(&slowMu);
+  torbox_flush();
+  nrecs = 0;
+  load();
+  OK(nrecs == 2 && recs[1].size == 2000000072, "the newest is written");
+  forget_all();
+  torbox_flush();
+  OK(access(dataPath, F_OK), "nothing to keep: no file");
+
   fresh(); /* removed from Continue Watching half way */
   option = "1";
   item("torrent", 80, "aa", "Film", 0, F("f.mkv", "2000000080"));
@@ -428,6 +451,7 @@ int main(int argc, char **argv) {
   torbox_removed("tt20");
   run(60);
   OK(lists == 1 && !deletes && recs[0].item == 80, "removed: found, deleted later");
+  torbox_flush();
   nrecs = 0;
   load();
   OK(nrecs == 1 && recs[0].gone == G_LEFT, "kept over a restart");

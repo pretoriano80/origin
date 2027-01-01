@@ -7,6 +7,7 @@
 
 void torbox_init(void); /* after store_init() and net_init() */
 void torbox_tick(void); /* after net_pump() */
+void torbox_flush(void); /* at exit: waits for what is still being written */
 int torbox_connected(void);
 void torbox_connect(void); /* a code to approve on the phone; connected already: another account */
 void torbox_disconnect(void); /* the sign-in goes from this device, and what was to be deleted is forgotten */
