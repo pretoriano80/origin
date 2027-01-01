@@ -63,6 +63,8 @@ A drop acts once. To bring a title back, save it again: it goes to Planning, or,
 ### Titles that are not in My List
 A title you watched at WeTrakr and never saved shows its watched marks everywhere in Origin, but is not added to My List. One you are in the middle of is in Continue Watching.
 
+Finish an episode or a film on one account and it leaves Continue Watching on the other one too, and in Nuvio's own app, when Origin next syncs that account. If you have started it again since, it stays.
+
 To have them in My List as well, choose **Settings > Sync > WeTrakr > Import now**. Origin first says how many titles that is. It leaves out what you already have, what you removed, and what you dropped. The import goes on in the background, also after a restart. **Remove imported titles** takes them out again and keeps the watched marks.
 
 **Settings > Sync > WeTrakr > Import automatically** (off by default) does the same after each sync, for the account in use, so that two accounts keep the same titles. Whatever you start is then saved, even if you stop after a few minutes. Taking the imported titles out again turns it off.
@@ -81,7 +83,7 @@ Hold OK on a film or a series:
 
 ## Numbers that differ
 - **WeTrakr shows fewer than In progress:** its Next to Watch lists have only series with an episode that is out. In progress also has films, and series you are part of the way through.
-- **An episode is watched at WeTrakr and not yet here:** WeTrakr counts from 90%, Origin from 95% or when you go on to the next episode. Leave between the two and the mark comes back from WeTrakr with the next check, within about 15 minutes while Origin is open. Continue Watching can still offer the last minutes of it.
+- **An episode is watched at WeTrakr and not yet here:** WeTrakr counts from 90%, Origin from 95% or when you go on to the next episode. Leave between the two and the mark comes back from WeTrakr with the next check, within about 15 minutes while Origin is open. Until then, Continue Watching can offer the last minutes of it.
 - **A series has more episodes on one side:** the two number some series differently, for example a finale in one part or in two. WeTrakr can't take an episode it does not have, so that one stays marked here only.
 - **My List shows "…":** Origin is still looking up some series. It changes to the number once it has them all.
 

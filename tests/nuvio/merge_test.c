@@ -623,6 +623,23 @@ static void t_progress_finished(void) {
   cJSON_Delete(e);
   cJSON_Delete(rp);
 }
+static void
+t_progress_finished_sent_again(void) { /* an old place a phone sent again after the film was finished here */
+  cJSON *
+      lib = obj_with(item("tt6", "movie", 0, NEW, NEW, 0, 120000, "tt6")),
+     *e = J("[]"),
+     *rp = J(
+         "[{\"content_id\":\"tt6\",\"content_type\":\"movie\",\"video_id\":\"tt6\",\"position\":9000,"
+         "\"duration\":100000,\"last_watched\":1,\"updated_at\":\"2099-01-01T00:00:00.000Z\",\"progress_key\":\"tt6\"}]");
+  NmIn in = base(lib, e, rp, e);
+  NmOut o;
+  nm_merge(&in, &o);
+  CHECK(o.delProg && strstr(o.delProg, "tt6"), "an old place sent again is deleted all the same");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(e);
+  cJSON_Delete(rp);
+}
 static void t_watched(void) {
   cJSON *
       lib = obj_with(item("tt8", "series", 0, OLD, OLD, 0, 0, "")),
@@ -1186,6 +1203,7 @@ int main(void) {
   t_progress_anime();
   t_hidden_goes_up();
   t_progress_finished();
+  t_progress_finished_sent_again();
   t_watched();
   t_watched_up();
   t_watched_dates();

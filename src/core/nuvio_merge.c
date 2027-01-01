@@ -715,7 +715,8 @@ static void merge_prog(Cx *c) {
     cJSON *ex = map_get(&byKey, key);
     if (ex) {
       double et = t_of(ex, "last_watched"), eu = t_of(ex, "updated_at");
-      if ((et > eu ? et : eu) + 1000 >= lt)
+      /* a finished one: an app that sends its whole list again makes the row new, not what was watched */
+      if ((off <= 0 ? prog_t(ex) : et > eu ? et : eu) + 1000 >= lt)
         continue;
     } /* Nuvio has it as new already (either of its times) */
     if (isEp == EPID_ANIME) { /* a row sent before with the title's own number as its season: it goes */

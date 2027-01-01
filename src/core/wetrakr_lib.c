@@ -443,6 +443,7 @@ typedef struct {
   int *flags, *before, *codes;
   const cJSON *videos;
   int is_series, same;
+  int place_done; /* what it stands at has been watched since: no longer half watched */
   double movie_count;
   char last_watched[WETRAKR_SYNC_STAMP_CAP];
   cJSON *dates; /* a Nuvio account: "episode:S:E" -> when WeTrakr has it watched (ms), where that is new here */
@@ -772,6 +773,24 @@ static int history_dates_keep(cJSON *state, cJSON *dates) {
   return n;
 }
 static void undo_settle(cJSON *l, const cJSON *videos);
+/* The place a title stands at is done with once WeTrakr has a play of that very video as late as the place, or later: it
+ * was finished on the other account or in another app. The same date counts too: the title took it from that play, in a
+ * build that left the place. A place later than the play is a second viewing and stays. */
+static int history_place_done(const cJSON *state, const char *play) {
+  int64_t at = 0, here = 0;
+  if (js_num(state, "timeOffset", 0) <= 0 || !play[0] || !wetrakr_sync_iso8601_to_ms(play, &at) || at <= 0) return 0;
+  if (!wetrakr_sync_iso8601_to_ms(js_str(state, "lastWatched", ""), &here)) here = 0;
+  return at >= here;
+}
+/* the episode the title stands at: by its id, or by its numbers where the two accounts name the title differently */
+static int history_place_at(const cJSON *state, const cJSON *video, int season, int episode) {
+  const char *vid = js_str(state, "video_id", "");
+  if (!vid[0]) return 0;
+  if (!strcmp(vid, js_str(video, "id", ""))) return 1;
+  char tail[32];
+  size_t n = (size_t)snprintf(tail, sizeof tail, ":%d:%d", season, episode), len = strlen(vid);
+  return len > n && !strcmp(vid + len - n, tail);
+}
 int lib_history_apply_batch(const cJSON *updates) {
   int n = cJSON_GetArraySize(updates);
   if (!cJSON_IsArray(updates) || n <= 0 || n > 128)
@@ -847,6 +866,8 @@ int lib_history_apply_batch(const cJSON *updates) {
       if (!history_gone_note(prepared[i].ownership_root, "movie", cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"),
                              local_count > 0, merged_count > 0, local_last_watched)) { ok = 0; break; }
       prepared[i].movie_count = merged_count;
+      prepared[i].place_done = merged_count > 0 && cJSON_GetArraySize(play_ids) + (int)unmapped->valuedouble > 0 &&
+                               history_place_done(state, remote_last_watched);
     } else {
       const cJSON *videos = cJSON_GetObjectItemCaseSensitive(u, "videos");
       const cJSON *episodes = cJSON_GetObjectItemCaseSensitive(u, "episodes");
@@ -904,6 +925,10 @@ int lib_history_apply_batch(const cJSON *updates) {
                     cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"), prepared[i].flags[k], merged_watched,
                     local_last_watched)) { ok = 0; break; }
             prepared[i].flags[k] = merged_watched;
+            if (merged_watched && cJSON_IsTrue(watched) &&
+                history_place_at(state, cJSON_GetArrayItem(videos, k), (int)sn->valuedouble, (int)en->valuedouble) &&
+                history_place_done(state, js_str(ep, "lastWatched", "")))
+              prepared[i].place_done = 1;
             if (!history_dates_note(&prepared[i].dates, prepared[i].ownership_root,
                     cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"), ownership_key,
                     js_str(ep, "lastWatched", ""), cJSON_IsTrue(watched), cJSON_GetArrayItem(videos, k))) { ok = 0; break; }
@@ -920,7 +945,7 @@ int lib_history_apply_batch(const cJSON *updates) {
                                      prepared[i].last_watched,
                                      sizeof prepared[i].last_watched) < 0) { ok = 0; break; }
     /* The whole history is gone through again now and then: what the title has already is not written, nor sent */
-    prepared[i].same =
+    prepared[i].same = !prepared[i].place_done &&
         (!prepared[i].last_watched[0] || !strcmp(prepared[i].last_watched, local_last_watched)) &&
         cJSON_Compare(cJSON_GetObjectItemCaseSensitive(state, "wetrakrOwnership"), prepared[i].ownership_root, 1) &&
         (prepared[i].is_series ? !memcmp(prepared[i].before, prepared[i].flags,
@@ -940,8 +965,8 @@ int lib_history_apply_batch(const cJSON *updates) {
     free(prepared); return LIB_HISTORY_REFUSED;
   }
 
-  /* All targets are now known. Apply without touching resume position/duration/video_id. */
-  int incomplete = 0, written = 0, dated = 0;
+  /* All targets are now known. The resume position is left alone, unless what it is in has been watched since. */
+  int incomplete = 0, written = 0, dated = 0, places = 0;
   for (int i = 0; i < n; i++) {
     HistoryApplyPrepared *p = &prepared[i];
     if (p->same) {
@@ -1016,6 +1041,15 @@ int lib_history_apply_batch(const cJSON *updates) {
       cJSON_DeleteItemFromObjectCaseSensitive(p->state, "lastWatched");
       cJSON_AddStringToObject(p->state, "lastWatched", p->last_watched);
     }
+    if (p->place_done) {
+      cJSON_DeleteItemFromObjectCaseSensitive(p->state, "timeOffset");
+      cJSON_AddNumberToObject(p->state, "timeOffset", 0);
+      if (acct_is_nuvio()) { /* (its place at Nuvio goes with the next sync: nuvio_merge.c) */
+        cJSON_DeleteItemFromObjectCaseSensitive(p->state, "nvPlayed");
+        cJSON_AddNumberToObject(p->state, "nvPlayed", lib_change_ms());
+      }
+      places++;
+    }
     char iso[40]; now_iso(iso, sizeof iso);
     cJSON_DeleteItemFromObjectCaseSensitive(p->item, "_mtime");
     cJSON_AddStringToObject(p->item, "_mtime", iso);
@@ -1034,6 +1068,8 @@ int lib_history_apply_batch(const cJSON *updates) {
     if (dated) store_touch_lazy();
     return n;
   }
+  if (places)
+    fprintf(stderr, "[wetrakr-history] %d title(s) watched since at WeTrakr: no longer half watched here\n", places);
   lib_state_changed();
   /* On the disk within a minute (writing the whole state for each page would hold the main thread every time), and
    * before the history is acknowledged. A crash before that just means the same batch again. */

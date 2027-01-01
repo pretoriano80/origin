@@ -759,6 +759,62 @@ int main(void) {
                       "\"duration_ms\":6000000,\"lastWatched\":\"2020-01-01T00:00:00.000Z\"}]") == 0);
   assert(st("tt0000003", "timeOffset") == 600000);
 
+  /* half watched here and finished on the other account: the place goes with the mark, on Nuvio for its next sync too.
+     A place later than the play, or in another episode, stays */
+  for (int on = 0; on < 2; on++) {
+    static const struct { const char *vid, *here, *play; int ep, left; } P[] = {
+      { "tt0000060:1:2", "2026-01-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z", 2, 0 },
+      { "tt0000060:1:2", "2026-01-02T00:00:00.000Z", "2026-01-02T00:00:00.000Z", 2, 0 }, /* (an older build took the date) */
+      { "tmdb:60:1:2", "2026-01-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z", 2, 0 },
+      { "tt0000060:1:2", "2026-01-03T00:00:00.000Z", "2026-01-02T00:00:00.000Z", 2, 600000 },
+      { "tt0000060:1:1", "2026-01-01T00:00:00.000Z", "2026-01-02T00:00:00.000Z", 2, 600000 },
+    };
+    acctKind = on ? "nuvio" : NULL;
+    for (size_t i = 0; i < sizeof P / sizeof *P; i++)
+      for (int again = 0; again < 2; again++) { /* (again: the mark is here already, only the place is left) */
+        char b[700];
+        if (!again) {
+          snprintf(b, sizeof b,
+                   "{\"_id\":\"tt0000060\",\"type\":\"series\",\"name\":\"P\",\"removed\":false,\"temp\":false,\"_mtime\":"
+                   "\"2026-01-01T00:00:00.000Z\",\"_ctime\":\"2025-01-01T00:00:00.000Z\",\"state\":{\"timeOffset\":600000,"
+                   "\"duration\":1200000,\"video_id\":\"%s\",\"lastWatched\":\"%s\"}}",
+                   P[i].vid, P[i].here);
+          cJSON_DeleteItemFromObject(lib, "tt0000060");
+          cJSON_AddItemToObject(lib, "tt0000060", cJSON_Parse(b));
+          lib_invalidate();
+        } else if (!P[i].left)
+          cJSON_SetNumberValue(cJSON_GetObjectItem(cJSON_GetObjectItem(at("tt0000060"), "state"), "timeOffset"), 600000);
+        snprintf(b, sizeof b,
+                 "[{\"_id\":\"tt0000060\",\"type\":\"series\",\"lastWatched\":\"%s\",\"videos\":[{\"id\":\"tt0000060:1:1\","
+                 "\"season\":1,\"episode\":1},{\"id\":\"tt0000060:1:2\",\"season\":1,\"episode\":2}],\"episodes\":[{\"season\":1,"
+                 "\"episode\":%d,\"watched\":true,\"play_ids\":[\"61\"],\"unmappedPlays\":0,\"lastWatched\":\"%s\"}]}]",
+                 P[i].play, P[i].ep, P[i].play);
+        assert(apply(b) == 1);
+        assert(st("tt0000060", "timeOffset") == P[i].left);
+        assert((st("tt0000060", "nvPlayed") > 1) == (on && !P[i].left));
+      }
+    cJSON_DeleteItemFromObject(lib, "tt0000060");
+    lib_invalidate();
+  }
+  acctKind = NULL;
+  /* a film: the same */
+  for (int later = 0; later < 2; later++) {
+    char b[500];
+    snprintf(b, sizeof b,
+             "{\"_id\":\"tt0000061\",\"type\":\"movie\",\"name\":\"F\",\"removed\":false,\"temp\":false,\"_mtime\":"
+             "\"2026-01-01T00:00:00.000Z\",\"_ctime\":\"2025-01-01T00:00:00.000Z\",\"state\":{\"timeOffset\":600000,\"duration\":"
+             "6000000,\"video_id\":\"tt0000061\",\"lastWatched\":\"2026-01-0%dT00:00:00.000Z\"}}",
+             later ? 3 : 1);
+    cJSON_DeleteItemFromObject(lib, "tt0000061");
+    cJSON_AddItemToObject(lib, "tt0000061", cJSON_Parse(b));
+    lib_invalidate();
+    assert(apply("[{\"_id\":\"tt0000061\",\"type\":\"movie\",\"timesWatched\":1,\"play_ids\":[\"62\"],"
+                 "\"unmappedPlays\":0,\"lastWatched\":\"2026-01-02T00:00:00.000Z\"}]") == 1);
+    assert(st("tt0000061", "timesWatched") == 1 && st("tt0000061", "timeOffset") == (later ? 600000 : 0));
+  }
+  cJSON_DeleteItemFromObject(lib, "tt0000061");
+  lib_invalidate();
+
   /* the ids WeTrakr has for a title find it here; a title that comes makes the index again */
   char id[64] = "";
   cJSON *ids = cJSON_Parse("{\"imdb\":\"tt0000002\"}");
