@@ -32,6 +32,7 @@
 #include "core/usenet.h"
 #include "core/iptv.h"
 #include "core/iptv_lists.h"
+#include "screens/player.h"
 #include <math.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -3949,20 +3950,26 @@ void lib_cw_tick(void) {
   app_cw_stale();
 }
 /* taken off Continue Watching, and nothing of it played since */
-static int cw_dismissed(const cJSON *it, const cJSON *dismissed) {
+static double cw_off_ms(const cJSON *it, const cJSON *dismissed) { /* when; 0: it is not */
   const cJSON *mark = cJSON_GetObjectItemCaseSensitive(dismissed, js_str(it, "_id", "")), *s = js_obj(it, "state");
+  double last = sb_iso_ms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched")), off = js_num(s, "cwOff", 0);
+  if (off > 0 && last <= off) /* (the title brings it from another device of the account) */
+    return off;
   /* (a series only marked has no place that could tell: the date alone does) */
   int place = js_str(s, "video_id", "")[0] || strcmp(js_str(it, "type", ""), "series");
-  return mark && (sb_iso_ms(cJSON_GetObjectItemCaseSensitive(s, "lastWatched")) <= js_num(mark, "at", 0) ||
-                  (place && js_num(s, "timeOffset", 0) == js_num(mark, "offset", 0) &&
-                   !strcmp(js_str(s, "video_id", ""), js_str(mark, "vid", ""))));
+  return mark && (last <= js_num(mark, "at", 0) || (place && js_num(s, "timeOffset", 0) == js_num(mark, "offset", 0) &&
+                                                    !strcmp(js_str(s, "video_id", ""), js_str(mark, "vid", ""))))
+             ? js_num(mark, "at", 0)
+             : 0;
+}
+static int cw_dismissed(const cJSON *it, const cJSON *dismissed) {
+  return cw_off_ms(it, dismissed) > 0;
 }
 int lib_cw_dismissed(const cJSON *lit) {
   return cw_dismissed(lit, store_node("cwDismissed"));
 }
 double lib_cw_dismissed_at(const cJSON *lit) {
-  const cJSON *d = store_node("cwDismissed");
-  return cw_dismissed(lit, d) ? js_num(cJSON_GetObjectItemCaseSensitive(d, js_str(lit, "_id", "")), "at", 0) : 0;
+  return cw_off_ms(lit, store_node("cwDismissed"));
 }
 /* the finished episodes looked at for their next one, the most recent first: more than this and the answers kept
    (nextMemo) would push each other out and be worked out again on every build */
@@ -4122,9 +4129,17 @@ int lib_cw_items_k(ItemList *out, int kind) {
 int lib_cw_items(ItemList *out) {
   return lib_cw_items_k(out, LIB_CW_ALL);
 }
-/* Dismissal stays with the profile on this device. Account sync can update the resume position independently. */
+/* The place goes from the account, or its other devices and the service's own app would still show the title: Stremio's
+   does for as long as there is one. state.cwOff says since when, for a series: without a place it would show its next
+   episode there */
+static void cw_clear(cJSON *s, double at) {
+  cJSON_DeleteItemFromObjectCaseSensitive(s, "timeOffset");
+  cJSON_AddNumberToObject(s, "timeOffset", 0);
+  if (at > 0)
+    stamp_num(s, "cwOff", at);
+}
 int lib_cw_remove(const char *id) {
-  const cJSON *l = lib_get(id), *state = js_obj(l, "state");
+  cJSON *l = lib_get(id), *state = cJSON_GetObjectItemCaseSensitive(l, "state");
   if (!state)
     return 0;
   id = js_str(l, "_id", id); /* (the row looks it up under the real one) */
@@ -4147,16 +4162,68 @@ int lib_cw_remove(const char *id) {
     return 0;
   }
   store_set_node("cwDismissed", dismissed);
+  cw_clear(state, js_num(mark, "at", now));
+  lib_save(l);
   lib_invalidate();
   return 1;
 }
+void lib_cw_settle(void) {
+  const cJSON *dismissed = store_node("cwDismissed");
+  cJSON *it, *sent = cJSON_CreateArray();
+  int n = 0, off = 0, done = 0, playing = player_open();
+  cJSON_ArrayForEach(it, lib_arr()) {
+    cJSON *s = cJSON_GetObjectItemCaseSensitive(it, "state");
+    double to = js_num(s, "timeOffset", 0), d = js_num(s, "duration", 0), at;
+    if (to <= 0 || playing || iptv_is_id(js_str(it, "_id", "")))
+      continue;
+    if ((at = cw_off_ms(it, dismissed)) > 0)
+      off++;
+    /* in its last minutes: finished for this row, and for Nuvio's app, but not for Stremio's */
+    else if (!acct_is_nuvio() && d > 0 && to > d * 0.96 &&
+             (!strcmp(js_str(it, "type", ""), "series") || lib_movie_watched(it)))
+      done++;
+    else
+      continue;
+    cw_clear(s, at);
+    char iso[40];
+    next_mtime(it, iso, sizeof iso);
+    set_str(it, "_mtime", iso);
+    lib_note_change(it);
+    cJSON_AddItemReferenceToArray(sent, it);
+    SB_DEBUG_LOG("[lib] its place goes from the account (%s): %s\n",
+                 at > 0 ? "removed from Continue Watching" : "finished", js_str(it, "name", js_str(it, "_id", "")));
+    if (++n == 100)
+      break; /* (the rest after the next sync) */
+  }
+  if (n) {
+    fprintf(stderr, "[lib] places taken out of the account: %d removed from Continue Watching, %d finished\n", off,
+            done);
+    libVer++;
+    store_set_node("lib", store_node("lib"));
+    lib_push(sent);
+    lib_invalidate();
+  }
+  cJSON_Delete(sent);
+}
 int lib_cw_put_back(const char *id, int only_ask) {
-  const cJSON *l = lib_get(id);
+  cJSON *l = lib_get(id), *s = cJSON_GetObjectItemCaseSensitive(l, "state");
   cJSON *dismissed = l ? store_node("cwDismissed") : NULL;
   id = js_str(l, "_id", id);
   if (!dismissed || !cJSON_GetObjectItemCaseSensitive(dismissed, id))
     return 0;
   if (!only_ask) {
+    const cJSON *mark = cJSON_GetObjectItemCaseSensitive(dismissed, id);
+    double to = js_num(mark, "offset", 0);
+    int off = cJSON_HasObjectItem(s, "cwOff");
+    cJSON_DeleteItemFromObjectCaseSensitive(s, "cwOff");
+    if (to > 0 && js_num(s, "timeOffset", 0) <= 0 && !strcmp(js_str(s, "video_id", ""), js_str(mark, "vid", ""))) {
+      cJSON_DeleteItemFromObjectCaseSensitive(s, "timeOffset");
+      cJSON_AddNumberToObject(s, "timeOffset", to);
+      set_watched_now(s); /* (later than the removal, which other devices may have by now) */
+      off = 1;
+    }
+    if (off)
+      lib_save(l);
     cJSON_DeleteItemFromObjectCaseSensitive(dismissed, id);
     store_set_node("cwDismissed", dismissed);
     lib_invalidate();
@@ -4265,6 +4332,7 @@ void lib_set_progress(const char *id, const Item *it, const char *vid, double to
   cJSON_AddStringToObject(s, "video_id", longVid ? longVid : vid ? vid : "");
   free(longVid);
   set_watched_now(s);
+  cJSON_DeleteItemFromObjectCaseSensitive(s, "cwOff");
   cJSON *dismissed = store_node("cwDismissed");
   const char *key = js_str(l, "_id", id);
   if (to > 0 && cJSON_GetObjectItemCaseSensitive(dismissed, key)) {
@@ -5401,6 +5469,7 @@ static void pull_next(PullReq *r) {
     if (!r->missed) {
       libPulledGen = r->gen;
       libPulledT = SDL_GetTicks();
+      lib_cw_settle();
     } else
       fprintf(stderr, "[lib] the account's list was not read whole: %d titles were asked for\n", r->nwant);
     pull_tell(r);

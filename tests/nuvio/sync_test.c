@@ -637,6 +637,73 @@ static void signed_in(int ok, const char *err, void *ud) {
   (void)ud;
   CHECK(ok);
 }
+/* ---- removed from Continue Watching ------------------------------------------------------------------------------ */
+static int at_nuvio(const char *key) {
+  const cJSON *r;
+  cJSON_ArrayForEach(r, sProg)
+    if (!strcmp(js_str(r, "progress_key", ""), key))
+      return 1;
+  return 0;
+}
+static void t_cw_removed(void) {
+  begin("removed from Continue Watching here: its place leaves the account, and comes back when it is put back");
+  play("tt1", "tt1", 20);
+  play("tt9", "tt9:1:1", 10);
+  sync_now();
+  wait_s(60);
+  play("tt9", "tt9:1:2", 30);
+  sync_now();
+  CHECK(at_nuvio("tt1") && at_nuvio("tt9_s1e1") && at_nuvio("tt9_s1e2"));
+  wait_s(60);
+  CHECK(lib_cw_remove("tt1") && lib_cw_remove("tt9") && !in_cw("tt1") && !in_cw("tt9"));
+  sync_now();
+  CHECK(!cJSON_GetArraySize(sProg)); /* (the series' older episode too) */
+  wait_s(60);
+  sync_now();
+  CHECK(!in_cw("tt1") && !in_cw("tt9") && min_here("tt1") == 0);
+  CHECK(lib_cw_put_back("tt9", 0) && in_cw("tt9") && min_here("tt9") == 30);
+  sync_now();
+  wait_s(60);
+  sync_now();
+  CHECK(at_nuvio("tt9_s1e2") && !at_nuvio("tt1") && in_cw("tt9") && min_here("tt9") == 30);
+}
+static void t_cw_removed_elsewhere(void) {
+  begin("removed on another device: it leaves here too, but not when the whole list is gone");
+  play("tt1", "tt1", 20);
+  play("tt2", "tt2", 20);
+  play("tt9", "tt9:1:2", 30);
+  sync_now();
+  wait_s(60);
+  cJSON *r = row("tt1", 0);
+  drop(sProg, r);
+  cJSON_Delete(r);
+  r = row("tt9", 2);
+  drop(sProg, r);
+  cJSON_Delete(r);
+  CHECK(cJSON_GetArraySize(sProg) == 1);
+  sync_now();
+  CHECK(min_here("tt1") == 0 && !in_cw("tt1") && min_here("tt9") == 0 && !in_cw("tt9") && in_cw("tt2"));
+  wait_s(60);
+  cJSON_Delete(sProg);
+  sProg = cJSON_CreateArray();
+  sync_now();
+  CHECK(in_cw("tt2"));
+}
+static void t_cw_removed_before(void) {
+  begin("removed with an older version: the place the account kept goes at the next syncs");
+  play("tt1", "tt1", 20);
+  play("tt2", "tt2", 20);
+  sync_now();
+  wait_s(60);
+  char t[120];
+  snprintf(t, sizeof t, "{\"tt1\":{\"at\":%.0f,\"offset\":1200000,\"vid\":\"tt1\"}}", real_ms());
+  store_set_node("cwDismissed", cJSON_Parse(t));
+  CHECK(!in_cw("tt1") && in_cw("tt2"));
+  sync_now();
+  wait_s(60);
+  sync_now();
+  CHECK(!at_nuvio("tt1") && at_nuvio("tt2") && !in_cw("tt1") && in_cw("tt2"));
+}
 int main(int argc, char **argv) {
   if (argc < 2)
     return 2;
@@ -665,6 +732,9 @@ int main(int argc, char **argv) {
   t_clock_behind();
   t_clock_was_ahead();
   t_removed_then_played();
+  t_cw_removed();
+  t_cw_removed_elsewhere();
+  t_cw_removed_before();
   printf(fails ? "%d FAILED\n" : "all passed\n", fails);
   return fails != 0;
 }

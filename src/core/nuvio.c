@@ -1666,6 +1666,8 @@ static void job_end(Job *j, int ok) {
   J = NULL;
   job_free(j);
   lastSyncDone = SDL_GetTicks() / 1000.0;
+  if (ok)
+    lib_cw_settle();
   if (cb)
     cb(ch, ud);
   if (pendSync) {

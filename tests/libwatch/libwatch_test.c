@@ -958,6 +958,57 @@ static void long_channel(void) {
   cJSON_Delete(dismissed);
   lib = dismissed = NULL;
 }
+int player_open(void) {
+  return 0;
+}
+static int on_row(const char *id) {
+  ItemList l = { 0 };
+  int f = 0;
+  lib_cw_items_k(&l, LIB_CW_ALL);
+  for (int i = 0; i < l.n; i++)
+    f |= !strcmp(l.items[i].id, id);
+  free(l.items);
+  return f;
+}
+/* taken off the row, a title's place goes from the account too: Stremio's own app shows a title that has one */
+static void place_goes(void) {
+  cJSON_Delete(lib);
+  cJSON_Delete(dismissed);
+  lib = cJSON_Parse(
+      "{\"ttf\":{\"_id\":\"ttf\",\"type\":\"movie\",\"name\":\"F\",\"_mtime\":\"2026-01-01T00:00:00Z\",\"state\":{"
+      "\"lastWatched\":\"2026-01-01T00:00:00Z\",\"timeOffset\":5000,\"duration\":100000,\"timesWatched\":1,"
+      "\"video_id\":\"ttf\"}},"
+      "\"ttg\":{\"_id\":\"ttg\",\"type\":\"movie\",\"name\":\"G\",\"_mtime\":\"2026-01-01T00:00:00Z\",\"state\":{"
+      "\"lastWatched\":\"2026-01-01T00:00:00Z\",\"timeOffset\":5000,\"duration\":100000,\"video_id\":\"ttg\"}},"
+      "\"tth\":{\"_id\":\"tth\",\"type\":\"movie\",\"name\":\"H\",\"_mtime\":\"2026-01-01T00:00:00Z\",\"state\":{"
+      "\"lastWatched\":\"2026-01-01T00:00:00Z\",\"timeOffset\":98000,\"duration\":100000,\"timesWatched\":1,"
+      "\"video_id\":\"tth\"}},"
+      "\"tti\":{\"_id\":\"tti\",\"type\":\"movie\",\"name\":\"I\",\"_mtime\":\"2026-01-01T00:00:00Z\",\"state\":{"
+      "\"lastWatched\":\"2026-01-01T00:00:00Z\",\"timeOffset\":98000,\"duration\":100000,\"video_id\":\"tti\"}}}");
+  dismissed = cJSON_Parse("{\"ttg\":{\"at\":1767312000000,\"offset\":5000,\"vid\":\"ttg\"}}");
+  serial++;
+  lib_invalidate();
+#define AT(id) cJSON_GetObjectItem(cJSON_GetObjectItem(lib_get(id), "state"), "timeOffset")->valuedouble
+  assert(on_row("ttf") && !on_row("ttg") && !on_row("tth"));
+  lib_cw_settle(); /* dismissed by an older version, and finished: both go; not seen to the end and not marked: stays */
+  assert(AT("ttf") == 5000 && AT("ttg") == 0 && AT("tth") == 0 && AT("tti") == 98000);
+  assert(lib_cw_remove("ttf") && AT("ttf") == 0 && !on_row("ttf"));
+  assert(lib_cw_put_back("ttf", 0) && AT("ttf") == 5000 && on_row("ttf") && !on_row("ttg") && !on_row("tth"));
+  /* a series, as another device gets it from the account: its next episode does not take the card's place */
+  cw_series("tts", 100, time(NULL) - 86400);
+  assert(on_row("tts"));
+  assert(lib_cw_remove("tts"));
+  cJSON_DeleteItemFromObject(dismissed, "tts");
+  lib_invalidate();
+  assert(!on_row("tts"));
+  cw_series("ttu", -100, time(NULL) - 86400); /* (played since) */
+  cJSON_AddNumberToObject(cJSON_GetObjectItem(lib_get("ttu"), "state"), "cwOff", (double)time(NULL) * 1000);
+  lib_invalidate();
+  assert(on_row("ttu"));
+  cJSON_Delete(lib);
+  cJSON_Delete(dismissed);
+  lib = dismissed = NULL;
+}
 int main(void) {
   restart();
   long_channel();
@@ -1018,6 +1069,7 @@ int main(void) {
   next_marked_only();
   next_row_stays();
   one_title();
+  place_goes();
   background();
   is_it_over();
   other_account();

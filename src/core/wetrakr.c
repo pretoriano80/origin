@@ -115,6 +115,7 @@ typedef struct {
   int progressMetaReady, progressMetaFailed;
   cJSON *progressBatch, *progressUpload;
   cJSON *progressUploadMovies, *progressUploadShows, *progressExportWalk;
+  char progressExportNext[256]; /* the title progressExportWalk is at: a sync may put another copy in its place */
   int progressExportScanning, progressUploadWaiting, progressUploadDeferred;
   size_t progressUploadCount, progressUploadSent, progressImported, progressSkipped, progressUploadRejected;
   int progressMetaWarmCount;
@@ -1643,6 +1644,10 @@ static int progress_import_one(const cJSON *row, const cJSON *meta, const char *
   return progress_import_resolved(row, meta, origin_id);
 }
 
+static void progress_export_keep(void) {
+  const cJSON *at = planningSync.progressExportWalk;
+  snprintf(planningSync.progressExportNext, sizeof planningSync.progressExportNext, "%s", at && at->string ? at->string : "");
+}
 static void planning_progress_start_export(void) {
   if (!progress_flush_batch()) { planning_sync_finish(0); return; }
   /* The positions taken in reach the disk with store_pump(), on the writer
@@ -1652,6 +1657,7 @@ static void planning_progress_start_export(void) {
   planningSync.progressImporting = 0;
   planningSync.progressExportScanning = 1;
   planningSync.progressExportWalk = lib_all() ? lib_all()->child : NULL;
+  progress_export_keep();
   planningSync.progressMetaWarmCount = 0;
   planningSync.progressUpload = cJSON_CreateObject();
   planningSync.progressUploadMovies = cJSON_CreateArray();
@@ -2155,10 +2161,14 @@ static void planning_progress_export_tick(void) {
   }
   unsigned long long deadline = wetrakr_tick_deadline();
   int budget = 32;
+  /* (a title that is gone ends the pass: the next one has the rest) */
+  planningSync.progressExportWalk = planningSync.progressExportNext[0]
+      ? cJSON_GetObjectItemCaseSensitive(lib_all(), planningSync.progressExportNext) : NULL;
   while (budget-- > 0 && planningSync.progressExportWalk) {
     if (wetrakr_tick_expired(deadline)) return;
     const cJSON *entry = planningSync.progressExportWalk;
     planningSync.progressExportWalk = planningSync.progressExportWalk->next;
+    progress_export_keep();
     /* What Continue Watching shows, saved in My List or only played. */
     if ((js_bool(entry, "removed", 1) && !js_bool(entry, "temp", 0)) || lib_cw_dismissed(entry)) continue;
     const char *type = js_str(entry, "type", ""), *id = js_str(entry, "_id", "");
@@ -2170,7 +2180,7 @@ static void planning_progress_export_tick(void) {
         duration > 86400000.0 || offset <= 0 || offset >= duration * 0.96) continue;
     Item it; memset(&it, 0, sizeof it);
     snprintf(it.id, sizeof it.id, "%s", id); snprintf(it.type, sizeof it.type, "%s", type);
-    if (lib_item_watched(&it) || place_gone(entry, video_id, last)) continue;
+    if (place_gone(entry, video_id, last) || lib_item_watched(&it)) continue;
     const cJSON *meta = sb_meta_cached(type, id);
     if (!meta) {
       if (planningSync.progressMetaWarmCount < 4) {

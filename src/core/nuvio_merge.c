@@ -613,6 +613,92 @@ static void prog_key(const char *id, int isEp, int se, int ep, char *out, size_t
   else
     snprintf(out, cap, "%s", id);
 }
+/* A place that was at Nuvio and has no row there any more was taken out of Continue Watching on another device: it goes
+   here too. Not when many are missing at once, which looks like a list that was emptied, nor when the list may be cut
+ */
+#define GONE_MAX 5
+#define PROG_WHOLE 900
+static int prog_missing(const Cx *c, const Map *there, const cJSON *it) {
+  const cJSON *s = fld(it, "state"), *sent = fld(s, "nvPlayed");
+  double off = js_num(s, "timeOffset", 0), dur = js_num(s, "duration", 0);
+  return off > 0 && dur >= 60000 && off < dur * 0.9 && cJSON_IsNumber(sent) && sent->valuedouble <= c->in->last &&
+         *js_str(s, "video_id", "") && !map_get(there, js_str(it, "_id", ""));
+}
+static void prog_gone(Cx *c, const Map *there) {
+  cJSON *it;
+  int n = 0, rows = cJSON_GetArraySize(c->in->rProg);
+  if (c->in->last <= 0 || !rows || rows >= PROG_WHOLE)
+    return;
+  cJSON_ArrayForEach(it, c->in->lib)
+    n += prog_missing(c, there, it);
+  if (!n)
+    return;
+  fprintf(stderr, "[nuvio] places that are no longer in the account: %d%s\n", n, n > GONE_MAX ? ", kept here" : "");
+  if (n > GONE_MAX)
+    return;
+  cJSON_ArrayForEach(it, c->in->lib) {
+    if (!prog_missing(c, there, it))
+      continue;
+    cJSON *s = cJSON_GetObjectItemCaseSensitive(it, "state");
+    int se = 0, ep = 0;
+    set_n(s, "timeOffset", 0);
+    if (!(vid_se(js_str(s, "video_id", ""), &se, &ep) && eps_has(s, se, ep))) /* (watched: its next one may show) */
+      set_n(s, "cwOff", c->in->now);
+    mark(c, it);
+  }
+}
+/* Rows nobody needs, which Nuvio's own app goes on showing: of a title taken out of Continue Watching, every one it had
+   then, and of an episode or a film marked watched since it stood there. One that is nearly through is not shown */
+static void prog_stale(Cx *c, const cJSON *rows, Map *byKey, cJSON *del) {
+  cJSON *row;
+  Map seen;
+  int off = 0, done = 0;
+  map_init(&seen, c->in->rWat ? (unsigned)cJSON_GetArraySize(c->in->rWat) : 8);
+  cJSON *keys = cJSON_CreateArray(); /* (the map holds their text) */
+  const cJSON *w;
+  char key[260];
+  cJSON_ArrayForEach(w, c->in->rWat) {
+    const cJSON *se = fld(w, "season"), *ep = fld(w, "episode");
+    prog_key(js_str(w, "content_id", ""), cJSON_IsNumber(se) && cJSON_IsNumber(ep), clamp_int(js_num(w, "season", 0)),
+             clamp_int(js_num(w, "episode", 0)), key, sizeof key);
+    const cJSON *had = map_get(&seen, key);
+    if (had && t_of(had, "watched_at") >= t_of(w, "watched_at"))
+      continue;
+    cJSON *k = cJSON_CreateString(key);
+    cJSON_AddItemToArray(keys, k);
+    if (k)
+      map_put(&seen, k->valuestring, (void *)w);
+  }
+  cJSON_ArrayForEach(row, rows) {
+    const char *pk = js_str(row, "progress_key", ""), *id = js_str(row, "content_id", "");
+    const cJSON *rs = fld(row, "season"), *re = fld(row, "episode");
+    const cJSON *l = map_get(&c->items, id), *s = l ? fld(l, "state") : NULL;
+    int isEp = cJSON_IsNumber(rs) && cJSON_IsNumber(re), se = clamp_int(js_num(row, "season", 0)),
+        ep = clamp_int(js_num(row, "episode", 0));
+    double t = prog_t(row), lt = t_of(s, "lastWatched"), pos = js_num(row, "position_ms", js_num(row, "position", 0)),
+           dur = js_num(row, "duration_ms", js_num(row, "duration", 0));
+    if (map_get(byKey, pk) != row)
+      continue; /* (going already) */
+    int out = s && js_num(s, "cwOff", 0) >= lt && lt > 0 && js_num(s, "timeOffset", 0) <= 0 && t <= lt + 1000;
+    if (!out) {
+      prog_key(id, isEp, se, ep, key, sizeof key);
+      w = map_get(&seen, key);
+      if (!w || t_of(w, "watched_at") <= t || (dur > 0 && pos >= dur * 0.9) ||
+          (s && mine_at(s, isEp, se, ep) < -c->in->last))
+        continue;
+      done++;
+    } else
+      off++;
+    map_put(byKey, pk, NULL);
+    cJSON_AddItemToArray(del, cJSON_CreateString(pk));
+  }
+  if (off || done)
+    fprintf(stderr,
+            "[nuvio] places taken out of the account: %d of titles removed from Continue Watching, %d watched since\n",
+            off, done);
+  map_free(&seen);
+  cJSON_Delete(keys);
+}
 static void merge_prog(Cx *c) {
   const NmIn *in = c->in;
   NmOut *o = c->out;
@@ -661,6 +747,7 @@ static void merge_prog(Cx *c) {
       set_s(l, "_mtime", iso);
     mark(c, l);
   }
+  prog_gone(c, &newest);
   map_free(&newest);
   /* marked as watched elsewhere since it was played here: the place it stands at is done with, as it is there */
   cJSON_ArrayForEach(row, in->rWat) {
@@ -700,6 +787,7 @@ static void merge_prog(Cx *c) {
     }
     map_put(&byKey, pk, e);
   }
+  prog_stale(c, theirs, &byKey, del);
   cJSON_ArrayForEach(it, in->lib) {
     cJSON *s = cJSON_GetObjectItemCaseSensitive(it, "state");
     if (!s)

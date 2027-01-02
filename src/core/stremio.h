@@ -305,7 +305,8 @@ int lib_cw_items_k(ItemList *out, int kind); /* Continue Watching of one kind, n
 int lib_watch_again_items(ItemList *out, int noAnime, int max);
 int lib_cw_items(ItemList *out); /* Continue Watching, newest first (all kinds): what can be played now */
 void lib_cw_tick(void); /* a countdown changed, or its episode aired: the rows are built again */
-int lib_cw_remove(const char *id); /* dismiss the row's card, keeping its playback progress */
+int lib_cw_remove(const char *id); /* off the row, here and in the account: its place there goes */
+void lib_cw_settle(void); /* after a sync: places the account still has of titles that are off the row */
 int lib_cw_dismissed(const cJSON *lit); /* dismissed from Continue Watching, and nothing of it played since */
 double lib_cw_dismissed_at(const cJSON *lit); /* when it was (ms); 0: it is not */
 int lib_cw_put_back(const char *id,

@@ -640,6 +640,37 @@ t_progress_finished_sent_again(void) { /* an old place a phone sent again after 
   cJSON_Delete(e);
   cJSON_Delete(rp);
 }
+static void
+t_progress_watched_since(void) { /* Nuvio's app goes on showing an episode's place after it was watched elsewhere */
+  cJSON *
+      lib = cJSON_CreateObject(),
+     *e = J("[]"),
+     *rp = J("[{\"content_id\":\"tt8\",\"content_type\":\"series\",\"video_id\":\"tt8:1:1\",\"season\":1,\"episode\":1,"
+             "\"position\":9000,\"duration\":100000,\"last_watched\":1700000000000,\"progress_key\":\"tt8_s1e1\"},"
+             "{\"content_id\":\"tt8\",\"content_type\":\"series\",\"video_id\":\"tt8:1:2\",\"season\":1,\"episode\":2,"
+             "\"position\":9000,\"duration\":100000,\"last_watched\":1700000000000,\"progress_key\":\"tt8_s1e2\"},"
+             "{\"content_id\":\"tt8\",\"content_type\":\"series\",\"video_id\":\"tt8:1:3\",\"season\":1,\"episode\":3,"
+             "\"position\":95000,\"duration\":100000,\"last_watched\":1700000000000,\"progress_key\":\"tt8_s1e3\"},"
+             "{\"content_id\":\"tt6\",\"content_type\":\"movie\",\"video_id\":\"tt6\",\"season\":null,\"episode\":null,"
+             "\"position\":9000,\"duration\":100000,\"last_watched\":1700000000000,\"progress_key\":\"tt6\"}]"),
+     *rw = J(
+         "[{\"content_id\":\"tt8\",\"content_type\":\"series\",\"season\":1,\"episode\":1,\"watched_at\":1700000900000},"
+         "{\"content_id\":\"tt8\",\"content_type\":\"series\",\"season\":1,\"episode\":2,\"watched_at\":1690000000000},"
+         "{\"content_id\":\"tt8\",\"content_type\":\"series\",\"season\":1,\"episode\":3,\"watched_at\":1700000900000},"
+         "{\"content_id\":\"tt6\",\"content_type\":\"movie\",\"watched_at\":1700000900000}]");
+  NmIn in = base(lib, e, rp, rw);
+  NmOut o;
+  nm_merge(&in, &o);
+  CHECK(o.delProg && strstr(o.delProg, "\"tt8_s1e1\"") && strstr(o.delProg, "\"tt6\""),
+        "watched since: the place goes");
+  CHECK(o.delProg && !strstr(o.delProg, "tt8_s1e2"), "begun again since it was watched: it stays");
+  CHECK(o.delProg && !strstr(o.delProg, "tt8_s1e3"), "nearly through: not shown there, left alone");
+  nm_out_free(&o);
+  cJSON_Delete(lib);
+  cJSON_Delete(e);
+  cJSON_Delete(rp);
+  cJSON_Delete(rw);
+}
 static void t_watched(void) {
   cJSON *
       lib = obj_with(item("tt8", "series", 0, OLD, OLD, 0, 0, "")),
@@ -1204,6 +1235,7 @@ int main(void) {
   t_hidden_goes_up();
   t_progress_finished();
   t_progress_finished_sent_again();
+  t_progress_watched_since();
   t_watched();
   t_watched_up();
   t_watched_dates();

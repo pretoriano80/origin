@@ -147,6 +147,7 @@ int iptv_is_id(const char *id) {
   return 0;
 }
 static int playing;
+void lib_cw_settle(void) {}
 int player_open(void) {
   return playing;
 }

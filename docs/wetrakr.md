@@ -70,7 +70,7 @@ Finish an episode or a film on one account and it leaves Continue Watching on th
 - It also leaves Continue Watching on your other account, when Origin next syncs that one.
 - On another device with Origin, or when you take it out on WeTrakr's own site, it leaves after the next sync of the watched history.
 - Titles you removed before this was added leave WeTrakr at the first sync, if you have not played them since.
-- Play it again, or put it back from its menu, and it returns everywhere. Other devices wait until you play it.
+- Play it again, or put it back from its menu, and it returns everywhere. Another device with a Nuvio account may wait until you play it.
 
 To have them in My List as well, choose **Settings > Sync > WeTrakr > Import now**. Origin first says how many titles that is. It leaves out what you already have, what you removed, and what you dropped. The import goes on in the background, also after a restart. **Remove imported titles** takes them out again and keeps the watched marks.
 
