@@ -6,7 +6,7 @@ Four things to know first:
 
 - **There are no releases and no update checks.** You build the app yourself ([Building](building.md)) and install a new version the way you installed this one. Settings > Storage and about has no update rows, and the app never asks for upstream's version.
 - **The keys are yours.** Your private keys file decides which services a build has: Nuvio, WeTrakr, TMDB, Trakt.
-- **Version 4.2.0 is built on upstream's 3.3.19.** [Versions](#versions) says what each one brought. The fork counts its own versions, so its number says nothing about upstream's.
+- **Version 4.3.0 is built on upstream's 3.3.19.** [Versions](#versions) says what each one brought. The fork counts its own versions, so its number says nothing about upstream's.
 - **Tested on:** an LG webOS TV. The other platforms share most of this code, but these changes have not been tried on them.
 
 ## WeTrakr
@@ -187,6 +187,7 @@ These lines never contain your email address, a key or a PIN.
 | 4.1.2 | 3.3.18 | Reading ahead in memory and on the drive, Delete from TorBox, Next episodes row, cards on the TV's home screen, settings on USB, EXT4 drives as a switch, Dolby Vision profile 7 left to TVs that play it, both of Nuvio's sign-ins, signing in to Stremio again without losing the library |
 | 4.1.3 | 3.3.18 | WeTrakr as a bridge between your accounts: what you watch, save, un-mark or remove in Stremio's or Nuvio's own app reaches the other one. Episodes of new series too, and nothing taken away on an incomplete list |
 | 4.2.0 | 3.3.19 | All of upstream's 3.3.19. Where both had a cure for the same thing, one stayed or the two were joined: expired links, "still being prepared" clips, stalled trailers, picture memory, next episodes and Nuvio's sync. The app follows the TV's screen when it changes between 48, 50 and 60 frames a second. Settings in four sections, with WeTrakr on a page of its own |
+| 4.3.0 | 3.3.19 | My files, the videos on a USB drive or on the device. Delete all TorBox downloads. Remove from Continue Watching reaches WeTrakr and both your Stremio and Nuvio accounts, and what is finished on one leaves the other. Dolby Vision profile 7 (FEL) on Android boxes with a screen without Dolby Vision. Shorter pauses while the app saves |
 
 ## For developers
 - `origin-build`, the folder with the toolchains and your keys, is beside the checkout. An existing `~/origin-build` is used while there is none beside it.
