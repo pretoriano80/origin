@@ -85,6 +85,7 @@ void wetrakr_connect(void); /* starts the OAuth device-code flow and opens a QR 
 void wetrakr_disconnect(void); /* clears local credentials and asks WeTrakr to revoke the refresh token */
 void wetrakr_sync_start(void); /* begins a complete, read-only Planning fetch; library application follows */
 void wetrakr_library_changed(void); /* schedules a debounced Planning sync after a local library addition */
+void wetrakr_place_back(const char *id); /* the viewer put a title back in Continue Watching */
 void wetrakr_progress_changed(void); /* schedules a debounced Playing-list reconciliation after a pause/close */
 /* Queue an explicit local watched/unwatch action for the active Origin identity.
  * ids is a WeTrakr external-id object. Calls are main-thread only and persist

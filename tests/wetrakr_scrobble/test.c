@@ -3,6 +3,24 @@
 #include <string.h>
 #include <time.h>
 #include "core/wetrakr.c"
+/* (the Playing lists are not read here) */
+int wetrakr_places_read(cJSON *list, const cJSON *movies, const cJSON *episodes, double now) {
+  (void)list;
+  (void)movies;
+  (void)episodes;
+  (void)now;
+  return 0;
+}
+cJSON *store_branch(const char *key, int array) {
+  (void)key;
+  (void)array;
+  return NULL;
+}
+int store_set_node(const char *key, cJSON *node) {
+  (void)key;
+  (void)node;
+  return 1;
+}
 
 static int post_count;
 static char last_url[256];

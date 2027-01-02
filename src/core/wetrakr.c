@@ -17,6 +17,7 @@
 #include "core/wetrakr_outbox_store.h"
 #include "core/wetrakr_request_id.h"
 #include "core/wetrakr_progress.h"
+#include "core/wetrakr_places.h"
 #include "core/wetrakr_sync_state.h"
 /* SHA256 (from third_party/crypto/sha256.h): declared here instead of including
  * the header so that tests which #include wetrakr.c directly don't need the
@@ -125,6 +126,8 @@ typedef struct {
   unsigned progressMissingRequestToken;
   int progressMissingDone;
   time_t progressUnknownSince;
+  cJSON *progressCut; /* the request for what left Continue Watching here (wetrakr_places.h) */
+  int progressCuts;
 } WetrakrPlanningSync;
 static WetrakrPlanningSync planningSync;
 static cJSON *trackingStatusCache;
@@ -141,6 +144,10 @@ static time_t historySyncRequestedAt;
 static int historyWorkerRunning;
 static unsigned historyApplyMetaToken;
 static void history_apply_tick(time_t now);
+static cJSON *progress_meta_ids(const cJSON *meta);
+static int progress_local_episode(const cJSON *meta, const char *origin_id, const char *video_id, int *season,
+                                  int *episode);
+static void cw_places_read(void);
 static void planning_progress_tick(void);
 static void planning_progress_import_missing_tick(void);
 static void planning_progress_export_tick(void);
@@ -308,6 +315,8 @@ static void clear_auth(void) {
   cJSON_Delete(planningSync.progressUploadMovies);
   cJSON_Delete(planningSync.progressUploadShows);
   cJSON_Delete(planningSync.progressMissingItems);
+  cJSON_Delete(planningSync.progressCut);
+  store_remove("wetrakrPlaces");
   memset(&planningSync, 0, sizeof planningSync);
   planningSyncNextAt = 0;
   planningSyncRequestedAt = 0;
@@ -841,6 +850,7 @@ static void planning_sync_finish(int ok) {
   cJSON_Delete(planningSync.progressUploadMovies);
   cJSON_Delete(planningSync.progressUploadShows);
   cJSON_Delete(planningSync.progressMissingItems);
+  cJSON_Delete(planningSync.progressCut);
   time_t now = time(NULL);
   if (planningSync.progressOnly) {
     planningSyncProgressRetryAt = !ok ? now + 300 : planningSync.progressUploadDeferred ? now + 60 : 0;
@@ -1063,6 +1073,7 @@ static void planning_sync_page(int status, const unsigned char *body, size_t len
     dropsDue = listsDue = 1;
   else if (!planningSync.progressOnly)
     SB_DEBUG_LOG("[wetrakr-tracking] complete remote lists fetched but status cache replacement failed; retaining prior cache\n");
+  cw_places_read();
   if (planningSync.progressOnly) {
     planningSync.progressImporting = 1;
     planningSync.progressTarget = 0;
@@ -1076,6 +1087,65 @@ static void planning_sync_page(int status, const unsigned char *body, size_t len
   planningSync.importIndex = 0;
   SB_DEBUG_LOG( "[wetrakr-sync] Planning and Now Playing fetch complete; beginning safe library import\n");
 }
+
+/* ---- what left Continue Watching (wetrakr_places.h) ---- */
+static void cw_places_read(void) { /* the Playing lists are here whole */
+  cJSON *list = store_branch("wetrakrPlaces", 1);
+  if (list && wetrakr_places_read(list, planningSync.playingMovies, planningSync.playingEpisodes, (double)time(NULL) * 1000))
+    store_set_node("wetrakrPlaces", list);
+}
+void wetrakr_place_back(const char *id) {
+  cJSON *list = store_node("wetrakrPlaces");
+  if (list && wetrakr_places_back(list, id, (double)time(NULL) * 1000)) store_set_node("wetrakrPlaces", list);
+  wetrakr_progress_changed();
+}
+/* 1: the title of this row was taken out of Continue Watching, and not played since: the row goes too */
+static int place_leaves(const cJSON *row, int episode, const char *id) {
+  cJSON *list = store_node("wetrakrPlaces"), *place = wetrakr_places_of_row(list, row, episode);
+  const cJSON *l = lib_get(id);
+  double dismissed = lib_cw_dismissed_at(l);
+  int64_t last = 0;
+  int again;
+  if (l && !wetrakr_sync_iso8601_to_ms(js_str(cJSON_GetObjectItemCaseSensitive(l, "state"), "lastWatched", ""), &last)) last = 0;
+  if (!place || !strcmp(js_str(cJSON_GetObjectItemCaseSensitive(row, "playback"), "status", ""), "playing")) return 0;
+  if (!wetrakr_places_leaves(place, dismissed, (double)last, &again)) {
+    if (again && lib_cw_put_back(id, 0)) app_cw_stale();
+    return 0;
+  }
+  if (!planningSync.progressCut) planningSync.progressCut = cJSON_CreateObject();
+  if (!planningSync.progressCut || !wetrakr_places_ask(planningSync.progressCut, row, episode)) return 0;
+  planningSync.progressCuts++;
+  SB_DEBUG_LOG("[wetrakr-progress] %s was removed from Continue Watching: it leaves WeTrakr's too\n", js_str(l, "name", "a title"));
+  wetrakr_places_cut(place, id, (double)time(NULL) * 1000);
+  store_set_node("wetrakrPlaces", list);
+  if (l && !dismissed && lib_cw_remove(id)) app_cw_stale(); /* (in another account of this device) */
+  return 1;
+}
+static int placesWait; /* some are not in the list, and only the watched marks can tell why */
+static struct {
+  unsigned account, token;
+  double at;
+} marksRead; /* when the reading of the marks that were taken over last began (ms) */
+/* 1: WeTrakr had this place and no longer does, so it is not sent back */
+static int place_gone(const cJSON *entry, const char *video, const char *last) {
+  const char *id = js_str(entry, "_id", ""), *type = js_str(entry, "type", "");
+  const cJSON *meta = sb_meta_cached(type, id);
+  int season = 0, episode = 0;
+  if (!strcmp(type, "series") && !progress_local_episode(meta, id, video, &season, &episode)) return 0;
+  cJSON *ids = progress_meta_ids(meta);
+  double history = marksRead.account == sb_account_generation() && marksRead.token == tokenGeneration ? marksRead.at : 0;
+  int64_t ms = 0;
+  if (!wetrakr_sync_iso8601_to_ms(last, &ms)) ms = 0;
+  int v = wetrakr_places_here(store_node("wetrakrPlaces"), id, ids, season, episode, (double)ms, history);
+  cJSON_Delete(ids);
+  if (v == WT_PLACE_CUT && lib_cw_remove(id)) {
+    SB_DEBUG_LOG("[wetrakr-progress] %s left WeTrakr's Continue Watching: it leaves it here too\n", js_str(entry, "name", id));
+    app_cw_stale();
+  }
+  placesWait |= v == WT_PLACE_KEEP;
+  return v != WT_PLACE_SEND;
+}
+
 static int planning_entry_id(const cJSON *entry, char *out, size_t cap) {
   const cJSON *ids = cJSON_GetObjectItemCaseSensitive(entry, "ids");
   const char *imdb = js_str(ids, "imdb", "");
@@ -1665,6 +1735,7 @@ static void planning_progress_tick(void) {
      * Library. Queue it for import so its resume position can be applied once
      * there is a record of it here: it is not added to My List. One the viewer
      * removed has a record still, and the apply step decides on it. */
+    if (resolved == WETRAKR_RESOLVE_MISSING && place_leaves(row, episode, "")) continue;
     if (resolved == WETRAKR_RESOLVE_MISSING && !planningSync.progressMissingDone &&
         planning_entry_id(episode ? cJSON_GetObjectItemCaseSensitive(row, "show") : row,
                           origin_id, sizeof origin_id)) {
@@ -1683,6 +1754,7 @@ static void planning_progress_tick(void) {
       planningSync.progressSkipped++;
       continue;
     }
+    if (place_leaves(row, episode, origin_id)) continue;
     const cJSON *meta = sb_meta_cached(episode ? "series" : "movie", origin_id);
     if ((!episode && point.duration_ms > 0.0 && js_str(lib_get(origin_id), "name", "")[0]) || meta) {
       int result = progress_import_one(row, meta, origin_id);
@@ -2033,8 +2105,51 @@ static void planning_progress_upload_submit(void) {
   if (!req) { planningSync.progressUploadWaiting = 0; planning_sync_finish(0); }
 }
 
+static void progress_cut_answer(int status, const unsigned char *body, size_t len, const char *responseHeaders, void *ud) {
+  (void)len; (void)ud;
+  if (!planning_sync_current() || !planningSync.progressUploadWaiting) return;
+  planningSync.progressUploadWaiting = 0;
+  if (status == 401) expiresAt = time(NULL); /* use the existing refresh flow */
+  cJSON *reply = status >= 200 && status < 300 ? net_json(body) : NULL;
+  /* What was not taken out is in the list still when it is read again, and asked for again then. */
+  fprintf(stderr, "[wetrakr-progress] taken out of WeTrakr's Continue Watching: HTTP %d asked=%d not-found=%zu errored=%zu\n",
+          status, planningSync.progressCuts, progress_count_items(cJSON_GetObjectItemCaseSensitive(reply, "notFound")),
+          progress_count_items(cJSON_GetObjectItemCaseSensitive(reply, "errored")));
+  net_json_free(reply);
+  if (status == 401 || status == 429) {
+    int retry = progress_retry_after(responseHeaders), progress_only = planningSync.progressOnly;
+    planning_sync_finish(0);
+    if (retry > 0) {
+      if (progress_only) planningSyncProgressRetryAt = time(NULL) + retry;
+      else planningSyncNextAt = time(NULL) + retry;
+    }
+    return;
+  }
+  planningSync.progressExportScanning = 1;
+}
+/* 1: the request is on its way, and the places here are looked at after its answer */
+static int progress_cut_submit(void) {
+  cJSON *ask = planningSync.progressCut;
+  planningSync.progressCut = NULL;
+  char *body = ask ? cJSON_PrintUnformatted(ask) : NULL;
+  cJSON_Delete(ask);
+  if (!body) return 0;
+  char h[WETRAKR_TOKEN_MAX + 640];
+  headers(h, sizeof h, accessToken);
+  planningSync.progressExportScanning = 0;
+  planningSync.progressUploadWaiting = 1;
+  unsigned req = net_post_hdr_ex(WETRAKR_API "/sync/tracking/remove", body, "application/json", h, 20000,
+                                 progress_cut_answer, NULL);
+  free(body);
+  if (req) return 1;
+  planningSync.progressUploadWaiting = 0;
+  planningSync.progressExportScanning = 1;
+  return 0;
+}
+
 static void planning_progress_export_tick(void) {
   if (!planning_sync_current() || !planningSync.progressExportScanning) return;
+  if (planningSync.progressCut && progress_cut_submit()) return;
   if (player_open() && !player_paused()) {
     planning_progress_upload_submit(); return;
   }
@@ -2053,6 +2168,9 @@ static void planning_progress_export_tick(void) {
     double offset = js_num(state, "timeOffset", 0), duration = js_num(state, "duration", 0);
     if (!video_id[0] || !wetrakr_sync_valid_iso8601(last) || duration < 60000.0 ||
         duration > 86400000.0 || offset <= 0 || offset >= duration * 0.96) continue;
+    Item it; memset(&it, 0, sizeof it);
+    snprintf(it.id, sizeof it.id, "%s", id); snprintf(it.type, sizeof it.type, "%s", type);
+    if (lib_item_watched(&it) || place_gone(entry, video_id, last)) continue;
     const cJSON *meta = sb_meta_cached(type, id);
     if (!meta) {
       if (planningSync.progressMetaWarmCount < 4) {
@@ -2061,9 +2179,6 @@ static void planning_progress_export_tick(void) {
       }
       continue;
     }
-    Item it; memset(&it, 0, sizeof it);
-    snprintf(it.id, sizeof it.id, "%s", id); snprintf(it.type, sizeof it.type, "%s", type);
-    if (lib_item_watched(&it)) continue;
     double progress = offset * 100.0 / duration;
     if (progress <= 0 || progress >= 96) continue;
     int added = !strcmp(type, "movie") ?
@@ -2242,6 +2357,14 @@ static void history_apply_finish(time_t now, int acknowledged) {
         historyApply.waitLibrary ? " (the library could not be read or matched: tried again)" : "");
   int again = historyApply.waitLibrary;
   sync_say(2, !again, again ? 0 : now);
+  if (!again) {
+    marksRead.account = sb_account_generation(); marksRead.token = tokenGeneration;
+    marksRead.at = historyStartedAt;
+  }
+  if (!again && placesWait) { /* (the marks are here now) */
+    placesWait = 0;
+    wetrakr_progress_changed();
+  }
   if (!again) lib_wetrakr_tell_ready(historyStartedAt);
   if (acknowledged && historyApply.full)
     history_full_next(historyApply.scope, now + (historyApply.noMeta ? WETRAKR_FULL_SOON_S : WETRAKR_FULL_S));

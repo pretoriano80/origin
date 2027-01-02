@@ -661,6 +661,7 @@ static void act(int a) {
     menu_close();
     if (lib_cw_remove(it.id)) {
       torbox_removed(it.id);
+      wetrakr_progress_changed(); /* (it leaves WeTrakr's list too) */
       snprintf(gone.id, sizeof gone.id, "%s", it.id);
       snprintf(gone.name, sizeof gone.name, "%s", it.name);
       gone.at = app_now();
@@ -673,6 +674,7 @@ static void act(int a) {
     menu_close();
     if (lib_cw_put_back(gone.id, 0)) {
       torbox_put_back(gone.id);
+      wetrakr_place_back(gone.id);
       sound_play(SND_TOGGLE);
       app_refresh_boards();
       toast(T1("Back in Continue Watching: {name}", "name", gone.name), 3000, NULL);

@@ -307,6 +307,7 @@ int lib_cw_items(ItemList *out); /* Continue Watching, newest first (all kinds):
 void lib_cw_tick(void); /* a countdown changed, or its episode aired: the rows are built again */
 int lib_cw_remove(const char *id); /* dismiss the row's card, keeping its playback progress */
 int lib_cw_dismissed(const cJSON *lit); /* dismissed from Continue Watching, and nothing of it played since */
+double lib_cw_dismissed_at(const cJSON *lit); /* when it was (ms); 0: it is not */
 int lib_cw_put_back(const char *id,
                     int only_ask); /* takes that back; 0: it was not dismissed (or is again to be seen) */
 typedef struct {

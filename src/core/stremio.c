@@ -3960,6 +3960,10 @@ static int cw_dismissed(const cJSON *it, const cJSON *dismissed) {
 int lib_cw_dismissed(const cJSON *lit) {
   return cw_dismissed(lit, store_node("cwDismissed"));
 }
+double lib_cw_dismissed_at(const cJSON *lit) {
+  const cJSON *d = store_node("cwDismissed");
+  return cw_dismissed(lit, d) ? js_num(cJSON_GetObjectItemCaseSensitive(d, js_str(lit, "_id", "")), "at", 0) : 0;
+}
 /* the finished episodes looked at for their next one, the most recent first: more than this and the answers kept
    (nextMemo) would push each other out and be worked out again on every build */
 #define UP_MAX 200
