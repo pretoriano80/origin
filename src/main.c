@@ -309,6 +309,7 @@ static int vsyncOn
 #define GL_FREE(c) SDL_GL_DeleteContext(c)
 #endif
 #include "core/net.h"
+#include "core/cwother.h"
 #include "core/torbox.h"
 #include "core/wetrakr.h"
 #include "core/store.h"
@@ -1654,6 +1655,7 @@ int main(int argc, char **argv) {
       net_pump();
       wetrakr_tick();
       torbox_tick();
+      cwother_tick();
       downloads_pump();
       store_pump();
       p2p_pump();
@@ -1775,6 +1777,7 @@ int main(int argc, char **argv) {
     net_pump();
     wetrakr_tick();
     torbox_tick();
+    cwother_tick();
     STALL_STEP("downloads", downloads_pump());
     Uint32 tNet = SDL_GetTicks() - tP0;
     store_busy(app_idle() < 0.7f);

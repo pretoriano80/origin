@@ -67,7 +67,7 @@ Finish an episode or a film on one account and it leaves Continue Watching on th
 
 **Remove from Continue Watching** takes a title out of WeTrakr's Continue Watching too, within seconds. Your watched marks stay.
 
-- It also leaves Continue Watching on your other account, when Origin next syncs that one.
+- If a Stremio and a Nuvio account are both signed in on this device, the other one is told too, a few seconds later and without switching to it. Putting the title back reaches it as well. Without an answer it is done when you next use that account.
 - On another device with Origin, or when you take it out on WeTrakr's own site, it leaves after the next sync of the watched history.
 - Titles you removed before this was added leave WeTrakr at the first sync, if you have not played them since.
 - Play it again, or put it back from its menu, and it returns everywhere. Another device with a Nuvio account may wait until you play it.

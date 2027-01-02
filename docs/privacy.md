@@ -121,7 +121,8 @@ parts say so.
 - **WeTrakr** (Settings > Sync) is off until you approve a code on its site, and only in a build that has a WeTrakr
   client id. WeTrakr then gets what you play (the title's ids and name, the episode, how far you are, and Origin's
   version), the films and episodes you watched, marked or un-marked and when, where you stopped, the saved titles you
-  have not begun, and those you remove from My List or Continue Watching. That includes what you do in Stremio's or Nuvio's own app with the account in
+  have not begun, and those you remove from My List or Continue Watching. With both a Stremio and a Nuvio account on this
+  device, what you remove from Continue Watching, or put back, in one goes to the other at once. That includes what you do in Stremio's or Nuvio's own app with the account in
   use here, titles watched before you connected, and every account and profile used on this device. **It is
   not paused in Kids mode.** The sign-in is kept on your device, unencrypted, until you disconnect, and so is a copy of
   your WeTrakr history (see [WeTrakr](wetrakr.md)).

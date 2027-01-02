@@ -25,6 +25,7 @@
 #include "core/json.h"
 #include "core/trailer.h"
 #include "core/tmcol.h"
+#include "core/cwother.h"
 #include "core/torbox.h"
 #include "core/videos.h"
 #include "ui/gfx.h"
@@ -661,6 +662,7 @@ static void act(int a) {
     menu_close();
     if (lib_cw_remove(it.id)) {
       torbox_removed(it.id);
+      cwother_removed(it.type, it.id);
       wetrakr_progress_changed(); /* (it leaves WeTrakr's list too) */
       snprintf(gone.id, sizeof gone.id, "%s", it.id);
       snprintf(gone.name, sizeof gone.name, "%s", it.name);
@@ -674,6 +676,7 @@ static void act(int a) {
     menu_close();
     if (lib_cw_put_back(gone.id, 0)) {
       torbox_put_back(gone.id);
+      cwother_put_back(gone.id);
       wetrakr_place_back(gone.id);
       sound_play(SND_TOGGLE);
       app_refresh_boards();

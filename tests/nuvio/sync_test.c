@@ -227,6 +227,7 @@ void audiolang_alias(const char *a, const char *b) {
   (void)b;
 }
 void sync_addons_again(void) {}
+void cwother_settle(void) {}
 
 /* ---- what the tests do ------------------------------------------------------------------------------------------- */
 static int ended;

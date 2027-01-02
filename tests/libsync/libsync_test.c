@@ -93,6 +93,10 @@ const char *T(const char *en) {
   return en;
 }
 void nv_push_soon(void) {}
+void cwother_settle(void) {}
+int player_open(void) {
+  return 0;
+}
 int nv_signed_in(void) {
   return 0;
 }

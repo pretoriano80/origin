@@ -318,6 +318,7 @@ static void clear_auth(void) {
   cJSON_Delete(planningSync.progressMissingItems);
   cJSON_Delete(planningSync.progressCut);
   store_remove("wetrakrPlaces");
+  store_remove("cwOther");
   memset(&planningSync, 0, sizeof planningSync);
   planningSyncNextAt = 0;
   planningSyncRequestedAt = 0;

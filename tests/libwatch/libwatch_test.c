@@ -958,6 +958,7 @@ static void long_channel(void) {
   cJSON_Delete(dismissed);
   lib = dismissed = NULL;
 }
+void cwother_settle(void) {}
 int player_open(void) {
   return 0;
 }

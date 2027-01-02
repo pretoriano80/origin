@@ -1,4 +1,4 @@
-/* What store.c and storescope.c need of each other, and only setbackup.c includes besides: the state itself (main
+/* What store.c and storescope.c need of each other, and only setbackup.c and cwother.c include besides: the state itself (main
    thread), and the two ticks the scope side has */
 #ifndef SB_STORESCOPE_H
 #define SB_STORESCOPE_H

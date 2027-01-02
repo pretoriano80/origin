@@ -9,6 +9,7 @@
 #include "core/bgtrailer.h"
 #include "core/audiolang.h"
 #include "core/app.h"
+#include "core/cwother.h"
 #include "platform/plat.h"
 #include <strings.h>
 #include "core/net.h"
@@ -4168,6 +4169,7 @@ int lib_cw_remove(const char *id) {
   return 1;
 }
 void lib_cw_settle(void) {
+  cwother_settle();
   const cJSON *dismissed = store_node("cwDismissed");
   cJSON *it, *sent = cJSON_CreateArray();
   int n = 0, off = 0, done = 0, playing = player_open();
